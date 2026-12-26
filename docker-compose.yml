@@ -1,0 +1,125 @@
+name: clinic
+
+# Built once, by the migrate service, and shared by everything that runs backend code.
+x-backend-image: &backend-image
+  image: clinic-backend
+  pull_policy: never
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: clinic_owner
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
+      POSTGRES_DB: clinic
+    volumes: [postgres-data:/var/lib/postgresql]
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U clinic_owner -d clinic"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    # Cache and rate-limit counters only; losing them is harmless
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "volatile-lru"]
+    networks: [data]
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 5s, timeout: 3s, retries: 20 }
+
+  # One-shot: applies migrations and gives the restricted runtime role its password.
+  # Only this service and the admin seed get the schema owner's credentials.
+  migrate:
+    image: clinic-backend
+    build: { context: ./backend, target: runtime }
+    command: ["sh", "-c", "npm run db:migrate && npm run db:provision-role"]
+    environment: &owner-env
+      MIGRATION_DATABASE_URL: postgresql://clinic_owner:${POSTGRES_PASSWORD}@postgres:5432/clinic
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set it in .env}
+    networks: [data]
+    depends_on: { postgres: { condition: service_healthy } }
+
+  seed-admin:
+    <<: *backend-image
+    profiles: [tools]
+    command: ["npm", "run", "db:seed:admin"]
+    environment:
+      <<: *owner-env
+      SUPER_ADMIN_EMAIL: ${SUPER_ADMIN_EMAIL:-}
+      SUPER_ADMIN_PASSWORD: ${SUPER_ADMIN_PASSWORD:-}
+      SUPER_ADMIN_NAME: ${SUPER_ADMIN_NAME:-Super Admin}
+    networks: [data]
+    depends_on: { migrate: { condition: service_completed_successfully } }
+
+  seed-demo:
+    <<: *backend-image
+    profiles: [tools]
+    command: ["npm", "run", "db:seed:demo"]
+    environment:
+      APP_DATABASE_URL: postgresql://clinic_app:${APP_DB_PASSWORD}@postgres:5432/clinic
+      ALLOW_DEMO_SEED: ${ALLOW_DEMO_SEED:-false}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:-}
+    networks: [data]
+    depends_on: { migrate: { condition: service_completed_successfully } }
+
+  backend:
+    <<: *backend-image
+    restart: unless-stopped
+    init: true
+    environment:
+      APP_DATABASE_URL: postgresql://clinic_app:${APP_DB_PASSWORD}@postgres:5432/clinic
+      REDIS_URL: redis://redis:6379
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?set it in .env}
+      APP_PUBLIC_URL: ${APP_PUBLIC_URL:?set it in .env}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      TRUST_PROXY_HOPS: "1"
+      SWAGGER_ENABLED: ${SWAGGER_ENABLED:-false}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    networks: [data, web]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/v1/health/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 20s
+      start_interval: 1s
+
+  frontend:
+    image: clinic-frontend
+    build: { context: ./frontend, target: runtime }
+    restart: unless-stopped
+    networks: [web]
+    healthcheck: &web-health
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 20s
+      start_interval: 1s
+
+  nginx:
+    image: nginxinc/nginx-unprivileged:1.29-alpine
+    restart: unless-stopped
+    volumes: ["./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro"]
+    ports: ["${HTTP_BIND:-127.0.0.1:8080}:8080"]
+    networks: [web, public]
+    depends_on:
+      backend: { condition: service_healthy }
+      frontend: { condition: service_healthy }
+    healthcheck: *web-health
+
+networks:
+  # Database and cache: only backend code can reach them. Redis holds cached roles and
+  # has no password, so the web-facing containers must stay out of this network.
+  data: { internal: true }
+  web: { internal: true }
+  # The only network with a route to the outside; only nginx is on it
+  public:
+
+volumes:
+  postgres-data:

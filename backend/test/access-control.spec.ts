@@ -1,0 +1,84 @@
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Harness, type Client, type ClinicFixture } from './harness.js';
+
+/** Walks every route the application really exposes, so a new route cannot dodge these checks. */
+let h: Harness;
+let clinic: ClinicFixture;
+let doctor: Client;
+let receptionist: Client;
+let routes: { method: 'get' | 'post' | 'patch'; path: string }[];
+
+const PUBLIC = new Set([
+  'post /auth/login', 'post /auth/refresh', 'post /auth/logout', 'post /auth/invitations/preview',
+  'post /auth/invitations/accept', 'post /auth/password/reset', 'get /health/live', 'get /health/ready',
+]);
+const STAFF_READABLE = new Set([
+  'get /clinic/profile', 'get /clinic/branches', 'get /clinic/staff', 'get /clinic/staff/{id}', 'get /clinic/dashboard',
+]);
+const key = (r: { method: string; path: string }) => `${r.method} ${r.path}`;
+const concrete = (path: string) => path.replace(/\{\w+\}/g, '00000000-0000-4000-8000-000000000000');
+
+beforeAll(async () => {
+  h = await Harness.start();
+  clinic = await h.clinic();
+  doctor = (await h.staff(clinic, ['DOCTOR'])).client;
+  receptionist = (await h.staff(clinic, ['RECEPTIONIST'])).client;
+  const document = SwaggerModule.createDocument(h.app, new DocumentBuilder().build());
+  routes = Object.entries(document.paths).flatMap(([path, methods]) =>
+    Object.keys(methods).map((method) => ({ method: method as 'get', path: path.replace('/api/v1', '') })));
+});
+afterAll(() => h.stop());
+
+it('finds the routes', () => {
+  expect(routes.length).toBeGreaterThan(25);
+  for (const p of PUBLIC) expect(routes.map(key)).toContain(p);
+});
+
+it('requires sign-in on everything that is not deliberately public', async () => {
+  for (const r of routes.filter((r) => !PUBLIC.has(key(r)))) {
+    expect((await h.client(clinic.id).call(r.method, concrete(r.path))).status, key(r)).toBe(401);
+  }
+});
+
+it('keeps every platform route from clinic staff, admins included', async () => {
+  const platform = routes.filter((r) => r.path.startsWith('/platform'));
+  expect(platform.length).toBeGreaterThan(8);
+  for (const r of platform) {
+    for (const client of [clinic.admin, doctor, receptionist]) {
+      expect((await client.call(r.method, concrete(r.path))).status, key(r)).toBe(403);
+    }
+  }
+});
+
+it('lets doctors and receptionists read, and nothing more', async () => {
+  for (const r of routes.filter((r) => r.path.startsWith('/clinic'))) {
+    for (const client of [doctor, receptionist]) {
+      const { status } = await client.call(r.method, concrete(r.path));
+      if (STAFF_READABLE.has(key(r))) expect([200, 404], key(r)).toContain(status);
+      else expect(status, key(r)).toBe(403);
+    }
+  }
+});
+
+describe('role changes', () => {
+  it('apply to sessions that are already open', async () => {
+    const { id, client } = await h.staff(clinic, ['RECEPTIONIST']);
+    expect((await client.post('/clinic/branches', { name: 'Too early' })).status).toBe(403);
+    await clinic.admin.patch(`/clinic/staff/${id}`, { roles: ['CLINIC_ADMIN'] });
+    expect((await client.post('/clinic/branches', { name: 'Allowed now' })).status).toBe(201);
+    await clinic.admin.patch(`/clinic/staff/${id}`, { roles: ['RECEPTIONIST'] });
+    expect((await client.post('/clinic/branches', { name: 'Too late' })).status).toBe(403);
+  });
+});
+
+it('never returns secrets', async () => {
+  const bodies = await Promise.all([
+    clinic.admin.get('/auth/me'), clinic.admin.get('/clinic/staff'), clinic.admin.get('/clinic/audit-logs?pageSize=100'),
+    h.superAdmin.get(`/platform/clinics/${clinic.id}`), h.superAdmin.get('/platform/audit-logs?pageSize=100'),
+  ]);
+  for (const res of bodies) {
+    expect(res.status).toBe(200);
+    expect(JSON.stringify(res.body)).not.toMatch(/argon2|passwordHash|tokenHash|#token=/i);
+  }
+});

@@ -1,0 +1,42 @@
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+backend/src/generated/
+frontend/test-results/
+frontend/playwright-report/
+
+# Secrets. Only the template and the throwaway end-to-end values are tracked.
+.env
+.env.*
+!.env.example
+!.env.e2e
+secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+*.age
+credentials*.json
+service-account*.json
+client_secret*.json
+.npmrc
+
+# Database files and dumps
+*.dump
+*.sql.gz
+*.backup
+*.sqlite
+*.rdb
+pgdata/
+backups/
+
+# Logs and local tools
+*.log
+.DS_Store
+.idea/
+.vscode/
+.claude/

@@ -1,0 +1,48 @@
+import { Link, Navigate, Route, Routes } from 'react-router'
+import { Button } from '@/components/ui/button'
+import { ClinicShell, DoorPage, PlatformShell, RequirePermission, RequireSession } from '@/components/shell'
+import { homePath, useSession } from '@/lib/session'
+import { AccountPage, ClinicChooser } from '@/pages/account'
+import { ClinicActivity, PlatformActivity } from '@/pages/activity'
+import { BranchesPage } from '@/pages/clinic/branches'
+import { ClinicOverview } from '@/pages/clinic/overview'
+import { ClinicProfilePage } from '@/pages/clinic/profile'
+import { StaffPage } from '@/pages/clinic/staff'
+import { LoginPage } from '@/pages/login'
+import { InvitationPage, ResetPasswordPage } from '@/pages/one-time-links'
+import { ClinicDetailPage } from '@/pages/platform/clinic-detail'
+import { ClinicsPage } from '@/pages/platform/clinics'
+import { PlatformOverview } from '@/pages/platform/overview'
+
+const Home = () => <Navigate to={homePath(useSession())} replace />
+
+export function App() {
+  return (
+    <Routes>
+      <Route path="/login" element={<LoginPage />} />
+      <Route path="/invite" element={<InvitationPage />} />
+      <Route path="/reset-password" element={<ResetPasswordPage />} />
+      <Route element={<RequireSession />}>
+        <Route index element={<Home />} />
+        <Route path="/clinics" element={<ClinicChooser />} />
+        <Route path="/account" element={<AccountPage />} />
+        <Route path="/platform" element={<PlatformShell />}>
+          <Route index element={<PlatformOverview />} />
+          <Route path="clinics" element={<ClinicsPage />} />
+          <Route path="clinics/:id" element={<ClinicDetailPage />} />
+          <Route path="activity" element={<PlatformActivity />} />
+        </Route>
+        <Route path="/c/:clinicId" element={<ClinicShell />}>
+          <Route index element={<ClinicOverview />} />
+          <Route path="branches" element={<BranchesPage />} />
+          <Route path="staff" element={<StaffPage />} />
+          <Route path="profile" element={<ClinicProfilePage />} />
+          <Route element={<RequirePermission permission="audit:read" />}><Route path="activity" element={<ClinicActivity />} /></Route>
+        </Route>
+      </Route>
+      <Route path="*" element={
+        <DoorPage title="This page does not exist"><Button asChild><Link to="/">Go to the start page</Link></Button></DoorPage>
+      } />
+    </Routes>
+  )
+}

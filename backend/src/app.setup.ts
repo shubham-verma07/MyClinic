@@ -1,0 +1,36 @@
+import { ValidationPipe } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import cookieParser from 'cookie-parser';
+import helmet from 'helmet';
+import type { Env } from './config/env.js';
+
+/** Shared by main.ts and the integration tests, so tests exercise the real HTTP setup. */
+export function configureApp(app: NestExpressApplication): void {
+  const config = app.get<ConfigService<Env, true>>(ConfigService);
+  app.set('trust proxy', config.get('TRUST_PROXY_HOPS', { infer: true }));
+  app.setGlobalPrefix('api/v1');
+  app.use(helmet());
+  app.use(cookieParser());
+  app.useBodyParser('json', { limit: '100kb' });
+  app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+  app.enableShutdownHooks();
+
+  if (config.get('SWAGGER_ENABLED', { infer: true }) === 'true') {
+    const document = SwaggerModule.createDocument(
+      app,
+      new DocumentBuilder()
+        .setTitle('Clinic Automation API')
+        .setDescription(
+          'Sign in with POST /auth/login and send the access token as a Bearer token. ' +
+            'Clinic routes also need X-Clinic-Id, which is checked against your memberships.',
+        )
+        .setVersion('1.0')
+        .addBearerAuth()
+        .addCookieAuth('clinic_refresh')
+        .build(),
+    );
+    SwaggerModule.setup('api/docs', app, document);
+  }
+}

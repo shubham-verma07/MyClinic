@@ -1,0 +1,420 @@
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "esm"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// Tenancy: a clinic IS the tenant. `tenant_id` always references `clinics.id`.
+// Child relations use composite (tenant_id, id) foreign keys, so a row can never
+// point at another clinic's row, even if application code is wrong.
+// Row-Level Security policies live in the migrations; Prisma cannot express them.
+
+enum ClinicStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum ClinicRole {
+  CLINIC_ADMIN
+  DOCTOR
+  RECEPTIONIST
+}
+
+enum MembershipStatus {
+  INVITED
+  ACTIVE
+  DISABLED
+}
+
+enum ActionTokenPurpose {
+  INVITATION
+  PASSWORD_RESET
+}
+
+enum ActorType {
+  USER
+  PLATFORM
+  SYSTEM
+}
+
+model Clinic {
+  id          String       @id @default(uuid(7)) @db.Uuid
+  name        String       @db.VarChar(160)
+  slug        String       @unique @db.VarChar(63)
+  status      ClinicStatus @default(ACTIVE)
+  timezone    String       @default("Asia/Kolkata") @db.VarChar(64)
+  email       String?      @db.VarChar(254)
+  phone       String?      @db.VarChar(20)
+  website     String?      @db.VarChar(255)
+  addressLine String?      @map("address_line") @db.VarChar(255)
+  city        String?      @db.VarChar(100)
+  state       String?      @db.VarChar(100)
+  postalCode  String?      @map("postal_code") @db.VarChar(12)
+  suspendedAt DateTime?    @map("suspended_at") @db.Timestamptz(3)
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  branches         Branch[]
+  memberships      Membership[]
+  auditLogs        AuditLog[]
+  patients         Patient[]
+  whatsappAccounts WhatsappAccount[]
+  notificationJobs NotificationJob[]
+  subscriptions    Subscription[]
+
+  @@index([status])
+  @@map("clinics")
+}
+
+model Branch {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  name        String   @db.VarChar(120)
+  phone       String?  @db.VarChar(20)
+  addressLine String?  @map("address_line") @db.VarChar(255)
+  city        String?  @db.VarChar(100)
+  state       String?  @db.VarChar(100)
+  postalCode  String?  @map("postal_code") @db.VarChar(12)
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  clinic       Clinic             @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  staff        MembershipBranch[]
+  appointments Appointment[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, name])
+  @@map("branches")
+}
+
+/// Global identity. One person, one login, any number of clinics.
+model User {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  /// Always stored lower-case (enforced by a CHECK constraint).
+  email        String    @unique @db.VarChar(254)
+  fullName     String    @map("full_name") @db.VarChar(160)
+  isSuperAdmin Boolean   @default(false) @map("is_super_admin")
+  isActive     Boolean   @default(true) @map("is_active")
+  lastLoginAt  DateTime? @map("last_login_at") @db.Timestamptz(3)
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  credential   UserCredential?
+  sessions     Session[]
+  actionTokens ActionToken[]
+  memberships  Membership[]
+
+  @@map("users")
+}
+
+/// Kept apart from `users` so RLS can hide hashes from everything but the auth scope.
+model UserCredential {
+  userId       String   @id @map("user_id") @db.Uuid
+  passwordHash String   @map("password_hash")
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_credentials")
+}
+
+model Session {
+  id            String    @id @default(uuid(7)) @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  ip            String?   @db.VarChar(64)
+  userAgent     String?   @map("user_agent") @db.VarChar(255)
+  expiresAt     DateTime  @map("expires_at") @db.Timestamptz(3)
+  revokedAt     DateTime? @map("revoked_at") @db.Timestamptz(3)
+  revokedReason String?   @map("revoked_reason") @db.VarChar(40)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshTokens RefreshToken[]
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid(7)) @db.Uuid
+  sessionId String    @map("session_id") @db.Uuid
+  /// SHA-256 of a 256-bit random token. The raw token is never stored.
+  tokenHash String    @unique @map("token_hash") @db.Char(64)
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  session Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId])
+  @@map("refresh_tokens")
+}
+
+/// One-time links: clinic invitations and password resets.
+model ActionToken {
+  id           String             @id @default(uuid(7)) @db.Uuid
+  purpose      ActionTokenPurpose
+  userId       String             @map("user_id") @db.Uuid
+  tenantId     String?            @map("tenant_id") @db.Uuid
+  membershipId String?            @map("membership_id") @db.Uuid
+  tokenHash    String             @unique @map("token_hash") @db.Char(64)
+  expiresAt    DateTime           @map("expires_at") @db.Timestamptz(3)
+  usedAt       DateTime?          @map("used_at") @db.Timestamptz(3)
+  createdAt    DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  membership Membership? @relation(fields: [tenantId, membershipId], references: [tenantId, id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([tenantId, membershipId])
+  @@map("action_tokens")
+}
+
+/// A user's place in one clinic: roles, status and clinic-specific contact details.
+model Membership {
+  id          String           @id @default(uuid(7)) @db.Uuid
+  tenantId    String           @map("tenant_id") @db.Uuid
+  userId      String           @map("user_id") @db.Uuid
+  displayName String           @map("display_name") @db.VarChar(160)
+  phone       String?          @db.VarChar(20)
+  roles       ClinicRole[]
+  status      MembershipStatus @default(INVITED)
+  joinedAt    DateTime?        @map("joined_at") @db.Timestamptz(3)
+  createdAt   DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  clinic        Clinic             @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  user          User               @relation(fields: [userId], references: [id], onDelete: Restrict)
+  branches      MembershipBranch[]
+  doctorProfile DoctorProfile?
+  actionTokens  ActionToken[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, userId])
+  @@index([userId])
+  @@map("memberships")
+}
+
+model MembershipBranch {
+  tenantId     String @map("tenant_id") @db.Uuid
+  membershipId String @map("membership_id") @db.Uuid
+  branchId     String @map("branch_id") @db.Uuid
+
+  membership Membership @relation(fields: [tenantId, membershipId], references: [tenantId, id], onDelete: Cascade)
+  branch     Branch     @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Cascade)
+
+  @@id([tenantId, membershipId, branchId])
+  @@index([tenantId, branchId])
+  @@map("membership_branches")
+}
+
+model DoctorProfile {
+  id                  String   @id @default(uuid(7)) @db.Uuid
+  tenantId            String   @map("tenant_id") @db.Uuid
+  membershipId        String   @map("membership_id") @db.Uuid
+  specialization      String?  @db.VarChar(120)
+  registrationNumber  String?  @map("registration_number") @db.VarChar(60)
+  consultationMinutes Int      @default(15) @map("consultation_minutes")
+  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  membership     Membership             @relation(fields: [tenantId, membershipId], references: [tenantId, id], onDelete: Cascade)
+  googleCalendar GoogleCalendarAccount?
+  appointments   Appointment[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, membershipId])
+  @@map("doctor_profiles")
+}
+
+/// Append-only: the API role has no UPDATE or DELETE privilege here.
+model AuditLog {
+  id         String    @id @default(uuid(7)) @db.Uuid
+  /// NULL for platform-level and account-level events.
+  tenantId   String?   @map("tenant_id") @db.Uuid
+  actorType  ActorType @map("actor_type")
+  actorId    String?   @map("actor_id") @db.Uuid
+  actorName  String?   @map("actor_name") @db.VarChar(160)
+  action     String    @db.VarChar(80)
+  entityType String    @map("entity_type") @db.VarChar(40)
+  entityId   String?   @map("entity_id") @db.Uuid
+  metadata   Json      @default("{}")
+  ip         String?   @db.VarChar(64)
+  requestId  String?   @map("request_id") @db.VarChar(64)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  clinic Clinic? @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, createdAt(sort: Desc)])
+  @@index([createdAt(sort: Desc)])
+  @@map("audit_logs")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2+ foundations. Tables, relations and RLS exist; no API uses them yet.
+// ---------------------------------------------------------------------------
+
+enum IntegrationStatus {
+  PENDING
+  CONNECTED
+  ERROR
+  DISCONNECTED
+}
+
+enum AppointmentStatus {
+  REQUESTED
+  CONFIRMED
+  REJECTED
+  CANCELLED
+  COMPLETED
+  NO_SHOW
+}
+
+enum NotificationStatus {
+  PENDING
+  PROCESSING
+  SENT
+  FAILED
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  CANCELLED
+}
+
+model Patient {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  fullName  String   @map("full_name") @db.VarChar(160)
+  phone     String   @db.VarChar(20)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  clinic       Clinic        @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  appointments Appointment[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, phone])
+  @@map("patients")
+}
+
+model Appointment {
+  id              String            @id @default(uuid(7)) @db.Uuid
+  tenantId        String            @map("tenant_id") @db.Uuid
+  branchId        String            @map("branch_id") @db.Uuid
+  doctorProfileId String            @map("doctor_profile_id") @db.Uuid
+  patientId       String            @map("patient_id") @db.Uuid
+  status          AppointmentStatus @default(REQUESTED)
+  startsAt        DateTime          @map("starts_at") @db.Timestamptz(3)
+  endsAt          DateTime          @map("ends_at") @db.Timestamptz(3)
+  googleEventId   String?           @map("google_event_id") @db.VarChar(255)
+  createdAt       DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  branch        Branch        @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  doctorProfile DoctorProfile @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Restrict)
+  patient       Patient       @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, doctorProfileId, startsAt])
+  @@index([tenantId, branchId, startsAt])
+  @@index([tenantId, patientId])
+  @@map("appointments")
+}
+
+model WhatsappAccount {
+  id                   String            @id @default(uuid(7)) @db.Uuid
+  tenantId             String            @map("tenant_id") @db.Uuid
+  wabaId               String            @map("waba_id") @db.VarChar(64)
+  /// Globally unique: inbound webhooks are routed to a clinic by this value.
+  phoneNumberId        String            @unique @map("phone_number_id") @db.VarChar(64)
+  displayPhone         String            @map("display_phone") @db.VarChar(20)
+  accessTokenEncrypted Bytes?            @map("access_token_encrypted")
+  status               IntegrationStatus @default(PENDING)
+  createdAt            DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  clinic Clinic @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId])
+  @@map("whatsapp_accounts")
+}
+
+model GoogleCalendarAccount {
+  id                    String            @id @default(uuid(7)) @db.Uuid
+  tenantId              String            @map("tenant_id") @db.Uuid
+  doctorProfileId       String            @map("doctor_profile_id") @db.Uuid
+  googleEmail           String            @map("google_email") @db.VarChar(254)
+  calendarId            String            @map("calendar_id") @db.VarChar(255)
+  refreshTokenEncrypted Bytes?            @map("refresh_token_encrypted")
+  status                IntegrationStatus @default(PENDING)
+  createdAt             DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  doctorProfile DoctorProfile @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, doctorProfileId])
+  @@map("google_calendar_accounts")
+}
+
+/// Transactional outbox for the future notification worker.
+model NotificationJob {
+  id          String             @id @default(uuid(7)) @db.Uuid
+  tenantId    String             @map("tenant_id") @db.Uuid
+  channel     String             @db.VarChar(20)
+  template    String             @db.VarChar(80)
+  payload     Json
+  /// Makes enqueueing idempotent within a clinic.
+  dedupeKey   String             @map("dedupe_key") @db.VarChar(160)
+  status      NotificationStatus @default(PENDING)
+  attempts    Int                @default(0)
+  runAt       DateTime           @default(now()) @map("run_at") @db.Timestamptz(3)
+  createdAt   DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  clinic Clinic @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, dedupeKey])
+  @@index([status, runAt])
+  @@map("notification_jobs")
+}
+
+/// Platform-wide price list; not clinic data, hence no tenant_id.
+model SubscriptionPlan {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  code         String   @unique @db.VarChar(40)
+  name         String   @db.VarChar(80)
+  /// Minor units (paise).
+  monthlyPrice Int      @map("monthly_price")
+  currency     String   @default("INR") @db.Char(3)
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  subscriptions Subscription[]
+
+  @@map("subscription_plans")
+}
+
+model Subscription {
+  id               String             @id @default(uuid(7)) @db.Uuid
+  tenantId         String             @map("tenant_id") @db.Uuid
+  planId           String             @map("plan_id") @db.Uuid
+  status           SubscriptionStatus @default(TRIALING)
+  currentPeriodEnd DateTime?          @map("current_period_end") @db.Timestamptz(3)
+  createdAt        DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  clinic Clinic           @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  plan   SubscriptionPlan @relation(fields: [planId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId])
+  @@index([planId])
+  @@map("subscriptions")
+}

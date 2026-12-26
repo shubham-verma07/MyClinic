@@ -1,0 +1,7 @@
+[extend]
+useDefault = true
+
+# Throwaway values that only ever protect in-memory or local test stacks
+[[allowlists]]
+description = "Test-only secrets"
+paths = ['''^\.env\.e2e$''', '''^backend/test/env\.ts$''', '''^docker-compose\.test\.yml$''']

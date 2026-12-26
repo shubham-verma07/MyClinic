@@ -1,0 +1,66 @@
+import { plainToInstance, Type } from 'class-transformer';
+import {
+  IsIn, IsInt, IsNotIn, IsOptional, IsString, IsUrl, Matches, Max, Min, MinLength, validateSync,
+} from 'class-validator';
+
+export class Env {
+  @IsIn(['development', 'test', 'production'])
+  NODE_ENV: 'development' | 'test' | 'production' = 'development';
+
+  @Type(() => Number) @IsInt() @Min(1) @Max(65535)
+  PORT = 3000;
+
+  /** Restricted, RLS-bound runtime role. Never the migration owner. */
+  @Matches(/^postgres(ql)?:\/\//)
+  APP_DATABASE_URL!: string;
+
+  @Matches(/^rediss?:\/\//)
+  REDIS_URL!: string;
+
+  @IsString() @MinLength(32)
+  @IsNotIn(['change-me-change-me-change-me-change-me'])
+  JWT_ACCESS_SECRET!: string;
+
+  @Type(() => Number) @IsInt() @Min(60) @Max(3600)
+  ACCESS_TOKEN_TTL_SECONDS = 900;
+
+  @Type(() => Number) @IsInt() @Min(1) @Max(90)
+  REFRESH_IDLE_DAYS = 7;
+
+  @Type(() => Number) @IsInt() @Min(1) @Max(365)
+  SESSION_MAX_DAYS = 30;
+
+  @Type(() => Number) @IsInt() @Min(1) @Max(30)
+  INVITATION_TTL_DAYS = 7;
+
+  /** Public origin of the web app; used to build invitation and reset links. */
+  @IsUrl({ require_tld: false, require_protocol: true })
+  APP_PUBLIC_URL!: string;
+
+  /** Set to 'false' only when serving over plain HTTP during local development. */
+  @IsIn(['true', 'false'])
+  COOKIE_SECURE: 'true' | 'false' = 'true';
+
+  /** Number of reverse proxies in front of the API. */
+  @Type(() => Number) @IsInt() @Min(0) @Max(5)
+  TRUST_PROXY_HOPS = 1;
+
+  @IsIn(['true', 'false'])
+  SWAGGER_ENABLED: 'true' | 'false' = 'false';
+
+  @IsOptional() @IsString()
+  LOG_LEVEL = 'info';
+}
+
+export function validateEnv(raw: Record<string, unknown>): Env {
+  const env = plainToInstance(Env, raw, { exposeDefaultValues: true });
+  const errors = validateSync(env, { skipMissingProperties: false });
+  if (errors.length > 0) {
+    // Names and rules only: never echo the values, they may be secrets.
+    const summary = errors
+      .map((e) => `${e.property}: ${Object.values(e.constraints ?? {}).join(', ')}`)
+      .join('\n  ');
+    throw new Error(`Invalid environment configuration:\n  ${summary}`);
+  }
+  return env;
+}

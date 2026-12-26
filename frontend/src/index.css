@@ -1,0 +1,101 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/anek-latin/wdth.css";
+
+/* One light theme. The variant stays defined so that shadcn components compile unchanged. */
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+    --font-heading: var(--font-sans);
+    --font-sans: 'Anek Latin Variable', system-ui, sans-serif;
+    --color-ring: var(--ring);
+    --color-input: var(--input);
+    --color-border: var(--border);
+    --color-destructive: var(--destructive);
+    --color-pending: var(--pending);
+    --color-pending-foreground: var(--pending-foreground);
+    --color-ok: var(--ok);
+    --color-ok-foreground: var(--ok-foreground);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-accent: var(--accent);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-muted: var(--muted);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-secondary: var(--secondary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-primary: var(--primary);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-popover: var(--popover);
+    --color-card-foreground: var(--card-foreground);
+    --color-card: var(--card);
+    --color-foreground: var(--foreground);
+    --color-background: var(--background);
+    --radius-sm: calc(var(--radius) * 0.6);
+    --radius-md: calc(var(--radius) * 0.8);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) * 1.4);
+    --radius-2xl: calc(var(--radius) * 1.8);
+    --radius-3xl: calc(var(--radius) * 2.2);
+    --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+/*
+ * Clinic corridor: pale distempered walls, white paper on top, and one cobalt enamel
+ * nameplate that says whose clinic this is. Cobalt is for the plate and for actions.
+ * Marigold marks things that wait for someone.
+ */
+:root {
+    --background: #e9f1ed;
+    --foreground: #17213b;
+    --card: #ffffff;
+    --card-foreground: #17213b;
+    --popover: #ffffff;
+    --popover-foreground: #17213b;
+    --primary: #1d3e8c;
+    --primary-foreground: #ffffff;
+    --secondary: #dbe7e1;
+    --secondary-foreground: #17213b;
+    --muted: #f1f6f3;
+    --muted-foreground: #4d5a58;
+    --accent: #dfe9e4;
+    --accent-foreground: #17213b;
+    --destructive: #a92f24;
+    --pending: #fbe5b3;
+    --pending-foreground: #634200;
+    --ok: #d3eadd;
+    --ok-foreground: #14532f;
+    --border: #cddad3;
+    --input: #8a9a93;
+    --ring: #1d3e8c;
+    --radius: 0.5rem;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground font-sans text-base leading-normal;
+  }
+  h1, h2 {
+    text-wrap: balance;
+  }
+}
+
+@layer components {
+  /* Enamel nameplate: fired cobalt with the thin white line set in from the edge. */
+  .nameplate {
+    @apply rounded-md bg-primary text-primary-foreground;
+    outline: 1.5px solid rgb(255 255 255 / 0.85);
+    outline-offset: -6px;
+    font-stretch: 112%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
