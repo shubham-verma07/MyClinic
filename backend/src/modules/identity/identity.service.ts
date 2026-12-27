@@ -2,13 +2,18 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Env } from '../../config/env.js';
 import { DbService, type Tx } from '../../database/db.service.js';
+import type { ActionTokenPurpose } from '../../generated/prisma/enums.js';
 import { hashToken, newToken } from './tokens.js';
 
 const RESET_TTL_MS = 60 * 60 * 1000;
+const VERIFY_TTL_MS = 24 * 60 * 60 * 1000;
 
-export interface OneTimeLink {
+/** Internal: holds the raw token. Only Mailer.deliver() decides what a response shows. */
+export interface IssuedLink {
   url: string;
   expiresAt: Date;
+  email: string;
+  purpose: ActionTokenPurpose;
 }
 
 /** Global user accounts and the one-time links that let people into them. */
@@ -32,7 +37,7 @@ export class IdentityService {
   }
 
   /** Replaces any earlier invitation link for this membership. */
-  issueInvitation(tx: Tx, target: { userId: string; tenantId: string; membershipId: string }): Promise<OneTimeLink> {
+  issueInvitation(tx: Tx, target: { userId: string; tenantId: string; membershipId: string }): Promise<IssuedLink> {
     const days = this.config.get('INVITATION_TTL_DAYS', { infer: true });
     return this.db.withAuthScope(tx, async () => {
       await this.revokeInvitations(tx, target.tenantId, target.membershipId);
@@ -47,10 +52,19 @@ export class IdentityService {
     });
   }
 
-  issuePasswordReset(tx: Tx, userId: string): Promise<OneTimeLink> {
+  issuePasswordReset(tx: Tx, userId: string): Promise<IssuedLink> {
     return this.db.withAuthScope(tx, async () => {
       await this.revokePasswordResets(tx, userId);
       return this.issue(tx, { purpose: 'PASSWORD_RESET', userId }, RESET_TTL_MS, 'reset-password');
+    });
+  }
+
+  issueEmailVerification(tx: Tx, userId: string): Promise<IssuedLink> {
+    return this.db.withAuthScope(tx, async () => {
+      await tx.actionToken.updateMany({
+        where: { userId, purpose: 'EMAIL_VERIFICATION', usedAt: null }, data: { usedAt: new Date() },
+      });
+      return this.issue(tx, { purpose: 'EMAIL_VERIFICATION', userId }, VERIFY_TTL_MS, 'verify-email');
     });
   }
 
@@ -64,15 +78,17 @@ export class IdentityService {
 
   private async issue(
     tx: Tx,
-    data: { purpose: 'INVITATION' | 'PASSWORD_RESET'; userId: string; tenantId?: string; membershipId?: string },
+    data: { purpose: ActionTokenPurpose; userId: string; tenantId?: string; membershipId?: string },
     ttlMs: number,
     path: string,
-  ): Promise<OneTimeLink> {
+  ): Promise<IssuedLink> {
     const raw = newToken();
     const expiresAt = new Date(Date.now() + ttlMs);
-    await tx.actionToken.create({ data: { ...data, tokenHash: hashToken(raw), expiresAt } });
+    const sentByEmail = this.config.get('MAIL_PROVIDER', { infer: true }) !== 'none';
+    await tx.actionToken.create({ data: { ...data, tokenHash: hashToken(raw), expiresAt, sentByEmail } });
+    const { email } = await tx.user.findUniqueOrThrow({ where: { id: data.userId }, select: { email: true } });
     const origin = this.config.get('APP_PUBLIC_URL', { infer: true }).replace(/\/$/, '');
     // URL fragment: browsers never send it, so the token stays out of access logs.
-    return { url: `${origin}/${path}#token=${raw}`, expiresAt };
+    return { url: `${origin}/${path}#token=${raw}`, expiresAt, email, purpose: data.purpose };
   }
 }

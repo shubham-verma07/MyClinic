@@ -12,9 +12,15 @@ let routes: { method: 'get' | 'post' | 'patch'; path: string }[];
 const PUBLIC = new Set([
   'post /auth/login', 'post /auth/refresh', 'post /auth/logout', 'post /auth/invitations/preview',
   'post /auth/invitations/accept', 'post /auth/password/reset', 'get /health/live', 'get /health/ready',
+  'post /auth/mfa/login', 'post /auth/password/forgot', 'post /auth/email/verify', 'get /public/clinics/{slug}/privacy-notice',
 ]);
 const STAFF_READABLE = new Set([
   'get /clinic/profile', 'get /clinic/branches', 'get /clinic/staff', 'get /clinic/staff/{id}', 'get /clinic/dashboard',
+  'get /clinic/patients', 'get /clinic/patients/{id}', 'get /clinic/patients/{id}/consents', 'get /clinic/privacy/notices',
+]);
+const RECEPTION_WRITABLE = new Set([
+  'post /clinic/patients', 'patch /clinic/patients/{id}', 'post /clinic/patients/{id}/consents',
+  'post /clinic/patients/{id}/erasure-requests',
 ]);
 const key = (r: { method: string; path: string }) => `${r.method} ${r.path}`;
 const concrete = (path: string) => path.replace(/\{\w+\}/g, '00000000-0000-4000-8000-000000000000');
@@ -32,7 +38,7 @@ afterAll(() => h.stop());
 
 it('finds the routes', () => {
   expect(routes.length).toBeGreaterThan(25);
-  for (const p of PUBLIC) expect(routes.map(key)).toContain(p);
+  for (const p of [...PUBLIC, ...STAFF_READABLE, ...RECEPTION_WRITABLE]) expect(routes.map(key)).toContain(p);
 });
 
 it('requires sign-in on everything that is not deliberately public', async () => {
@@ -51,11 +57,12 @@ it('keeps every platform route from clinic staff, admins included', async () => 
   }
 });
 
-it('lets doctors and receptionists read, and nothing more', async () => {
+it('lets doctors read and receptionists also keep the patient register, and nothing more', async () => {
   for (const r of routes.filter((r) => r.path.startsWith('/clinic'))) {
     for (const client of [doctor, receptionist]) {
       const { status } = await client.call(r.method, concrete(r.path));
       if (STAFF_READABLE.has(key(r))) expect([200, 404], key(r)).toContain(status);
+      else if (client === receptionist && RECEPTION_WRITABLE.has(key(r))) expect([400, 404], key(r)).toContain(status);
       else expect(status, key(r)).toBe(403);
     }
   }

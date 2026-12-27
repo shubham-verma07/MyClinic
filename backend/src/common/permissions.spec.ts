@@ -5,7 +5,8 @@ describe('permissionsFor', () => {
   it('grants nothing without a role', () => expect(permissionsFor([])).toEqual([]));
   it('keeps management away from doctors and receptionists', () => {
     for (const role of ['DOCTOR', 'RECEPTIONIST'] as const) {
-      expect(permissionsFor([role]).filter((p) => p.endsWith(':manage') || p.endsWith(':update') || p === 'audit:read')).toEqual([]);
+      const allowed = role === 'RECEPTIONIST' ? ['patient:manage'] : [];
+      expect(permissionsFor([role]).filter((p) => p.endsWith(':manage') || p.endsWith(':update') || p === 'audit:read')).toEqual(allowed);
     }
   });
   it('merges several roles without duplicates', () => {

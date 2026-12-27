@@ -3,7 +3,7 @@
 # database it switches Row-Level Security off and then expects:
 #   test/rls.spec.ts               to FAIL (it tests the database alone)
 #   test/tenant-isolation.spec.ts  to PASS (the application layer holds by itself)
-# Failures of rls.spec.ts are expected here and nowhere else. See docs/PHASE-1-SIGN-OFF.md.
+# Failures of rls.spec.ts are expected here and nowhere else. See docs/PHASE-1-FINAL-SECURITY-REPORT.md.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 compose=(docker compose -f "$PWD/docker-compose.test.yml")

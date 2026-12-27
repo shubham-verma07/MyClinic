@@ -1,0 +1,20 @@
+# Stand-ins for outside services, used by scripts/infra-check.sh only.
+services:
+  # Speaks S3; plays the storage outside the server
+  s3:
+    image: clinic-infra-backup
+    pull_policy: never
+    command: ["sh", "-c", "mkdir -p /state/s3/offsite && exec rclone serve s3 --addr :9000 --auth-key rehearsal,rehearsal-secret /state/s3"]
+    networks: [egress]
+  # Prints the alerts it receives
+  webhook:
+    image: clinic-backend
+    pull_policy: never
+    init: true
+    command: ["node", "-e", "require('http').createServer((q,r)=>{let b='';q.on('data',d=>b+=d).on('end',()=>{for(const a of JSON.parse(b).alerts)console.log(a.status,a.labels.alertname);r.end()})}).listen(8000)"]
+    networks: [public]
+    depends_on: { migrate: { condition: service_completed_successfully } }
+  backup:
+    image: clinic-infra-backup
+    environment: { RCLONE_CONFIG_OFFSITE_PROVIDER: Rclone }
+    depends_on: { s3: { condition: service_started } }

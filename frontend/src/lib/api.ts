@@ -22,7 +22,7 @@ export const hasAccessToken = () => accessToken !== null
 export const setSessionEndHandler = (handler: () => void) => { onSessionEnd = handler }
 
 interface Options {
-  method?: 'GET' | 'POST' | 'PATCH'
+  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'
   body?: object
   clinicId?: string
 }

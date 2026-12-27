@@ -4,7 +4,7 @@ import { AppError } from '../../common/errors.js';
 import type { Tx } from '../../database/db.service.js';
 import type { ClinicRole } from '../../generated/prisma/enums.js';
 import { AuditService } from '../audit/audit.service.js';
-import { IdentityService, type OneTimeLink } from '../identity/identity.service.js';
+import { IdentityService, type IssuedLink } from '../identity/identity.service.js';
 
 export interface NewMember {
   tenantId: string;
@@ -22,7 +22,7 @@ export class MembershipInviter {
     private readonly audit: AuditService,
   ) {}
 
-  async invite(tx: Tx, actor: Actor, member: NewMember): Promise<{ membershipId: string; invitation: OneTimeLink }> {
+  async invite(tx: Tx, actor: Actor, member: NewMember): Promise<{ membershipId: string; invitation: IssuedLink }> {
     const { tenantId, email, displayName, phone, roles } = member;
     const user = await this.identity.findOrCreateUser(tx, email, displayName);
     const existing = await tx.membership.findFirst({ where: { tenantId, userId: user.id }, select: { id: true } });
@@ -37,7 +37,7 @@ export class MembershipInviter {
     return { membershipId: membership.id, invitation };
   }
 
-  async renew(tx: Tx, actor: Actor, tenantId: string, membershipId: string): Promise<OneTimeLink> {
+  async renew(tx: Tx, actor: Actor, tenantId: string, membershipId: string): Promise<IssuedLink> {
     const membership = await tx.membership.findFirst({ where: { id: membershipId, tenantId } });
     if (!membership) throw AppError.notFound('Staff member');
     if (membership.status !== 'INVITED') {

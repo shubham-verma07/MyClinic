@@ -10,6 +10,14 @@ export const formatDate = (iso: string, timeZone?: string) =>
 export const formatDateTime = (iso: string, timeZone?: string) =>
   new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone }).format(new Date(iso))
 
+/** Rough name for a browser, enough to recognize one's own devices. */
+export function describeDevice(userAgent: string | null): string {
+  const find = (names: Record<string, RegExp>) => Object.entries(names).find(([, re]) => re.test(userAgent ?? ''))?.[0]
+  const browser = find({ Edge: /Edg/, Firefox: /Firefox/, Chrome: /Chrome|CriOS/, Safari: /Safari/ }) ?? 'Unknown browser'
+  const system = find({ Android: /Android/, iPhone: /iPhone/, iPad: /iPad/, Windows: /Windows/, macOS: /Mac OS/, Linux: /Linux/ })
+  return system ? `${browser} on ${system}` : browser
+}
+
 export const formatAddress = (a: { addressLine: string | null; city: string | null; state: string | null; postalCode: string | null }) =>
   [a.addressLine, a.city, [a.state, a.postalCode].filter(Boolean).join(' ')].filter(Boolean).join(', ')
 
@@ -46,6 +54,18 @@ export function describeAudit({ action, metadata: m }: Pick<AuditEntry, 'action'
     case 'auth.password_changed': return 'changed their password'
     case 'auth.password_reset_issued': return `made a password reset link for ${name}`
     case 'auth.password_reset': return 'reset their password'
+    case 'auth.password_reset_requested': return 'asked for a password reset link'
+    case 'auth.email_verified': return 'confirmed their email address'
+    case 'auth.mfa_enabled': return 'turned on two-step sign-in'
+    case 'auth.mfa_disabled': return 'turned off two-step sign-in'
+    case 'auth.mfa_failed': return 'entered a wrong sign-in code'
+    case 'auth.recovery_code_used': return 'signed in with a recovery code'
+    case 'auth.session_revoked': return 'signed out another device'
+    case 'privacy.notice_published': return 'published a new privacy notice'
+    case 'privacy.retention_changed': return 'changed how long patient records are kept'
+    case 'patient.erasure_requested': return 'asked for a patient record to be erased'
+    case 'patient.erasure_rejected': return 'refused to erase a patient record'
+    case 'patient.erased': return 'erased a patient record'
     default: return action
   }
 }

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { demo, expectAccessible, ROOT, signIn } from './helpers'
+import { demo, enterRecoveryCode, expectAccessible, ROOT, signIn } from './helpers'
 
 test.describe('signing in', () => {
   test('explains a wrong password and keeps the email', async ({ page }) => {
@@ -19,6 +19,7 @@ test.describe('signing in', () => {
     await page.getByLabel('Email').fill(ROOT.email)
     await page.getByLabel('Password').fill(ROOT.password)
     await page.getByRole('button', { name: 'Sign in' }).click()
+    await enterRecoveryCode(page)
     await expect(page).toHaveURL(/platform\/activity/)
     await page.reload()
     await expect(page.getByRole('heading', { name: 'Activity' })).toBeVisible()

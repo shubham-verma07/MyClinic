@@ -1,0 +1,28 @@
+# HTTPS with a real certificate from Let's Encrypt, obtained and renewed by Caddy.
+# Needs a DNS record for DOMAIN pointing here and ports 80 and 443 open (docs/DEPLOYMENT.md).
+services:
+  caddy:
+    image: caddy:2.11.9-alpine
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?set it in .env}
+      TLS_ISSUER: ${TLS_ISSUER:?set your e-mail address in .env}
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Certificates and account key: losing them means new certificates and possibly rate limits
+      - caddy-data:/data
+    ports: ["${HTTP_PORT:-80}:80", "${HTTPS_PORT:-443}:443"]
+    networks: [edge, public]
+    depends_on: { nginx: { condition: service_healthy } }
+
+  # Only Caddy can reach nginx now, so its X-Forwarded-For can be trusted
+  nginx:
+    ports: !reset []
+    networks: !override [web, edge]
+    volumes: ["./nginx/behind-tls.conf:/etc/nginx/conf.d/00-behind-tls.conf:ro"]
+
+networks:
+  edge: { internal: true }
+
+volumes:
+  caddy-data:

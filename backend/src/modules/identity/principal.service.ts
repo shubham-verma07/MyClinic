@@ -45,7 +45,7 @@ export class PrincipalService {
     return this.db.auth(async (tx) => {
       const session = await tx.session.findFirst({
         where: { id: sessionId, userId, revokedAt: null, expiresAt: { gt: new Date() }, user: { isActive: true } },
-        include: { user: true },
+        include: { user: { include: { mfa: { select: { confirmedAt: true } } } } },
       });
       if (!session) return null;
       const memberships = await tx.membership.findMany({
@@ -59,6 +59,9 @@ export class PrincipalService {
         email: session.user.email,
         fullName: session.user.fullName,
         isSuperAdmin: session.user.isSuperAdmin,
+        emailVerified: session.user.emailVerifiedAt !== null,
+        mfaEnabled: !!session.user.mfa?.confirmedAt,
+        mfaVerified: session.mfaVerifiedAt !== null,
         memberships: memberships.map((m) => ({
           membershipId: m.id,
           tenantId: m.tenantId,

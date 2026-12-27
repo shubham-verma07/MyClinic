@@ -1,7 +1,7 @@
 # Clinic Automation SaaS
 
 Multi-tenant platform for clinics. Phase 1 covers sign-in, roles, clinics, branches, staff and
-the audit log. Appointment booking, WhatsApp, Google Calendar and billing come later; their
+the audit log, plus patient records with consent as an API without screens. Appointment booking, WhatsApp, Google Calendar and billing come later; their
 tables and module boundaries exist, their workflows do not.
 
 | Folder | Contents |
@@ -9,18 +9,28 @@ tables and module boundaries exist, their workflows do not.
 | `backend` | NestJS API, Prisma schema, migrations, seeds, tests |
 | `frontend` | React, Tailwind CSS and shadcn/ui web app, unit and browser tests |
 | `nginx` | Public reverse proxy |
-| `docs/DEPLOYMENT.md` | Production setup, HTTPS, backups, upgrades |
-| `docs/PHASE-1-SIGN-OFF.md` | Security review, remaining risks, Phase 2 prerequisites |
+| `egress`, `caddy`, `backup`, `monitoring` | Outbound allow-list, HTTPS, backups, alerts |
+| `docs/PRODUCTION-READINESS.md` | What is ready, what is missing, go-live checklist |
+| `docs/DEPLOYMENT.md` | Production setup, HTTPS, e-mail, upgrades, monitoring |
+| `docs/BACKUP-RESTORE.md` | Backups and how to restore them |
+| `docs/ENCRYPTION-ARCHITECTURE.md` | Keys, encrypted data, rotation |
+| `docs/PATIENT-PRIVACY.md` | Consent, erasure, retention, open legal questions |
+| `docs/PHASE-1-FINAL-SECURITY-REPORT.md` | Findings, RLS report, test results |
+| `docs/PHASE-1-SIGN-OFF.md` | The earlier review, kept for reference |
 
 ## Run it
 
 Needs Docker with Compose.
 
-    cp .env.example .env        # then fill in the empty values
+    cp .env.example .env        # then fill in the first three secrets and the Super Admin
     docker compose up -d --build --wait
     docker compose run --rm seed-admin
 
-Open http://localhost:8080 and sign in as the Super Admin from `.env`. For two sample clinics, set
+On a development machine without AWS, set `KMS_PROVIDER=local`, `ALLOW_LOCAL_KMS=true` and
+`ENCRYPTION_LOCAL_KEYS=k1:<output of openssl rand -hex 32>`.
+
+Open http://localhost:8080 and sign in as the Super Admin from `.env`. You need an authenticator app: platform pages
+open after two-step sign-in is set up. For two sample clinics, set
 `ALLOW_DEMO_SEED=true` and a `DEMO_PASSWORD`, then run `docker compose run --rm seed-demo`.
 Sample accounts, all with that password:
 
@@ -42,11 +52,13 @@ Redis on 6380. Set `SWAGGER_ENABLED=true` for API documentation at http://localh
 
 Needs Node.js 24 or later. Run `npm ci` in both folders, and `npm run generate` in `backend`.
 
-    docker compose -f docker-compose.test.yml up -d --wait      # throwaway database, in memory
-    cd backend  && npm test && npm run test:integration
-    cd frontend && npm test
-    ./scripts/e2e.sh                                            # own stack on port 8090, Google Chrome
-    ./scripts/rls-mutation-check.sh                             # do the isolation tests notice missing RLS?
+    ./scripts/test.sh           # everything without a browser, about 2 minutes
+    ./scripts/e2e.sh            # browser tests, own stack on port 8090, Google Chrome
+    ./scripts/infra-check.sh    # HTTPS, outbound rules, backup and restore, alerts; about 4 minutes
+
+To run single suites, start `docker compose -f docker-compose.test.yml up -d --wait` and use `npm test` or
+`npm run test:integration`. `scripts/rls-mutation-check.sh` switches RLS off in a throwaway database: its listed test
+failures are expected. GitHub Actions runs all of this (`.github/workflows/ci.yml`).
 
 `KEEP=1 ./scripts/e2e.sh` leaves the end-to-end stack running. Set `E2E_BROWSER_CHANNEL=chromium`
 after `npx playwright install chromium` if Chrome is not installed.
@@ -79,6 +91,9 @@ All paths start with `/api/v1`.
 | `/auth/invitations/preview`, `/accept` | Public, with link token | POST |
 | `/auth/me` | Signed in | GET, PATCH |
 | `/auth/password/change` | Signed in | POST |
+| `/auth/mfa/login`, `/auth/password/forgot`, `/auth/email/verify` | Public | POST |
+| `/auth/mfa/setup`, `/confirm`, `/disable`, `/auth/email/verification` | Signed in | POST |
+| `/auth/sessions`, `/auth/sessions/:id`, `/auth/sessions/revoke-others` | Signed in | GET / DELETE / POST |
 | `/platform/dashboard`, `/platform/audit-logs` | Super Admin | GET |
 | `/platform/clinics` | Super Admin | GET, POST |
 | `/platform/clinics/:id` | Super Admin | GET, PATCH |
@@ -90,14 +105,20 @@ All paths start with `/api/v1`.
 | `/clinic/staff`, `/clinic/staff/:id` | Read: all clinic roles. Write: Clinic Admin | GET, POST / GET, PATCH |
 | `/clinic/staff/:id/disable`, `/enable`, `/invitation` | Clinic Admin | POST |
 | `/clinic/audit-logs` | Clinic Admin | GET |
+| `/clinic/patients`, `/clinic/patients/:id` | Read: all clinic roles. Write: Clinic Admin, Receptionist | GET, POST / GET, PATCH |
+| `/clinic/patients/:id/consents`, `/erasure-requests` | Same | GET, POST / POST |
+| `/clinic/patients/:id/export`, `/access-log` | Clinic Admin | GET |
+| `/clinic/privacy/notices` | Read: all clinic roles. Write: Clinic Admin | GET, POST |
+| `/clinic/privacy/retention`, `/erasure-requests` | Clinic Admin | GET, PUT / GET |
+| `/clinic/privacy/erasure-requests/:id/complete`, `/reject` | Clinic Admin | POST |
+| `/public/clinics/:slug/privacy-notice` | Public | GET |
 | `/health/live`, `/health/ready` | Public | GET |
 
 Errors look like `{ "error": { "code", "message", "details", "requestId" } }`.
 
 ## Known limits
 
-- No e-mail is sent. Invitations and password resets are one-time links that the person who creates
-  them must pass on.
-- Super Admins can reset passwords of clinic admins only. Doctors and receptionists who forget their
-  password have no self-service way back until e-mail delivery exists.
+- Without an e-mail provider, one-time links are shown to the person who creates them, and doctors and receptionists
+  cannot recover a forgotten password.
+- Patient records, consent and privacy settings have an API but no screens yet.
 - Prisma stays on 7.10.1: the version 8 CLI had no matching client package when this was built.

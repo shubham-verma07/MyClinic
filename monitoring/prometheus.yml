@@ -1,0 +1,32 @@
+global: { scrape_interval: 15s, evaluation_interval: 15s }
+rule_files: [/etc/prometheus/alerts.yml]
+alerting: { alertmanagers: [{ static_configs: [{ targets: ["alertmanager:9093"] }] }] }
+
+scrape_configs:
+  - job_name: api-live
+    metrics_path: /probe
+    params: { module: [http_ok] }
+    static_configs: [{ targets: ["http://backend:3000/api/v1/health/live"] }]
+    relabel_configs: &probe
+      - { source_labels: [__address__], target_label: __param_target }
+      - { target_label: __address__, replacement: "blackbox:9115" }
+  - job_name: api-ready
+    metrics_path: /probe
+    params: { module: [http_ok] }
+    static_configs: [{ targets: ["http://backend:3000/api/v1/health/ready"] }]
+    relabel_configs: *probe
+  - job_name: cache
+    metrics_path: /probe
+    params: { module: [not_degraded] }
+    static_configs: [{ targets: ["http://backend:3000/api/v1/health/ready"] }]
+    relabel_configs: *probe
+  - job_name: website
+    metrics_path: /probe
+    params: { module: [http_ok] }
+    static_configs: [{ targets: ["http://nginx:8080/"] }]
+    relabel_configs: *probe
+  - job_name: backup
+    metrics_path: /metrics
+    # busybox serves the file without a Prometheus content type
+    fallback_scrape_protocol: PrometheusText0.0.4
+    static_configs: [{ targets: ["backup:9100"] }]

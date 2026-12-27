@@ -33,6 +33,7 @@ enum MembershipStatus {
 enum ActionTokenPurpose {
   INVITATION
   PASSWORD_RESET
+  EMAIL_VERIFICATION
 }
 
 enum ActorType {
@@ -58,13 +59,17 @@ model Clinic {
   createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt   DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  branches         Branch[]
-  memberships      Membership[]
-  auditLogs        AuditLog[]
-  patients         Patient[]
-  whatsappAccounts WhatsappAccount[]
-  notificationJobs NotificationJob[]
-  subscriptions    Subscription[]
+  branches           Branch[]
+  memberships        Membership[]
+  auditLogs          AuditLog[]
+  patients           Patient[]
+  whatsappAccounts   WhatsappAccount[]
+  notificationJobs   NotificationJob[]
+  subscriptions      Subscription[]
+  dataKeys           TenantDataKey[]
+  integrationSecrets IntegrationSecret[]
+  privacyNotices     PrivacyNotice[]
+  retentionPolicy    RetentionPolicy?
 
   @@index([status])
   @@map("clinics")
@@ -94,20 +99,24 @@ model Branch {
 
 /// Global identity. One person, one login, any number of clinics.
 model User {
-  id           String    @id @default(uuid(7)) @db.Uuid
+  id              String    @id @default(uuid(7)) @db.Uuid
   /// Always stored lower-case (enforced by a CHECK constraint).
-  email        String    @unique @db.VarChar(254)
-  fullName     String    @map("full_name") @db.VarChar(160)
-  isSuperAdmin Boolean   @default(false) @map("is_super_admin")
-  isActive     Boolean   @default(true) @map("is_active")
-  lastLoginAt  DateTime? @map("last_login_at") @db.Timestamptz(3)
-  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt    DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  email           String    @unique @db.VarChar(254)
+  fullName        String    @map("full_name") @db.VarChar(160)
+  /// Set once a link sent to this address was used.
+  emailVerifiedAt DateTime? @map("email_verified_at") @db.Timestamptz(3)
+  isSuperAdmin    Boolean   @default(false) @map("is_super_admin")
+  isActive        Boolean   @default(true) @map("is_active")
+  lastLoginAt     DateTime? @map("last_login_at") @db.Timestamptz(3)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  credential   UserCredential?
-  sessions     Session[]
-  actionTokens ActionToken[]
-  memberships  Membership[]
+  credential    UserCredential?
+  mfa           UserMfa?
+  recoveryCodes MfaRecoveryCode[]
+  sessions      Session[]
+  actionTokens  ActionToken[]
+  memberships   Membership[]
 
   @@map("users")
 }
@@ -129,6 +138,8 @@ model Session {
   ip            String?   @db.VarChar(64)
   userAgent     String?   @map("user_agent") @db.VarChar(255)
   expiresAt     DateTime  @map("expires_at") @db.Timestamptz(3)
+  /// Set when this session passed a second factor.
+  mfaVerifiedAt DateTime? @map("mfa_verified_at") @db.Timestamptz(3)
   revokedAt     DateTime? @map("revoked_at") @db.Timestamptz(3)
   revokedReason String?   @map("revoked_reason") @db.VarChar(40)
   createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -163,6 +174,8 @@ model ActionToken {
   tenantId     String?            @map("tenant_id") @db.Uuid
   membershipId String?            @map("membership_id") @db.Uuid
   tokenHash    String             @unique @map("token_hash") @db.Char(64)
+  /// Using an e-mailed link proves control of the address; a link handed over by a person does not.
+  sentByEmail  Boolean            @default(false) @map("sent_by_email")
   expiresAt    DateTime           @map("expires_at") @db.Timestamptz(3)
   usedAt       DateTime?          @map("used_at") @db.Timestamptz(3)
   createdAt    DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -290,18 +303,28 @@ enum SubscriptionStatus {
 }
 
 model Patient {
-  id        String   @id @default(uuid(7)) @db.Uuid
-  tenantId  String   @map("tenant_id") @db.Uuid
-  fullName  String   @map("full_name") @db.VarChar(160)
-  phone     String   @db.VarChar(20)
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id             String    @id @default(uuid(7)) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  fullName       String    @map("full_name") @db.VarChar(160)
+  /// AES-256-GCM, see src/crypto. Never select this into an API response undecrypted.
+  phoneEncrypted Bytes?    @map("phone_encrypted")
+  /// Keyed hash of the normalized number: allows exact lookup without storing it readable.
+  phoneIndex     String?   @map("phone_index") @db.Char(64)
+  /// A minor's consent has to come from a parent or guardian.
+  isMinor        Boolean   @default(false) @map("is_minor")
+  erasedAt       DateTime? @map("erased_at") @db.Timestamptz(3)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  clinic       Clinic        @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  appointments Appointment[]
+  clinic          Clinic             @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  appointments    Appointment[]
+  consents        ConsentRecord[]
+  erasureRequests ErasureRequest[]
+  accessLogs      PatientAccessLog[]
 
   @@unique([tenantId, id])
-  @@index([tenantId, phone])
+  @@index([tenantId, phoneIndex])
+  @@index([tenantId, fullName])
   @@map("patients")
 }
 
@@ -366,18 +389,18 @@ model GoogleCalendarAccount {
 
 /// Transactional outbox for the future notification worker.
 model NotificationJob {
-  id          String             @id @default(uuid(7)) @db.Uuid
-  tenantId    String             @map("tenant_id") @db.Uuid
-  channel     String             @db.VarChar(20)
-  template    String             @db.VarChar(80)
-  payload     Json
+  id        String             @id @default(uuid(7)) @db.Uuid
+  tenantId  String             @map("tenant_id") @db.Uuid
+  channel   String             @db.VarChar(20)
+  template  String             @db.VarChar(80)
+  payload   Json
   /// Makes enqueueing idempotent within a clinic.
-  dedupeKey   String             @map("dedupe_key") @db.VarChar(160)
-  status      NotificationStatus @default(PENDING)
-  attempts    Int                @default(0)
-  runAt       DateTime           @default(now()) @map("run_at") @db.Timestamptz(3)
-  createdAt   DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt   DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  dedupeKey String             @map("dedupe_key") @db.VarChar(160)
+  status    NotificationStatus @default(PENDING)
+  attempts  Int                @default(0)
+  runAt     DateTime           @default(now()) @map("run_at") @db.Timestamptz(3)
+  createdAt DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   clinic Clinic @relation(fields: [tenantId], references: [id], onDelete: Restrict)
 
@@ -417,4 +440,209 @@ model Subscription {
   @@index([tenantId])
   @@index([planId])
   @@map("subscriptions")
+}
+
+// ---------------------------------------------------------------------------
+// Second factor (auth scope only)
+// ---------------------------------------------------------------------------
+
+model UserMfa {
+  userId        String    @id @map("user_id") @db.Uuid
+  /// TOTP secret, encrypted directly by the key management service.
+  secretWrapped Bytes     @map("secret_wrapped")
+  kekId         String    @map("kek_id") @db.VarChar(255)
+  /// NULL until the first code was entered; an unconfirmed setup protects nothing.
+  confirmedAt   DateTime? @map("confirmed_at") @db.Timestamptz(3)
+  /// Highest accepted time step: a code works once.
+  lastUsedStep  BigInt    @default(0) @map("last_used_step")
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_mfa")
+}
+
+model MfaRecoveryCode {
+  id       String    @id @default(uuid(7)) @db.Uuid
+  userId   String    @map("user_id") @db.Uuid
+  codeHash String    @map("code_hash") @db.Char(64)
+  usedAt   DateTime? @map("used_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, codeHash])
+  @@map("mfa_recovery_codes")
+}
+
+// ---------------------------------------------------------------------------
+// Encryption (docs/ENCRYPTION-ARCHITECTURE.md)
+// ---------------------------------------------------------------------------
+
+enum DataKeyPurpose {
+  ENCRYPTION
+  LOOKUP
+}
+
+/// Per-clinic data keys, stored only in wrapped form.
+model TenantDataKey {
+  id         String         @id @default(uuid(7)) @db.Uuid
+  tenantId   String         @map("tenant_id") @db.Uuid
+  purpose    DataKeyPurpose
+  version    Int
+  wrappedKey Bytes          @map("wrapped_key")
+  /// Which master key wrapped it.
+  kekId      String         @map("kek_id") @db.VarChar(255)
+  isActive   Boolean        @default(true) @map("is_active")
+  createdAt  DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  clinic Clinic @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, purpose, version])
+  @@map("tenant_data_keys")
+}
+
+/// Integration secrets without a table of their own, e.g. a webhook app secret.
+model IntegrationSecret {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  provider       String   @db.VarChar(40)
+  name           String   @db.VarChar(80)
+  valueEncrypted Bytes    @map("value_encrypted")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  clinic Clinic @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, provider, name])
+  @@map("integration_secrets")
+}
+
+// ---------------------------------------------------------------------------
+// Patient privacy (docs/PATIENT-PRIVACY.md)
+// ---------------------------------------------------------------------------
+
+enum ConsentPurpose {
+  TREATMENT
+  APPOINTMENT_MESSAGES
+  RECORD_SHARING
+  MARKETING
+}
+
+enum ConsentAction {
+  GRANTED
+  WITHDRAWN
+}
+
+enum ConsentMethod {
+  IN_PERSON
+  PHONE
+  WHATSAPP
+  WEB
+}
+
+enum ConsentGiver {
+  PATIENT
+  GUARDIAN
+}
+
+enum ErasureStatus {
+  REQUESTED
+  COMPLETED
+  REJECTED
+}
+
+enum PatientAccessAction {
+  LIST
+  VIEW
+  CREATE
+  UPDATE
+  EXPORT
+  ERASE
+}
+
+/// Published notices never change: a consent refers to the exact text that was shown.
+model PrivacyNotice {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  language  String   @db.VarChar(10)
+  version   Int
+  body      String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  clinic   Clinic          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  consents ConsentRecord[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, language, version])
+  @@map("privacy_notices")
+}
+
+/// Append-only. The newest record per purpose is the current state.
+model ConsentRecord {
+  id           String         @id @default(uuid(7)) @db.Uuid
+  tenantId     String         @map("tenant_id") @db.Uuid
+  patientId    String         @map("patient_id") @db.Uuid
+  purpose      ConsentPurpose
+  action       ConsentAction
+  noticeId     String?        @map("notice_id") @db.Uuid
+  method       ConsentMethod
+  givenBy      ConsentGiver   @map("given_by")
+  guardianName String?        @map("guardian_name") @db.VarChar(160)
+  recordedBy   String?        @map("recorded_by") @db.Uuid
+  createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  patient Patient        @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: Restrict)
+  notice  PrivacyNotice? @relation(fields: [tenantId, noticeId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId, patientId, purpose, createdAt(sort: Desc)])
+  @@map("consent_records")
+}
+
+model ErasureRequest {
+  id          String        @id @default(uuid(7)) @db.Uuid
+  tenantId    String        @map("tenant_id") @db.Uuid
+  patientId   String        @map("patient_id") @db.Uuid
+  status      ErasureStatus @default(REQUESTED)
+  requestedBy String        @map("requested_by") @db.Uuid
+  decidedBy   String?       @map("decided_by") @db.Uuid
+  /// Why it was refused, or why it was approved before the retention period ended.
+  reason      String?       @db.VarChar(500)
+  decidedAt   DateTime?     @map("decided_at") @db.Timestamptz(3)
+  createdAt   DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  patient Patient @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId, status, createdAt])
+  @@index([tenantId, patientId])
+  @@map("erasure_requests")
+}
+
+model RetentionPolicy {
+  tenantId    String   @id @map("tenant_id") @db.Uuid
+  patientDays Int      @map("patient_days")
+  /// Off by default: deleting medical records unasked would be worse than keeping them.
+  autoErase   Boolean  @default(false) @map("auto_erase")
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  clinic Clinic @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@map("retention_policies")
+}
+
+/// Append-only: who saw or changed which patient. Holds IDs, never patient details.
+model PatientAccessLog {
+  id           String              @id @default(uuid(7)) @db.Uuid
+  tenantId     String              @map("tenant_id") @db.Uuid
+  patientId    String              @map("patient_id") @db.Uuid
+  /// NULL when the retention job acted.
+  membershipId String?             @map("membership_id") @db.Uuid
+  action       PatientAccessAction
+  ip           String?             @db.VarChar(64)
+  requestId    String?             @map("request_id") @db.VarChar(64)
+  createdAt    DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  patient Patient @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId, patientId, createdAt(sort: Desc)])
+  @@map("patient_access_logs")
 }

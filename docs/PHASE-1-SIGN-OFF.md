@@ -1,5 +1,7 @@
 # Phase 1 production-readiness review
 
+> Earlier review, kept for reference. `PHASE-1-FINAL-SECURITY-REPORT.md` replaces it.
+
 Reviewed 27 December 2026 on the full Docker stack and a throwaway test database.
 
 **Result: Phase 1 is signed off as a base for Phase 2.** Going live with real clinics also needs the

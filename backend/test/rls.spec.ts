@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { LocalKeyManager } from '../src/crypto/key-manager.js';
 
 /**
  * Talks to PostgreSQL directly as the API's role, with no application code involved.
@@ -16,7 +17,7 @@ const ids = { [A]: fixtureIds(), [B]: fixtureIds() };
 function fixtureIds() {
   return {
     user: randomUUID(), membership: randomUUID(), branch: randomUUID(), doctor: randomUUID(),
-    patient: randomUUID(), plan: randomUUID(),
+    patient: randomUUID(), plan: randomUUID(), notice: randomUUID(), consent: randomUUID(),
   };
 }
 
@@ -68,7 +69,7 @@ beforeAll(async () => {
     await q(`INSERT INTO action_tokens (id, purpose, user_id, tenant_id, membership_id, token_hash, expires_at) VALUES ($1, 'INVITATION', $2, $3, $4, $5, now())`,
       [randomUUID(), f.user, t, f.membership, randomUUID().replaceAll('-', '').repeat(2)]);
     await q(`INSERT INTO audit_logs (id, tenant_id, actor_type, action, entity_type) VALUES ($1, $2, 'SYSTEM', 'test', 'clinic')`, [randomUUID(), t]);
-    await q(`INSERT INTO patients (id, tenant_id, full_name, phone) VALUES ($1, $2, 'P', '+910000000000')`, [f.patient, t]);
+    await q(`INSERT INTO patients (id, tenant_id, full_name) VALUES ($1, $2, 'P')`, [f.patient, t]);
     await q(`INSERT INTO appointments (id, tenant_id, branch_id, doctor_profile_id, patient_id, starts_at, ends_at) VALUES ($1, $2, $3, $4, $5, now(), now() + interval '15 minutes')`,
       [randomUUID(), t, f.branch, f.doctor, f.patient]);
     await q(`INSERT INTO whatsapp_accounts (id, tenant_id, waba_id, phone_number_id, display_phone) VALUES ($1, $2, 'w', $3, '1')`, [randomUUID(), t, t]);
@@ -76,6 +77,17 @@ beforeAll(async () => {
     await q(`INSERT INTO notification_jobs (id, tenant_id, channel, template, payload, dedupe_key) VALUES ($1, $2, 'WHATSAPP', 't', '{}', 'k')`, [randomUUID(), t]);
     await q(`INSERT INTO subscription_plans (id, code, name, monthly_price) VALUES ($1, $2, 'P', 1)`, [f.plan, `plan-${t}`.slice(0, 40)]);
     await q('INSERT INTO subscriptions (id, tenant_id, plan_id) VALUES ($1, $2, $3)', [randomUUID(), t, f.plan]);
+    await q(`INSERT INTO tenant_data_keys (id, tenant_id, purpose, version, wrapped_key, kek_id) VALUES ($1, $2, 'ENCRYPTION', 1, 'x', 'k')`, [randomUUID(), t]);
+    await q(`INSERT INTO integration_secrets (id, tenant_id, provider, name, value_encrypted) VALUES ($1, $2, 'p', 'n', 'x')`, [randomUUID(), t]);
+    await q(`INSERT INTO privacy_notices (id, tenant_id, language, version, body) VALUES ($1, $2, 'en', 1, 'b')`, [f.notice, t]);
+    await q(`INSERT INTO consent_records (id, tenant_id, patient_id, purpose, action, notice_id, method, given_by) VALUES ($1, $2, $3, 'TREATMENT', 'GRANTED', $4, 'IN_PERSON', 'PATIENT')`, [f.consent, t, f.patient, f.notice]);
+    await q(`INSERT INTO erasure_requests (id, tenant_id, patient_id, requested_by) VALUES ($1, $2, $3, $4)`, [randomUUID(), t, f.patient, f.membership]);
+    await q('INSERT INTO retention_policies (tenant_id, patient_days) VALUES ($1, 1000)', [t]);
+    await q(`INSERT INTO patient_access_logs (id, tenant_id, patient_id, action) VALUES ($1, $2, $3, 'VIEW')`, [randomUUID(), t, f.patient]);
+    // A real wrapped value: other specs in this database walk all MFA rows.
+    const mfa = await new LocalKeyManager(process.env.ENCRYPTION_LOCAL_KEYS!).wrap(Buffer.alloc(20), { app: 'clinic', purpose: 'mfa', user: f.user });
+    await q('INSERT INTO user_mfa (user_id, secret_wrapped, kek_id) VALUES ($1, $2, $3)', [f.user, Buffer.from(mfa.wrapped), mfa.kekId]);
+    await q('INSERT INTO mfa_recovery_codes (id, user_id, code_hash) VALUES ($1, $2, $3)', [randomUUID(), f.user, 'h']);
   }
 });
 
@@ -108,7 +120,7 @@ describe('configuration', () => {
 describe('every table with a tenant_id', () => {
   it('shows clinic A its own rows and none of clinic B', async () => {
     const tables = await tenantTables();
-    expect(tables.length).toBeGreaterThanOrEqual(12);
+    expect(tables.length).toBeGreaterThanOrEqual(19);
     for (const table of tables) {
       const { rows } = await as(inA, `SELECT DISTINCT tenant_id FROM ${table}`);
       expect(rows, table).toEqual([{ tenant_id: A }]);
@@ -119,6 +131,42 @@ describe('every table with a tenant_id', () => {
     for (const table of [...(await tenantTables()), 'clinics', 'users', 'user_credentials', 'sessions', 'refresh_tokens']) {
       const { rows } = await as({}, `SELECT count(*)::int AS n FROM ${table}`);
       expect(rows[0].n, table).toBe(0);
+    }
+  });
+
+  it('refuses to insert into clinic B', async () => {
+    for (const table of await tenantTables()) {
+      // Copies one of B's rows field by field, so the only thing wrong with it is the clinic.
+      const { rows: [{ row }] } = await owner.query(`SELECT to_jsonb(t) AS row FROM ${table} t WHERE tenant_id = $1 LIMIT 1`, [B]);
+      const outcome = as(inA, `INSERT INTO ${table} SELECT * FROM jsonb_populate_record(NULL::${table}, $1)`, [JSON.stringify(row)]);
+      // subscriptions is written by the platform only and has no tenant insert policy; all others check the clinic.
+      await expect(outcome, table).rejects.toThrow(/row-level security/);
+    }
+  });
+
+  it('refuses to delete from clinic B', async () => {
+    const { rows } = await owner.query(
+      `SELECT table_name FROM information_schema.role_table_grants
+       WHERE grantee = 'clinic_app' AND privilege_type = 'DELETE' AND table_schema = 'public'`);
+    const deletable = new Set(rows.map((r) => r.table_name));
+    for (const table of await tenantTables()) {
+      const outcome = as(inA, `DELETE FROM ${table} WHERE tenant_id = $1`, [B]);
+      if (deletable.has(table)) expect((await outcome).rowCount, table).toBe(0);
+      else await expect(outcome, table).rejects.toThrow(/permission denied/);
+    }
+  });
+
+  it('shows nothing for a clinic that does not exist or a scope that is not defined', async () => {
+    for (const table of await tenantTables()) {
+      for (const scope of [{ scope: 'tenant', tenant: randomUUID() }, { scope: 'TENANT', tenant: A }, { scope: 'admin', tenant: A }]) {
+        expect((await as(scope, `SELECT 1 FROM ${table}`)).rowCount, `${table} ${scope.scope}`).toBe(0);
+      }
+    }
+  });
+
+  it('fails instead of guessing when the tenant ID is malformed', async () => {
+    for (const tenant of ['*', `${A}' OR '1'='1`, 'null']) {
+      await expect(as({ scope: 'tenant', tenant }, 'SELECT 1 FROM patients')).rejects.toThrow(/invalid input syntax for type uuid/);
     }
   });
 
@@ -208,13 +256,14 @@ describe('sensitive data', () => {
 
   it.each(['tenant', 'platform', 'user'])('hides password hashes and sessions in %s scope', async (scope) => {
     const s = { scope, tenant: A, user: ids[A].user };
-    for (const table of ['user_credentials', 'sessions', 'refresh_tokens']) {
+    for (const table of ['user_credentials', 'sessions', 'refresh_tokens', 'user_mfa', 'mfa_recovery_codes']) {
       expect((await as(s, `SELECT 1 FROM ${table}`)).rowCount, table).toBe(0);
     }
   });
 
   it('keeps patients, appointments and integrations out of the platform scope', async () => {
-    for (const table of ['patients', 'appointments', 'whatsapp_accounts', 'google_calendar_accounts', 'doctor_profiles']) {
+    for (const table of ['patients', 'appointments', 'whatsapp_accounts', 'google_calendar_accounts', 'doctor_profiles', 'tenant_data_keys', 'integration_secrets',
+      'consent_records', 'erasure_requests', 'patient_access_logs']) {
       expect((await as({ scope: 'platform' }, `SELECT 1 FROM ${table}`)).rowCount, table).toBe(0);
     }
   });
@@ -248,4 +297,48 @@ it('does not leak a scope to the next user of a pooled connection', async () => 
   client.release();
   expect((await single.query('SELECT 1 FROM branches')).rowCount).toBe(0);
   await single.end();
+});
+
+describe('switching clinics', () => {
+  it('shows each clinic only its own rows when one connection serves both in turn', async () => {
+    const single = new pg.Pool({ connectionString: process.env.APP_DATABASE_URL, max: 1 });
+    const client = await single.connect();
+    for (const tenant of [A, B, A]) {
+      await client.query('BEGIN');
+      await client.query(`SELECT set_config('app.scope', 'tenant', true), set_config('app.tenant_id', $1, true)`, [tenant]);
+      expect((await client.query('SELECT id FROM patients')).rows).toEqual([{ id: ids[tenant].patient }]);
+      await client.query('COMMIT');
+    }
+    client.release();
+    await single.end();
+  });
+
+  it('drops the clinic when a transaction fails', async () => {
+    const single = new pg.Pool({ connectionString: process.env.APP_DATABASE_URL, max: 1 });
+    const client = await single.connect();
+    await client.query('BEGIN');
+    await client.query(`SELECT set_config('app.scope', 'tenant', true), set_config('app.tenant_id', $1, true)`, [A]);
+    await expect(client.query('SELECT 1/0')).rejects.toThrow();
+    await client.query('ROLLBACK');
+    expect((await client.query('SELECT 1 FROM patients')).rowCount).toBe(0);
+    client.release();
+    await single.end();
+  });
+});
+
+describe('rules a clinic cannot change about itself', () => {
+  it('cannot lift its suspension or take another short name', async () => {
+    await expect(as(inA, `UPDATE clinics SET status = 'SUSPENDED' WHERE id = $1`, [A])).rejects.toThrow(/managed by the platform/);
+    await expect(as(inA, `UPDATE clinics SET slug = 'other' WHERE id = $1`, [A])).rejects.toThrow(/managed by the platform/);
+    expect((await as(inA, `UPDATE clinics SET name = 'New name' WHERE id = $1`, [A])).rowCount).toBe(1);
+  });
+
+  it('cannot rewrite consent, notices or the access log', async () => {
+    for (const sql of [
+      `UPDATE consent_records SET action = 'GRANTED'`, 'DELETE FROM consent_records', `UPDATE privacy_notices SET body = 'x'`,
+      'DELETE FROM patient_access_logs', `UPDATE patient_access_logs SET action = 'LIST'`,
+    ]) await expect(as(inA, sql), sql).rejects.toThrow(/permission denied/);
+    // The one permitted change, used by erasure, still stops at the clinic border.
+    expect((await as(inA, 'UPDATE consent_records SET guardian_name = NULL')).rowCount).toBe(1);
+  });
 });

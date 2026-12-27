@@ -9,11 +9,15 @@ export type AuditAction =
   | 'staff.invited' | 'staff.invitation_renewed' | 'staff.joined' | 'staff.updated'
   | 'staff.disabled' | 'staff.enabled'
   | 'auth.login' | 'auth.login_failed' | 'auth.logout' | 'auth.refresh_reuse_detected'
-  | 'auth.password_changed' | 'auth.password_reset_issued' | 'auth.password_reset';
+  | 'auth.password_changed' | 'auth.password_reset_issued' | 'auth.password_reset_requested' | 'auth.password_reset'
+  | 'auth.email_verified' | 'auth.mfa_enabled' | 'auth.mfa_disabled' | 'auth.mfa_failed' | 'auth.recovery_code_used'
+  | 'auth.session_revoked'
+  | 'privacy.notice_published' | 'privacy.retention_changed'
+  | 'patient.erasure_requested' | 'patient.erasure_rejected' | 'patient.erased';
 
 export interface AuditEntry {
   action: AuditAction;
-  entityType: 'clinic' | 'branch' | 'membership' | 'user' | 'session';
+  entityType: 'clinic' | 'branch' | 'membership' | 'user' | 'session' | 'patient' | 'privacy_notice';
   entityId: string;
   tenantId?: string;
   metadata?: Prisma.InputJsonObject;

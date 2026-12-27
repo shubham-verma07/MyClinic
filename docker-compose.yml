@@ -5,6 +5,19 @@ x-backend-image: &backend-image
   image: clinic-backend
   pull_policy: never
 
+# Shared by everything that encrypts or decrypts
+x-crypto-env: &crypto-env
+  KMS_PROVIDER: ${KMS_PROVIDER:?set aws or local in .env}
+  KMS_KEY_ID: ${KMS_KEY_ID:-}
+  AWS_REGION: ${AWS_REGION:-ap-south-1}
+  AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+  AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+  ENCRYPTION_LOCAL_KEYS: ${ENCRYPTION_LOCAL_KEYS:-}
+  ALLOW_LOCAL_KMS: ${ALLOW_LOCAL_KMS:-false}
+  # Node sends all outbound HTTPS through the allow-listing proxy
+  HTTPS_PROXY: http://egress:3128
+  NODE_USE_ENV_PROXY: "1"
+
 services:
   postgres:
     image: postgres:18-alpine
@@ -64,11 +77,30 @@ services:
     networks: [data]
     depends_on: { migrate: { condition: service_completed_successfully } }
 
-  backend:
+  # Outbound HTTPS to the hosts in egress/allowed-domains.txt, and nowhere else
+  egress:
+    build: ./egress
+    restart: unless-stopped
+    networks: [egress, public]
+
+  # Daily: erases patients where a clinic turned that on, removes old sign-in data
+  retention:
     <<: *backend-image
     restart: unless-stopped
     init: true
+    command: ["sh", "-c", "while true; do npm run -s privacy:retention || echo 'Retention run failed' >&2; sleep 86400; done"]
     environment:
+      APP_DATABASE_URL: postgresql://clinic_app:${APP_DB_PASSWORD}@postgres:5432/clinic
+    networks: [data]
+    depends_on: { migrate: { condition: service_completed_successfully } }
+
+  # docker compose run --rm rotate-keys data|master   (docs/ENCRYPTION-ARCHITECTURE.md)
+  rotate-keys:
+    <<: *backend-image
+    profiles: [tools]
+    entrypoint: ["node", "dist/scripts/rotate-keys.js"]
+    environment: &backend-env
+      <<: *crypto-env
       APP_DATABASE_URL: postgresql://clinic_app:${APP_DB_PASSWORD}@postgres:5432/clinic
       REDIS_URL: redis://redis:6379
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?set it in .env}
@@ -77,9 +109,29 @@ services:
       TRUST_PROXY_HOPS: "1"
       SWAGGER_ENABLED: ${SWAGGER_ENABLED:-false}
       LOG_LEVEL: ${LOG_LEVEL:-info}
-    networks: [data, web]
+      SUPER_ADMIN_MFA: ${SUPER_ADMIN_MFA:-required}
+      MAIL_PROVIDER: ${MAIL_PROVIDER:-none}
+      MAIL_FROM: ${MAIL_FROM:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURITY: ${SMTP_SECURITY:-starttls}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_PROXY: http://egress:3128
+    networks: [data, egress]
     depends_on:
       migrate: { condition: service_completed_successfully }
+      egress: { condition: service_healthy }
+
+  backend:
+    <<: *backend-image
+    restart: unless-stopped
+    init: true
+    environment: *backend-env
+    networks: [data, web, egress]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      egress: { condition: service_healthy }
       redis: { condition: service_healthy }
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/v1/health/ready"]
@@ -118,7 +170,9 @@ networks:
   # has no password, so the web-facing containers must stay out of this network.
   data: { internal: true }
   web: { internal: true }
-  # The only network with a route to the outside; only nginx is on it
+  # From the backend to the egress proxy
+  egress: { internal: true }
+  # The only network with a route to the outside: nginx for visitors, egress for listed hosts
   public:
 
 volumes:

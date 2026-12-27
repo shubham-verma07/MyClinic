@@ -92,7 +92,9 @@ function AccountMenu() {
 }
 
 export function PlatformShell() {
-  if (!useSession().user.isSuperAdmin) return <Navigate to="/" replace />
+  const { user, mfa } = useSession()
+  if (!user.isSuperAdmin) return <Navigate to="/" replace />
+  if (mfa.setupRequired) return <Navigate to="/account" replace />
   return (
     <Shell plate="Clinic Automation" nav={[
       { to: '/platform', label: 'Overview', end: true },

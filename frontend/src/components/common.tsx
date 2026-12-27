@@ -167,7 +167,7 @@ export function LinkDialog({ issued, onClose }: { issued: IssuedLink | null; onC
 
   async function copy() {
     try {
-      await navigator.clipboard.writeText(issued!.link.url)
+      await navigator.clipboard.writeText(issued!.link.url!)
       setCopied(true)
     } catch {
       // Clipboard access needs HTTPS; select the text for a manual copy instead.
@@ -184,15 +184,23 @@ export function LinkDialog({ issued, onClose }: { issued: IssuedLink | null; onC
           <DialogHeader>
             <DialogTitle>{issued.kind === 'invitation' ? `Invitation for ${issued.person}` : `Password reset for ${issued.person}`}</DialogTitle>
             <DialogDescription>
-              Send this link to {issued.person} yourself, privately. Anyone who has it can use it. It works once, until{' '}
-              {formatDateTime(issued.link.expiresAt)}, and is not shown again.
+              {issued.link.url ? <>
+                Send this link to {issued.person} yourself, privately. Anyone who has it can use it. It works once, until{' '}
+                {formatDateTime(issued.link.expiresAt)}, and is not shown again.
+              </> : issued.link.emailedTo ? <>
+                We sent a link to {issued.link.emailedTo}. It works once, until {formatDateTime(issued.link.expiresAt)}.
+              </> : <>
+                The email could not be sent. Check the address, then {issued.kind === 'invitation' ? 'make a new invitation link' : 'try the reset again'} in a few minutes.
+              </>}
             </DialogDescription>
           </DialogHeader>
-          <Label htmlFor={id} className="sr-only">One-time link</Label>
-          <Input id={id} readOnly value={issued.link.url} onFocus={(e) => e.target.select()} />
+          {issued.link.url && <>
+            <Label htmlFor={id} className="sr-only">One-time link</Label>
+            <Input id={id} readOnly value={issued.link.url} onFocus={(e) => e.target.select()} />
+          </>}
           <DialogFooter>
             <Button variant="outline" onClick={close}>Done</Button>
-            <Button onClick={copy}>{copied ? <Check /> : <Copy />}{copied ? 'Copied' : 'Copy link'}</Button>
+            {issued.link.url && <Button onClick={copy}>{copied ? <Check /> : <Copy />}{copied ? 'Copied' : 'Copy link'}</Button>}
           </DialogFooter>
         </DialogContent>
       )}

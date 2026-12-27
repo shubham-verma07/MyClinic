@@ -40,3 +40,4 @@ backups/
 .idea/
 .vscode/
 .claude/
+frontend/e2e/.recovery-codes/

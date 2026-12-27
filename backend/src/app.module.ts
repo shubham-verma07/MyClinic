@@ -6,6 +6,7 @@ import { APP_FILTER } from '@nestjs/core';
 import { LoggerModule } from 'nestjs-pino';
 import { GlobalExceptionFilter } from './common/exception.filter.js';
 import { validateEnv, type Env } from './config/env.js';
+import { CryptoModule } from './crypto/crypto.module.js';
 import { DatabaseModule } from './database/database.module.js';
 import { AuditModule } from './modules/audit/audit.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
@@ -15,6 +16,8 @@ import { ClinicsModule } from './modules/clinics/clinics.module.js';
 import { DashboardModule } from './modules/dashboard/dashboard.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 import { IdentityModule } from './modules/identity/identity.module.js';
+import { MailModule } from './modules/mail/mail.module.js';
+import { PrivacyModule } from './modules/privacy/privacy.module.js';
 import { StaffModule } from './modules/staff/staff.module.js';
 import { RedisModule } from './redis/redis.module.js';
 
@@ -44,6 +47,8 @@ import { RedisModule } from './redis/redis.module.js';
     }),
     DatabaseModule,
     RedisModule,
+    CryptoModule,
+    MailModule,
     IdentityModule,
     AuditModule,
     AuthModule,
@@ -51,6 +56,7 @@ import { RedisModule } from './redis/redis.module.js';
     ClinicProfileModule,
     BranchesModule,
     StaffModule,
+    PrivacyModule,
     DashboardModule,
     HealthModule,
   ],

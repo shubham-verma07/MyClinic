@@ -6,6 +6,7 @@ import type { Env } from '../../config/env.js';
 import { AccessGuard } from './access.guard.js';
 import { AuthController } from './auth.controller.js';
 import { AuthService } from './auth.service.js';
+import { MfaService } from './mfa.service.js';
 import { SessionService } from './session.service.js';
 
 const ISSUER = 'clinic-api';
@@ -25,6 +26,6 @@ const ISSUER = 'clinic-api';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, SessionService, { provide: APP_GUARD, useClass: AccessGuard }],
+  providers: [AuthService, SessionService, MfaService, { provide: APP_GUARD, useClass: AccessGuard }],
 })
 export class AuthModule {}

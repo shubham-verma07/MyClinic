@@ -1,17 +1,19 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { toast } from 'sonner'
 import { z } from 'zod'
+import { CodeStep } from '@/components/code-step'
 import { FormError, SubmitButton, TextField } from '@/components/form'
 import { DoorPage } from '@/components/shell'
 import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api'
 import { listRoles } from '@/lib/format'
-import { newPassword, showApiError } from '@/lib/forms'
-import { endSession, startSession } from '@/lib/session'
-import type { Role } from '@/lib/types'
+import { email, newPassword, showApiError } from '@/lib/forms'
+import { endSession, refreshSession, startSession } from '@/lib/session'
+import type { Role, SignIn } from '@/lib/types'
 
 interface Invitation { clinicName: string; email: string; name: string; roles: Role[]; needsNewPassword: boolean }
 
@@ -45,19 +47,25 @@ export function InvitationPage() {
 
 function AcceptForm({ token, invitation }: { token: string; invitation: Invitation }) {
   const { needsNewPassword } = invitation
+  const [mfaToken, setMfaToken] = useState<string | null>(null)
   const navigate = useNavigate()
   const form = useForm({
     resolver: zodResolver(needsNewPassword ? chooseSchema : existingSchema), defaultValues: { password: '', confirm: '' },
   })
   const submit = form.handleSubmit(async ({ password }) => {
     try {
-      const { accessToken } = await api<{ accessToken: string }>('/auth/invitations/accept', { method: 'POST', body: { token, password } })
-      await startSession(accessToken)
+      const result = await api<SignIn>('/auth/invitations/accept', { method: 'POST', body: { token, password } })
+      if ('mfaToken' in result) return setMfaToken(result.mfaToken)
+      await startSession(result.accessToken)
       navigate('/', { replace: true })
     } catch (error) {
       showApiError(form, error)
     }
   })
+  // The invitation is accepted by now, so going back leads to the sign-in page.
+  if (mfaToken) {
+    return <CodeStep mfaToken={mfaToken} onDone={() => navigate('/', { replace: true })} onCancel={() => navigate('/login', { replace: true })} />
+  }
   return (
     <DoorPage title={`Welcome, ${invitation.name}`} plate={invitation.clinicName}>
       <p>
@@ -109,6 +117,58 @@ export function ResetPasswordPage() {
         <FormError form={form} />
         <NewPasswordFields form={form} />
         <SubmitButton form={form} busy="Saving…">Save password</SubmitButton>
+      </form>
+    </DoorPage>
+  )
+}
+
+const forgotSchema = z.object({ email })
+
+export function ForgotPasswordPage() {
+  const [sent, setSent] = useState(false)
+  const form = useForm({ resolver: zodResolver(forgotSchema), defaultValues: { email: '' } })
+  const submit = form.handleSubmit(async (body) => {
+    try {
+      await api('/auth/password/forgot', { method: 'POST', body })
+      setSent(true)
+    } catch (error) {
+      showApiError(form, error)
+    }
+  })
+  return (
+    <DoorPage title={sent ? 'Check your email' : 'Reset your password'}>
+      {sent ? <p role="status">If an account uses this address, a reset link is on its way. It works for one hour.</p> : (
+        <form onSubmit={submit} noValidate className="grid gap-4">
+          <FormError form={form} />
+          <TextField form={form} name="email" label="Email" type="email" autoComplete="username" autoFocus />
+          <SubmitButton form={form} busy="Sending…">Send reset link</SubmitButton>
+        </form>
+      )}
+      <Button asChild variant="outline"><Link to="/login">Back to sign in</Link></Button>
+    </DoorPage>
+  )
+}
+
+export function VerifyEmailPage() {
+  const token = useLinkToken()
+  const form = useForm()
+  const [done, setDone] = useState(false)
+  // A button, not an effect: mail scanners that open links must not use them up.
+  const submit = form.handleSubmit(async () => {
+    try {
+      await api('/auth/email/verify', { method: 'POST', body: { token } })
+      await refreshSession()
+      setDone(true)
+    } catch (error) {
+      showApiError(form, error)
+    }
+  })
+  if (done) return <DoorPage title="Email confirmed"><Button asChild><Link to="/">Continue</Link></Button></DoorPage>
+  return (
+    <DoorPage title="Confirm your email address">
+      <form onSubmit={submit} className="grid gap-4">
+        <FormError form={form} />
+        <SubmitButton form={form} busy="Confirming…">Confirm</SubmitButton>
       </form>
     </DoorPage>
   )

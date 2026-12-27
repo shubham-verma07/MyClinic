@@ -1,0 +1,36 @@
+# Daily encrypted backup to storage outside this server (docs/BACKUP-RESTORE.md).
+services:
+  backup:
+    build: ./backup
+    restart: unless-stopped
+    environment:
+      PGHOST: postgres
+      PGUSER: clinic_owner
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: clinic
+      BACKUP_AGE_RECIPIENT: ${BACKUP_AGE_RECIPIENT:?public key from age-keygen}
+      BACKUP_REMOTE: ${BACKUP_REMOTE:?for example offsite:my-bucket/clinic}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-30}
+      # The rclone remote "offsite". Any S3-compatible storage works.
+      RCLONE_CONFIG_OFFSITE_TYPE: s3
+      RCLONE_CONFIG_OFFSITE_PROVIDER: ${BACKUP_S3_PROVIDER:-AWS}
+      RCLONE_CONFIG_OFFSITE_ENDPOINT: ${BACKUP_S3_ENDPOINT:-}
+      RCLONE_CONFIG_OFFSITE_REGION: ${BACKUP_S3_REGION:-ap-south-1}
+      RCLONE_CONFIG_OFFSITE_ACCESS_KEY_ID: ${BACKUP_S3_ACCESS_KEY_ID:?set it in .env}
+      RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY: ${BACKUP_S3_SECRET_ACCESS_KEY:?set it in .env}
+      RCLONE_CONFIG_OFFSITE_NO_CHECK_BUCKET: "true"
+      HTTPS_PROXY: http://egress:3128
+      NO_PROXY: ${BACKUP_NO_PROXY:-}
+    networks: [data, egress]
+    depends_on:
+      postgres: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+      egress: { condition: service_healthy }
+    healthcheck:
+      # Unhealthy when the last good backup is older than 26 hours
+      test: ["CMD-SHELL", "test -n \"$$(find /state/metrics -mmin -1560)\""]
+      interval: 1m
+      timeout: 3s
+      retries: 3
+      start_period: 10m
+      start_interval: 5s

@@ -4,6 +4,7 @@ export type ClinicStatus = 'ACTIVE' | 'SUSPENDED'
 export type StaffStatus = 'INVITED' | 'ACTIVE' | 'DISABLED'
 export type Permission =
   | 'clinic:read' | 'clinic:update' | 'branch:read' | 'branch:manage' | 'staff:read' | 'staff:manage' | 'audit:read'
+  | 'patient:read' | 'patient:manage' | 'privacy:manage'
 
 export interface ClinicAccess {
   id: string
@@ -16,7 +17,8 @@ export interface ClinicAccess {
 }
 
 export interface Session {
-  user: { id: string; email: string; fullName: string; isSuperAdmin: boolean }
+  user: { id: string; email: string; fullName: string; isSuperAdmin: boolean; canVerifyEmail: boolean }
+  mfa: { enabled: boolean; setupRequired: boolean }
   clinics: ClinicAccess[]
 }
 
@@ -90,8 +92,22 @@ export interface Staff {
 }
 
 export interface OneTimeLink {
-  url: string
+  /** Only while the server has no e-mail provider. */
+  url?: string
   expiresAt: string
+  /** Address the link went to; null if sending failed. */
+  emailedTo?: string | null
+}
+
+/** The second form is a sign-in that still needs a code. */
+export type SignIn = { accessToken: string } | { mfaToken: string }
+
+export interface DeviceSession {
+  id: string
+  ip: string | null
+  userAgent: string | null
+  createdAt: string
+  isCurrent: boolean
 }
 
 export interface AuditEntry {

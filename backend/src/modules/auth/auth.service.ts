@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { HttpStatus, Injectable, Logger } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
 import type { Actor, Principal } from '../../common/access.js';
 import { AppError } from '../../common/errors.js';
 import { DbService, type Tx } from '../../database/db.service.js';
@@ -9,11 +10,20 @@ import { IdentityService } from '../identity/identity.service.js';
 import { PasswordService } from '../identity/password.service.js';
 import { PrincipalService } from '../identity/principal.service.js';
 import { hashToken } from '../identity/tokens.js';
+import { Mailer } from '../mail/mailer.service.js';
+import { MfaService } from './mfa.service.js';
 import { SessionService, type ClientInfo, type IssuedTokens } from './session.service.js';
 
 const WINDOW = 15 * 60;
 const badCredentials = () => AppError.unauthorized('INVALID_CREDENTIALS', 'Email or password is incorrect.');
 const badLink = () => AppError.badRequest('LINK_INVALID', 'This link has expired or was already used. Ask for a new one.');
+
+/** Proves the password step for five minutes. Its audience keeps it from working as an access token. */
+const CHALLENGE = { audience: 'clinic-mfa' };
+const CHALLENGE_SECONDS = 300;
+
+export interface MfaChallenge { mfaToken: string }
+export type SignInResult = IssuedTokens | MfaChallenge;
 
 @Injectable()
 export class AuthService {
@@ -27,9 +37,12 @@ export class AuthService {
     private readonly principals: PrincipalService,
     private readonly audit: AuditService,
     private readonly limiter: RateLimiter,
+    private readonly mfa: MfaService,
+    private readonly mailer: Mailer,
+    private readonly jwt: JwtService,
   ) {}
 
-  async login(email: string, password: string, client: ClientInfo): Promise<IssuedTokens> {
+  async login(email: string, password: string, client: ClientInfo): Promise<SignInResult> {
     // Per source for one account, plus a wider cap per account against distributed guessing.
     await this.limiter.consume(`login:${email}:${client.ip}`, 10, WINDOW);
     await this.limiter.consume(`login:${email}`, 50, WINDOW);
@@ -47,13 +60,45 @@ export class AuthService {
       }
       throw badCredentials();
     }
-    const tokens = await this.db.auth(async (tx) => {
+    await this.limiter.reset(`login:${email}:${client.ip}`);
+    if (await this.mfa.isEnabled(user.id)) return this.challenge(user.id);
+    return this.openSession(user, client, false);
+  }
+
+  async completeMfa(mfaToken: string, code: string, client: ClientInfo): Promise<IssuedTokens> {
+    let userId: string;
+    try {
+      ({ sub: userId } = await this.jwt.verifyAsync<{ sub: string }>(mfaToken, CHALLENGE));
+    } catch {
+      throw AppError.unauthorized('MFA_EXPIRED', 'This sign-in took too long. Start again.');
+    }
+    const user = await this.db.auth((tx) => tx.user.findUnique({ where: { id: userId } }));
+    if (!user?.isActive) throw badCredentials();
+    const method = await this.mfa.verify(userId, code).catch(async (err: unknown) => {
+      await this.db.auth((tx) => this.audit.record(tx, actorOf(user, client), {
+        action: 'auth.mfa_failed', entityType: 'user', entityId: userId,
+      }));
+      throw err;
+    });
+    if (method === 'recovery') {
+      await this.db.auth((tx) => this.audit.record(tx, actorOf(user, client), {
+        action: 'auth.recovery_code_used', entityType: 'user', entityId: userId,
+      }));
+      this.mailer.notify(user.email, 'recovery_code_used');
+    }
+    return this.openSession(user, client, true);
+  }
+
+  private async challenge(userId: string): Promise<MfaChallenge> {
+    return { mfaToken: await this.jwt.signAsync({ sub: userId }, { ...CHALLENGE, expiresIn: CHALLENGE_SECONDS }) };
+  }
+
+  private openSession(user: Parameters<typeof actorOf>[0], client: ClientInfo, secondFactor: boolean): Promise<IssuedTokens> {
+    return this.db.auth(async (tx) => {
       await tx.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
       await this.audit.record(tx, actorOf(user, client), { action: 'auth.login', entityType: 'user', entityId: user.id });
-      return this.sessions.open(tx, user.id, client);
+      return this.sessions.open(tx, user.id, client, secondFactor);
     });
-    await this.limiter.reset(`login:${email}:${client.ip}`);
-    return tokens;
   }
 
   async logout(rawRefreshToken: string | undefined, client: ClientInfo): Promise<void> {
@@ -89,6 +134,56 @@ export class AuthService {
       });
     });
     await this.principals.invalidate(principal.userId);
+    this.mailer.notify(principal.email, 'password_changed');
+  }
+
+  /**
+   * Same answer whether or not the account exists, and before any lookup, so that neither the
+   * text nor the time reveals it. Super Admins recover through the operator (docs/DEPLOYMENT.md).
+   */
+  async requestPasswordReset(email: string, client: ClientInfo): Promise<void> {
+    if (!this.mailer.enabled) {
+      throw new AppError(HttpStatus.SERVICE_UNAVAILABLE, 'EMAIL_DISABLED', 'Password resets by e-mail are not available. Ask your clinic admin.');
+    }
+    await this.limiter.consume(`forgot:${email}`, 3, WINDOW);
+    void this.sendPasswordReset(email, client)
+      .catch((err: Error) => this.logger.error('Could not issue a password reset', err.stack));
+  }
+
+  private async sendPasswordReset(email: string, client: ClientInfo): Promise<void> {
+    const link = await this.db.auth(async (tx) => {
+      const user = await tx.user.findFirst({ where: { email, isActive: true, isSuperAdmin: false, credential: { isNot: null } } });
+      if (!user) return null;
+      await this.audit.record(tx, actorOf(user, client), {
+        action: 'auth.password_reset_requested', entityType: 'user', entityId: user.id,
+      });
+      return this.identity.issuePasswordReset(tx, user.id);
+    });
+    if (link) await this.mailer.deliver(link);
+  }
+
+  async requestEmailVerification(principal: Principal): Promise<void> {
+    if (!this.mailer.enabled) {
+      throw new AppError(HttpStatus.SERVICE_UNAVAILABLE, 'EMAIL_DISABLED', 'No e-mail provider is configured.');
+    }
+    if (principal.emailVerified) return;
+    await this.limiter.consume(`verify:${principal.userId}`, 3, WINDOW);
+    const { emailedTo } = await this.mailer.deliver(
+      await this.db.auth((tx) => this.identity.issueEmailVerification(tx, principal.userId)),
+    );
+    if (!emailedTo) throw new AppError(HttpStatus.BAD_GATEWAY, 'EMAIL_FAILED', 'The message could not be sent. Try again later.');
+  }
+
+  async verifyEmail(rawToken: string, client: ClientInfo): Promise<void> {
+    const userId = await this.db.auth(async (tx) => {
+      const token = await this.findToken(tx, rawToken, 'EMAIL_VERIFICATION');
+      await this.useToken(tx, token);
+      await this.audit.record(tx, actorOf(token.user, client), {
+        action: 'auth.email_verified', entityType: 'user', entityId: token.userId,
+      });
+      return token.userId;
+    });
+    await this.principals.invalidate(userId);
   }
 
   async updateProfile(userId: string, fullName: string): Promise<void> {
@@ -114,7 +209,7 @@ export class AuthService {
    * An account that already has a password must prove it. Otherwise anyone who first
    * registered somebody else's address would be let into clinics that invite it later.
    */
-  async acceptInvitation(rawToken: string, password: string, client: ClientInfo): Promise<IssuedTokens> {
+  async acceptInvitation(rawToken: string, password: string, client: ClientInfo): Promise<SignInResult> {
     await this.limiter.consume(`invite:${hashToken(rawToken)}`, 10, WINDOW);
     const { user } = await this.db.auth(async (tx) => (await this.findInvitation(tx, rawToken)).token);
     if (user.credential) {
@@ -126,30 +221,33 @@ export class AuthService {
     }
     const passwordHash = user.credential ? null : await this.passwords.hash(password);
 
+    // Joining needs the password only; signing in still needs the second factor.
+    const needsCode = await this.mfa.isEnabled(user.id);
+
     const tokens = await this.db.auth(async (tx) => {
       const { token, membership } = await this.findInvitation(tx, rawToken);
-      await this.useToken(tx, token.id);
+      await this.useToken(tx, token);
       // create, not upsert: a parallel first-time setup must fail instead of being overwritten.
       if (passwordHash) await tx.userCredential.create({ data: { userId: user.id, passwordHash } });
       await tx.membership.update({
         where: { id: membership.id, tenantId: membership.tenantId },
         data: { status: 'ACTIVE', joinedAt: new Date() },
       });
-      await tx.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
+      if (!needsCode) await tx.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
       await this.audit.record(tx, { ...actorOf(user, client), isPlatform: false }, {
         action: 'staff.joined', entityType: 'membership', entityId: membership.id, tenantId: membership.tenantId,
       });
-      return this.sessions.open(tx, user.id, client);
+      return needsCode ? null : this.sessions.open(tx, user.id, client);
     });
     await this.principals.invalidate(user.id);
-    return tokens;
+    return tokens ?? this.challenge(user.id);
   }
 
   async resetPassword(rawToken: string, password: string, client: ClientInfo): Promise<void> {
     const passwordHash = await this.passwords.hash(password);
-    const userId = await this.db.auth(async (tx) => {
+    const { userId, user } = await this.db.auth(async (tx) => {
       const token = await this.findToken(tx, rawToken, 'PASSWORD_RESET');
-      await this.useToken(tx, token.id);
+      await this.useToken(tx, token);
       await tx.userCredential.upsert({
         where: { userId: token.userId },
         create: { userId: token.userId, passwordHash },
@@ -160,9 +258,10 @@ export class AuthService {
       await this.audit.record(tx, actorOf(token.user, client), {
         action: 'auth.password_reset', entityType: 'user', entityId: token.userId,
       });
-      return token.userId;
+      return token;
     });
     await this.principals.invalidate(userId);
+    this.mailer.notify(user.email, 'password_changed');
   }
 
   private async findToken(tx: Tx, rawToken: string, purpose: ActionTokenPurpose) {
@@ -187,9 +286,12 @@ export class AuthService {
   }
 
   /** Conditional update: of two parallel requests, only one consumes the link. */
-  private async useToken(tx: Tx, id: string): Promise<void> {
-    const { count } = await tx.actionToken.updateMany({ where: { id, usedAt: null }, data: { usedAt: new Date() } });
+  private async useToken(tx: Tx, token: { id: string; userId: string; sentByEmail: boolean }): Promise<void> {
+    const { count } = await tx.actionToken.updateMany({ where: { id: token.id, usedAt: null }, data: { usedAt: new Date() } });
     if (count !== 1) throw badLink();
+    if (token.sentByEmail) {
+      await tx.user.updateMany({ where: { id: token.userId, emailVerifiedAt: null }, data: { emailVerifiedAt: new Date() } });
+    }
   }
 }
 

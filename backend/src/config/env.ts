@@ -1,7 +1,10 @@
 import { plainToInstance, Type } from 'class-transformer';
 import {
-  IsIn, IsInt, IsNotIn, IsOptional, IsString, IsUrl, Matches, Max, Min, MinLength, validateSync,
+  IsIn, IsInt, IsNotIn, IsOptional, IsString, IsUrl, Matches, Max, Min, MinLength, ValidateIf, validateSync,
 } from 'class-validator';
+
+/** Compose passes unset variables as empty strings. */
+const IfSet = () => ValidateIf((_e, value) => value !== undefined && value !== '');
 
 export class Env {
   @IsIn(['development', 'test', 'production'])
@@ -50,6 +53,57 @@ export class Env {
 
   @IsOptional() @IsString()
   LOG_LEVEL = 'info';
+
+  /** 'required' keeps platform routes closed to a Super Admin without a second factor. */
+  @IsIn(['required', 'optional'])
+  SUPER_ADMIN_MFA: 'required' | 'optional' = 'required';
+
+  // Encryption (docs/ENCRYPTION-ARCHITECTURE.md). No default: the choice must be deliberate.
+  @IsIn(['aws', 'local'])
+  KMS_PROVIDER!: 'aws' | 'local';
+
+  @ValidateIf((e: Env) => e.KMS_PROVIDER === 'aws') @IsString() @MinLength(1)
+  KMS_KEY_ID?: string;
+
+  @ValidateIf((e: Env) => e.KMS_PROVIDER === 'aws') @IsString() @MinLength(1)
+  AWS_REGION?: string;
+
+  /** Only for a KMS emulator or a VPC endpoint. */
+  @IfSet() @IsUrl({ require_tld: false, require_protocol: true })
+  KMS_ENDPOINT?: string;
+
+  @ValidateIf((e: Env) => e.KMS_PROVIDER === 'local') @Matches(/^[^:,]+:[0-9a-f]{64}(,[^:,]+:[0-9a-f]{64})*$/i)
+  ENCRYPTION_LOCAL_KEYS?: string;
+
+  /** A production process refuses the local master key unless this is 'true'. */
+  @IsIn(['true', 'false'])
+  ALLOW_LOCAL_KMS: 'true' | 'false' = 'false';
+
+  // E-mail. With 'none', one-time links are shown to the admin instead.
+  @IsIn(['none', 'smtp'])
+  MAIL_PROVIDER: 'none' | 'smtp' = 'none';
+
+  @ValidateIf((e: Env) => e.MAIL_PROVIDER === 'smtp') @IsString() @MinLength(1)
+  MAIL_FROM?: string;
+
+  @ValidateIf((e: Env) => e.MAIL_PROVIDER === 'smtp') @IsString() @MinLength(1)
+  SMTP_HOST?: string;
+
+  @Type(() => Number) @IsInt() @Min(1) @Max(65535)
+  SMTP_PORT = 587;
+
+  /** 'none' sends links in clear text: test servers only. */
+  @IsIn(['starttls', 'tls', 'none'])
+  SMTP_SECURITY: 'starttls' | 'tls' | 'none' = 'starttls';
+
+  @IsOptional() @IsString()
+  SMTP_USER?: string;
+
+  @IsOptional() @IsString()
+  SMTP_PASSWORD?: string;
+
+  @IfSet() @Matches(/^http:\/\//)
+  SMTP_PROXY?: string;
 }
 
 export function validateEnv(raw: Record<string, unknown>): Env {
@@ -61,6 +115,9 @@ export function validateEnv(raw: Record<string, unknown>): Env {
       .map((e) => `${e.property}: ${Object.values(e.constraints ?? {}).join(', ')}`)
       .join('\n  ');
     throw new Error(`Invalid environment configuration:\n  ${summary}`);
+  }
+  if (env.NODE_ENV === 'production' && env.KMS_PROVIDER === 'local' && env.ALLOW_LOCAL_KMS !== 'true') {
+    throw new Error('Invalid environment configuration:\n  KMS_PROVIDER: use aws in production, or set ALLOW_LOCAL_KMS=true to accept a master key in the environment');
   }
   return env;
 }

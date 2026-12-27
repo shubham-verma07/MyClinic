@@ -1,0 +1,12 @@
+# The only hosts the backend may reach. A leading dot includes subdomains.
+# After a change: docker compose up -d --build egress
+
+# Meta WhatsApp Business Cloud API
+graph.facebook.com
+# Google Calendar and OAuth
+oauth2.googleapis.com
+www.googleapis.com
+# AWS KMS, Amazon SES (SMTP) and S3 backups in the Mumbai region
+kms.ap-south-1.amazonaws.com
+email-smtp.ap-south-1.amazonaws.com
+.s3.ap-south-1.amazonaws.com

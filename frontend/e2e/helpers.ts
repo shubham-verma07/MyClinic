@@ -1,3 +1,5 @@
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import AxeBuilder from '@axe-core/playwright'
 import { expect, type Browser, type Page } from '@playwright/test'
 
@@ -12,7 +14,32 @@ export async function signIn(page: Page, who: { email: string; password: string 
   await page.getByLabel('Email').fill(who.email)
   await page.getByLabel('Password').fill(who.password)
   await page.getByRole('button', { name: 'Sign in' }).click()
+  if (who.email === ROOT.email) await enterRecoveryCode(page)
   await expect(page).not.toHaveURL(/login/)
+}
+
+const CODES = fileURLToPath(new URL('./.recovery-codes/', import.meta.url))
+
+export function saveRecoveryCodes(codes: string[]) {
+  rmSync(CODES, { recursive: true, force: true })
+  mkdirSync(CODES, { recursive: true, mode: 0o700 })
+  codes.forEach((code, i) => writeFileSync(`${CODES}${i}`, code, { mode: 0o600 }))
+}
+
+/** App codes work once per 30 seconds, too few for parallel tests. Each sign-in uses up a recovery code instead. */
+export async function enterRecoveryCode(page: Page) {
+  let code: string | undefined
+  for (const file of readdirSync(CODES)) {
+    try {
+      const text = readFileSync(CODES + file, 'utf8')
+      rmSync(CODES + file) // throws if another worker was faster
+      code = text
+      break
+    } catch { /* taken */ }
+  }
+  if (!code) throw new Error('No recovery codes left. Start a fresh stack with scripts/e2e.sh.')
+  await page.getByLabel('Code').fill(code)
+  await page.getByRole('button', { name: 'Sign in' }).click()
 }
 
 export async function takeLink(page: Page): Promise<string> {

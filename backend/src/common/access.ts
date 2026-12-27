@@ -43,6 +43,10 @@ export interface Principal {
   email: string;
   fullName: string;
   isSuperAdmin: boolean;
+  emailVerified: boolean;
+  mfaEnabled: boolean;
+  /** This session passed the second factor. */
+  mfaVerified: boolean;
   /** Active memberships only. */
   memberships: PrincipalMembership[];
 }

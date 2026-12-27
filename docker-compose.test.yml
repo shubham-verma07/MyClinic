@@ -6,10 +6,19 @@ services:
     environment: { POSTGRES_USER: clinic_owner, POSTGRES_PASSWORD: test-owner, POSTGRES_DB: clinic_test }
     command: ["postgres", "-c", "fsync=off", "-c", "full_page_writes=off"]
     tmpfs: [/var/lib/postgresql]
-    ports: ["127.0.0.1:55432:5432"]
+    ports: ["127.0.0.1:${TEST_PG_PORT:-55432}:5432"]
     healthcheck: { test: ["CMD-SHELL", "pg_isready -U clinic_owner -d clinic_test -h 127.0.0.1"], interval: 1s, timeout: 3s, retries: 40 }
   redis:
     image: redis:8-alpine
     command: ["redis-server", "--save", "", "--appendonly", "no"]
     ports: ["127.0.0.1:56379:6379"]
     healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 1s, timeout: 3s, retries: 40 }
+  # Speaks the AWS KMS protocol
+  kms:
+    image: nsmithuk/local-kms@sha256:e070866476b20973a9e23a9b636204b7a222e4169a6e03198d27b80d47ed28e3
+    environment: { PORT: "8080", KMS_REGION: ap-south-1 }
+    ports: ["127.0.0.1:58080:8080"]
+  # Real SMTP server that keeps messages and shows them through an API
+  mail:
+    image: axllent/mailpit:v1.35.1
+    ports: ["127.0.0.1:51025:1025", "127.0.0.1:58025:8025"]

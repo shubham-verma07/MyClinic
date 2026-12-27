@@ -1,0 +1,37 @@
+# Checks the API, the database behind it and the age of backups, and sends alerts to a webhook.
+#   mkdir -p secrets && printf %s 'https://…' > secrets/alert_webhook_url
+services:
+  blackbox:
+    image: prom/blackbox-exporter:v0.30.0
+    restart: unless-stopped
+    volumes: ["./monitoring/blackbox.yml:/etc/blackbox_exporter/config.yml:ro"]
+    networks: [web, monitoring]
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    restart: unless-stopped
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=30d"]
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    # No published port: docker compose exec prometheus promtool query instant http://localhost:9090 ALERTS
+    networks: [monitoring, egress] # egress: reads the backup age from the backup service
+    healthcheck: { test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"], interval: 10s, timeout: 3s, retries: 10 }
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    restart: unless-stopped
+    volumes: ["./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro"]
+    secrets: [alert_webhook_url]
+    # The one monitoring service that has to reach the outside
+    networks: [monitoring, public]
+
+networks:
+  monitoring: { internal: true }
+
+secrets:
+  alert_webhook_url: { file: "${ALERT_WEBHOOK_FILE:-./secrets/alert_webhook_url}" }
+
+volumes:
+  prometheus-data:

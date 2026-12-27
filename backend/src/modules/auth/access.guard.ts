@@ -1,4 +1,5 @@
 import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import { isUUID } from 'class-validator';
@@ -7,6 +8,7 @@ import {
 } from '../../common/access.js';
 import { AppError } from '../../common/errors.js';
 import { permissionsFor, type Permission } from '../../common/permissions.js';
+import type { Env } from '../../config/env.js';
 import { PrincipalService } from '../identity/principal.service.js';
 
 export interface AccessTokenClaims {
@@ -21,6 +23,7 @@ export class AccessGuard implements CanActivate {
     private readonly reflector: Reflector,
     private readonly jwt: JwtService,
     private readonly principals: PrincipalService,
+    private readonly config: ConfigService<Env, true>,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -37,6 +40,9 @@ export class AccessGuard implements CanActivate {
 
     if (rule.kind === 'super-admin' && !principal.isSuperAdmin) {
       throw AppError.forbidden('FORBIDDEN', 'You do not have permission to do this.');
+    }
+    if (rule.kind === 'super-admin' && !principal.mfaVerified && this.config.get('SUPER_ADMIN_MFA', { infer: true }) === 'required') {
+      throw AppError.forbidden('MFA_REQUIRED', 'Turn on two-step sign-in in your account first.');
     }
     if (rule.kind === 'clinic') req.clinicContext = this.enterClinic(req, principal, rule.permission);
     return true;

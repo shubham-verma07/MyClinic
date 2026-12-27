@@ -10,6 +10,7 @@ import { api } from '@/lib/api'
 import { listRoles } from '@/lib/format'
 import { newPassword, requiredText, showApiError } from '@/lib/forms'
 import { homePath, refreshSession, useSession } from '@/lib/session'
+import { DevicesPanel, EmailNotice, TwoStepPanel } from './account-security'
 
 export function ClinicChooser() {
   const { clinics } = useSession()
@@ -60,6 +61,8 @@ export function AccountPage() {
   return (
     <main className="mx-auto grid max-w-2xl gap-6 px-4 py-12">
       <PageHeader title="My account"><Button asChild variant="outline"><Link to={homePath(session)}>Back</Link></Button></PageHeader>
+      {session.mfa.setupRequired && <TwoStepPanel />}
+      <EmailNotice />
       <Panel title="Name">
         <form onSubmit={saveName} noValidate className="grid gap-4 p-5">
           <FormError form={nameForm} />
@@ -76,6 +79,8 @@ export function AccountPage() {
           <SubmitButton form={passwordForm} busy="Changing…" className="justify-self-start">Change password</SubmitButton>
         </form>
       </Panel>
+      {!session.mfa.setupRequired && <TwoStepPanel />}
+      <DevicesPanel />
     </main>
   )
 }

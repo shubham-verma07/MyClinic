@@ -12,6 +12,8 @@ export const phone = z.string().trim().refine(
   'Enter a 10-digit mobile number, or a full number starting with +.',
 )
 export const newPassword = z.string().min(12, 'Use at least 12 characters.').max(128, 'Use at most 128 characters.')
+/** From an authenticator app, or a recovery code. */
+export const code = z.string().trim().min(6, 'Enter the 6-digit code.')
 
 /**
  * Only the fields that were edited, with blanks sent as null so the API clears them.

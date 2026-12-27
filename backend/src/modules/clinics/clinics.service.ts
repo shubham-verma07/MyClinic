@@ -8,6 +8,7 @@ import type { ClinicStatus } from '../../generated/prisma/enums.js';
 import { AuditService } from '../audit/audit.service.js';
 import { IdentityService } from '../identity/identity.service.js';
 import { PrincipalService } from '../identity/principal.service.js';
+import { Mailer } from '../mail/mailer.service.js';
 import { MembershipInviter } from '../staff/membership-inviter.js';
 import type { ClinicAdminDto, ClinicQuery, CreateClinicDto, UpdateClinicDto } from './clinics.dto.js';
 
@@ -20,6 +21,7 @@ export class ClinicsService {
     private readonly identity: IdentityService,
     private readonly principals: PrincipalService,
     private readonly inviter: MembershipInviter,
+    private readonly mailer: Mailer,
   ) {}
 
   list(actor: Actor, q: ClinicQuery) {
@@ -48,8 +50,8 @@ export class ClinicsService {
     return this.db.platform(actor.userId, (tx) => this.read(tx, id));
   }
 
-  create(actor: Actor, { admin, ...data }: CreateClinicDto) {
-    return this.db.platform(actor.userId, async (tx) => {
+  async create(actor: Actor, { admin, ...data }: CreateClinicDto) {
+    const created = await this.db.platform(actor.userId, async (tx) => {
       if (await tx.clinic.findUnique({ where: { slug: data.slug }, select: { id: true } })) {
         throw AppError.conflict('SLUG_TAKEN', 'Another clinic already uses this short name.');
       }
@@ -60,6 +62,7 @@ export class ClinicsService {
       const { invitation } = await this.inviter.invite(tx, actor, { ...admin, tenantId: clinic.id, roles: ['CLINIC_ADMIN'] });
       return { clinic: await this.read(tx, clinic.id), invitation };
     });
+    return { clinic: created.clinic, invitation: await this.mailer.deliver(created.invitation, created.clinic.name) };
   }
 
   async update(actor: Actor, id: string, dto: UpdateClinicDto) {
@@ -94,24 +97,27 @@ export class ClinicsService {
     return clinic;
   }
 
-  inviteAdmin(actor: Actor, clinicId: string, dto: ClinicAdminDto) {
-    return this.db.platform(actor.userId, async (tx) => {
-      await this.read(tx, clinicId);
+  async inviteAdmin(actor: Actor, clinicId: string, dto: ClinicAdminDto) {
+    const { link, name } = await this.db.platform(actor.userId, async (tx) => {
+      const { name } = await this.read(tx, clinicId);
       const { invitation } = await this.inviter.invite(tx, actor, { ...dto, tenantId: clinicId, roles: ['CLINIC_ADMIN'] });
-      return invitation;
+      return { link: invitation, name };
     });
+    return this.mailer.deliver(link, name);
   }
 
-  renewAdminInvitation(actor: Actor, clinicId: string, membershipId: string) {
-    return this.db.platform(actor.userId, async (tx) => {
+  async renewAdminInvitation(actor: Actor, clinicId: string, membershipId: string) {
+    const { link, name } = await this.db.platform(actor.userId, async (tx) => {
       await this.findAdmin(tx, clinicId, membershipId);
-      return this.inviter.renew(tx, actor, clinicId, membershipId);
+      const { name } = await this.read(tx, clinicId);
+      return { link: await this.inviter.renew(tx, actor, clinicId, membershipId), name };
     });
+    return this.mailer.deliver(link, name);
   }
 
-  /** Account recovery until e-mail delivery exists. The link works once, for one hour. */
-  issueAdminPasswordReset(actor: Actor, clinicId: string, membershipId: string) {
-    return this.db.platform(actor.userId, async (tx) => {
+  /** The link works once, for one hour. With e-mail configured it goes to the admin only. */
+  async issueAdminPasswordReset(actor: Actor, clinicId: string, membershipId: string) {
+    const link = await this.db.platform(actor.userId, async (tx) => {
       const admin = await this.findAdmin(tx, clinicId, membershipId);
       if (admin.status !== 'ACTIVE') throw AppError.conflict('NOT_ACTIVE', 'This admin has not joined the clinic yet.');
       if (admin.user.isSuperAdmin) throw AppError.forbidden('FORBIDDEN', 'Super Admin passwords cannot be reset here.');
@@ -121,6 +127,7 @@ export class ClinicsService {
       });
       return this.identity.issuePasswordReset(tx, admin.userId);
     });
+    return this.mailer.deliver(link);
   }
 
   private async read(tx: Tx, id: string) {

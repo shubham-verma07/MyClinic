@@ -4,9 +4,11 @@ import { AppError } from '../../common/errors.js';
 import { toPage, toSkipTake } from '../../common/pagination.js';
 import { DbService, type Tx } from '../../database/db.service.js';
 import type { Prisma } from '../../generated/prisma/client.js';
+import { RateLimiter } from '../../redis/rate-limiter.js';
 import { AuditService } from '../audit/audit.service.js';
 import { IdentityService } from '../identity/identity.service.js';
 import { PrincipalService } from '../identity/principal.service.js';
+import { Mailer } from '../mail/mailer.service.js';
 import { MembershipInviter } from './membership-inviter.js';
 import type { DoctorProfileDto, InviteStaffDto, StaffQuery, UpdateStaffDto } from './staff.dto.js';
 
@@ -35,6 +37,8 @@ export class StaffService {
     private readonly identity: IdentityService,
     private readonly principals: PrincipalService,
     private readonly inviter: MembershipInviter,
+    private readonly mailer: Mailer,
+    private readonly limiter: RateLimiter,
   ) {}
 
   list(ctx: ClinicContext, q: StaffQuery) {
@@ -63,15 +67,17 @@ export class StaffService {
     return this.db.tenant(ctx, (tx) => this.read(tx, ctx, id));
   }
 
-  invite(ctx: ClinicContext, dto: InviteStaffDto) {
-    return this.db.tenant(ctx, async (tx) => {
+  async invite(ctx: ClinicContext, dto: InviteStaffDto) {
+    await this.limitInvitations(ctx);
+    const { staff, invitation, clinicName } = await this.db.tenant(ctx, async (tx) => {
       const { membershipId, invitation } = await this.inviter.invite(tx, ctx, {
         tenantId: ctx.tenantId, email: dto.email, displayName: dto.displayName, phone: dto.phone, roles: dto.roles,
       });
       if (dto.branchIds) await this.setBranches(tx, ctx, membershipId, dto.branchIds);
       if (dto.roles.includes('DOCTOR')) await this.saveDoctorProfile(tx, ctx, membershipId, dto.doctorProfile);
-      return { staff: await this.read(tx, ctx, membershipId), invitation };
+      return { staff: await this.read(tx, ctx, membershipId), invitation, clinicName: await this.clinicName(tx, ctx) };
     });
+    return { staff, invitation: await this.mailer.deliver(invitation, clinicName) };
   }
 
   async update(ctx: ClinicContext, id: string, dto: UpdateStaffDto) {
@@ -136,8 +142,21 @@ export class StaffService {
     return staff;
   }
 
-  renewInvitation(ctx: ClinicContext, id: string) {
-    return this.db.tenant(ctx, (tx) => this.inviter.renew(tx, ctx, ctx.tenantId, id));
+  async renewInvitation(ctx: ClinicContext, id: string) {
+    await this.limitInvitations(ctx);
+    const { link, clinicName } = await this.db.tenant(ctx, async (tx) => ({
+      link: await this.inviter.renew(tx, ctx, ctx.tenantId, id), clinicName: await this.clinicName(tx, ctx),
+    }));
+    return this.mailer.deliver(link, clinicName);
+  }
+
+  /** Invitations go to addresses the clinic chooses: without a cap it could send spam in our name. */
+  private limitInvitations(ctx: ClinicContext): Promise<void> {
+    return this.limiter.consume(`invitations:${ctx.tenantId}`, 60, 3600);
+  }
+
+  private async clinicName(tx: Tx, ctx: ClinicContext): Promise<string> {
+    return (await tx.clinic.findUniqueOrThrow({ where: { id: ctx.tenantId }, select: { name: true } })).name;
   }
 
   private async read(tx: Tx, ctx: ClinicContext, id: string) {

@@ -1,8 +1,18 @@
 # Deployment
 
-One server with Docker Compose runs everything. Only Nginx publishes a port. PostgreSQL, Redis, the
-API and the web app have no internet access. PostgreSQL and Redis are on a network that only
-backend containers can reach.
+One server with Docker Compose runs everything. PostgreSQL and Redis are on a network that only backend containers can
+reach. The backend has no direct route to the internet.
+
+| File | Adds |
+|---|---|
+| `docker-compose.yml` | The application |
+| `docker-compose.tls.yml` | HTTPS with a certificate from Let's Encrypt |
+| `docker-compose.backup.yml` | Daily encrypted backups (`BACKUP-RESTORE.md`) |
+| `docker-compose.monitoring.yml` | Checks and alerts |
+
+Production uses all four. Set this in `.env`, so that every `docker compose` command includes them:
+
+    COMPOSE_FILE=docker-compose.yml:docker-compose.tls.yml:docker-compose.backup.yml:docker-compose.monitoring.yml
 
 ## First deployment
 
@@ -14,27 +24,37 @@ backend containers can reach.
    `openssl rand -hex 32`. The passwords go into database URLs, so keep to letters and digits.
 3. Set `APP_PUBLIC_URL` to the public address, for example `https://app.example.com`. Invitation
    links use it. Keep `COOKIE_SECURE=true`, `SWAGGER_ENABLED=false` and `ALLOW_DEMO_SEED=false`.
-4. Start, then create the first Super Admin:
+4. Set up the master key (`ENCRYPTION-ARCHITECTURE.md`), e-mail, HTTPS, backups and the alert address as described below.
+5. Start, then create the first Super Admin:
 
        docker compose up -d --build --wait
        docker compose run --rm seed-admin
 
-5. Sign in, change the password under My account, and remove `SUPER_ADMIN_PASSWORD` from `.env`.
+6. Sign in. Platform pages stay closed until you turn on two-step sign-in. Save the recovery codes, change the
+   password, and remove `SUPER_ADMIN_PASSWORD` from `.env`.
 
 The `migrate` service runs before the API on every start. It applies new migrations and sets the
 password of the restricted `clinic_app` role. The API never receives the owner's credentials.
 
 ## HTTPS
 
-HTTPS is required: with `COOKIE_SECURE=true`, browsers do not keep the session on a plain HTTP site
-other than localhost. The stack does not include certificates. Run a TLS proxy on the server and forward
-to `127.0.0.1:8080`. Keep `HTTP_BIND` on `127.0.0.1`, so that nobody can go around the proxy.
+HTTPS is required: with `COOKIE_SECURE=true`, browsers do not keep the session on a plain HTTP site other than
+localhost.
 
-The proxy must:
+1. Point a DNS record at the server and open ports 80 and 443.
+2. Set `DOMAIN=app.example.com`, `TLS_ISSUER=you@example.com` and `APP_PUBLIC_URL=https://app.example.com`.
+3. Start with `docker-compose.tls.yml`. Caddy obtains the certificate and renews it. It redirects HTTP, allows TLS 1.2
+   and 1.3 only, sends HSTS and passes on the visitor's address.
+4. Check it: sign in from another device and compare the address.
 
-- redirect HTTP to HTTPS, and accept TLS 1.2 and 1.3 only
-- send `Strict-Transport-Security`
-- pass on `Host`, and **overwrite** `X-Forwarded-For` and `X-Forwarded-Proto`
+       docker compose exec postgres psql -U clinic_owner -d clinic -c \
+         "SELECT ip, action FROM audit_logs ORDER BY created_at DESC LIMIT 3"
+
+### With your own proxy instead
+
+Leave out `docker-compose.tls.yml` and forward to `127.0.0.1:8080`. Keep `HTTP_BIND` on `127.0.0.1`, so that nobody
+can go around the proxy. It must redirect HTTP to HTTPS, accept TLS 1.2 and 1.3 only, send
+`Strict-Transport-Security`, pass on `Host`, and **overwrite** `X-Forwarded-For` and `X-Forwarded-Proto`.
 
 Example for Nginx on the host:
 
@@ -75,31 +95,28 @@ from, or they could choose their own address. To verify, sign in from another de
     docker compose exec postgres psql -U clinic_owner -d clinic -c \
       "SELECT ip, action FROM audit_logs ORDER BY created_at DESC LIMIT 3"
 
+## Outbound connections
+
+The backend reaches the internet only through the `egress` proxy, and only the hosts in `egress/allowed-domains.txt`: Meta,
+Google, and KMS, SES and S3 in Mumbai. Encryption stays end to end; the proxy sees host names only. After adding a host:
+`docker compose up -d --build egress`. `docker compose logs egress` shows refused hosts.
+
+## E-mail
+
+Any provider with SMTP works, for example Amazon SES. Set `MAIL_PROVIDER=smtp`, `MAIL_FROM` and the `SMTP_` values, allow
+the host as above, and publish SPF, DKIM and DMARC records for the sender domain. Then invitations and resets go to
+the person directly and no longer appear on the admin's screen, and "Forgot your password?" works.
+
+With `MAIL_PROVIDER=none`, links are shown to the admin, who has to pass them on.
+
 ## Upgrades
 
-    docker compose exec -T postgres pg_dump -U clinic_owner -Fc clinic > before-upgrade.dump
+    docker compose exec backup backup.sh
     git pull    # or copy the new version
     docker compose up -d --build --wait
 
-Migrations only move forward. To go back after a schema change, restore the dump.
-
-## Backup and restore
-
-All state is in PostgreSQL. Redis holds only cache and rate-limit counters. Schedule this daily, and
-copy the file off the server:
-
-    docker compose exec -T postgres pg_dump -U clinic_owner -Fc clinic > clinic-$(date +%F).dump
-
-Restore replaces the current database:
-
-    docker compose stop backend
-    docker compose exec -T postgres dropdb -U clinic_owner --force clinic
-    docker compose exec -T postgres createdb -U clinic_owner clinic
-    docker compose exec -T postgres pg_restore -U clinic_owner -d clinic --exit-on-error < clinic-2026-12-27.dump
-    docker compose up -d --wait
-
-On a new server, first run `docker compose up -d --wait` once: the dump refers to the `clinic_app` role,
-which the first start creates.
+Migrations only move forward. To go back after a schema change, restore the backup. Upgrading from the first release needs
+the new `KMS_` values in `.env`. Every Super Admin has to set up two-step sign-in at the next visit.
 
 ## Changing secrets
 
@@ -110,11 +127,13 @@ which the first start creates.
 - `POSTGRES_PASSWORD`: PostgreSQL reads it only when it creates the volume. Run
   `docker compose exec postgres psql -U clinic_owner -d clinic -c '\password'` first, then change `.env`.
 
-## Lost Super Admin password
+- Master and data keys: `ENCRYPTION-ARCHITECTURE.md`.
 
-There is no reset for Super Admins. Put a new `SUPER_ADMIN_EMAIL` and `SUPER_ADMIN_PASSWORD` in `.env` and
-run `docker compose run --rm seed-admin`: it creates another Super Admin and leaves existing accounts alone.
-Keep two Super Admin accounts from the start, held by different people.
+## Lost Super Admin access
+
+A lost phone: sign in with a recovery code, turn two-step sign-in off and on again. Without codes or password, put a new
+`SUPER_ADMIN_EMAIL` and `SUPER_ADMIN_PASSWORD` in `.env` and run `docker compose run --rm seed-admin`: it creates another
+Super Admin and leaves existing accounts alone. Keep two Super Admin accounts from the start, held by different people.
 
 ## Managed PostgreSQL
 
@@ -124,15 +143,24 @@ containers reach it (the `data` network has no outside route). The migration rol
 
 ## Monitoring
 
-- `GET /api/v1/health/ready` answers 503 when the database is down. With Redis down it answers 200 with
-  `"status":"degraded"`: the API keeps working without its cache and counts rate limits in memory.
-- Logs are JSON on standard output (`docker compose logs backend`). They leave out bodies, headers and
-  query strings. The `requestId` in an error response matches `req.id` in the log and the audit entry.
+Create the alert address, which can be any webhook that accepts Alertmanager's JSON:
 
-## Before going live
+    mkdir -p secrets && printf %s 'https://hooks.example.com/…' > secrets/alert_webhook_url && chmod 644 secrets/alert_webhook_url
 
-- [ ] HTTPS works and `X-Forwarded-For` gives real addresses in the `ip` column of `audit_logs`
-- [ ] `.env` is readable by its owner only and is not in version control
-- [ ] Swagger and the demo seed are off
-- [ ] A backup was restored successfully on another machine
-- [ ] An alert watches `/api/v1/health/ready`
+| Alert | Meaning |
+|---|---|
+| `ApiDown`, `WebsiteDown` | No answer for one minute |
+| `DatabaseDown` | The API runs but cannot reach PostgreSQL |
+| `CacheDown` | Redis is down; the API works, but slower |
+| `BackupTooOld` | No good backup for 26 hours |
+| `MonitoringBlind` | The checks themselves do not run |
+
+For Slack or e-mail instead of a webhook, change `monitoring/alertmanager.yml`. **If the whole server is down, it cannot send
+an alert.** Add an outside check of `https://<domain>/api/v1/health/ready`.
+
+- `/api/v1/health/live`: the process answers. `/api/v1/health/ready`: 503 when the database is down, 200 with
+  `"status":"degraded"` when Redis is down.
+- Logs are JSON on standard output. They leave out bodies, headers and query strings. The `requestId` in an error
+  response matches `req.id` in the log and the audit entry.
+
+The checklist for going live is in `PRODUCTION-READINESS.md`.

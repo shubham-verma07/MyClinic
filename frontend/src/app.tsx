@@ -9,7 +9,7 @@ import { ClinicOverview } from '@/pages/clinic/overview'
 import { ClinicProfilePage } from '@/pages/clinic/profile'
 import { StaffPage } from '@/pages/clinic/staff'
 import { LoginPage } from '@/pages/login'
-import { InvitationPage, ResetPasswordPage } from '@/pages/one-time-links'
+import { ForgotPasswordPage, InvitationPage, ResetPasswordPage, VerifyEmailPage } from '@/pages/one-time-links'
 import { ClinicDetailPage } from '@/pages/platform/clinic-detail'
 import { ClinicsPage } from '@/pages/platform/clinics'
 import { PlatformOverview } from '@/pages/platform/overview'
@@ -22,6 +22,8 @@ export function App() {
       <Route path="/login" element={<LoginPage />} />
       <Route path="/invite" element={<InvitationPage />} />
       <Route path="/reset-password" element={<ResetPasswordPage />} />
+      <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+      <Route path="/verify-email" element={<VerifyEmailPage />} />
       <Route element={<RequireSession />}>
         <Route index element={<Home />} />
         <Route path="/clinics" element={<ClinicChooser />} />

@@ -10,4 +10,6 @@ export const testEnv = {
   APP_PUBLIC_URL: 'http://localhost:8080',
   COOKIE_SECURE: 'false',
   LOG_LEVEL: 'silent',
+  KMS_PROVIDER: 'local',
+  ENCRYPTION_LOCAL_KEYS: `test:${'ab'.repeat(32)}`,
 };
