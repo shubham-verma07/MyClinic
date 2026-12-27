@@ -24,7 +24,7 @@ export const formatAddress = (a: { addressLine: string | null; city: string | nu
 const FIELD_LABELS: Record<string, string> = {
   name: 'name', timezone: 'time zone', email: 'email', phone: 'phone', website: 'website', addressLine: 'address', city: 'city',
   state: 'state', postalCode: 'PIN code', isActive: 'open or closed', displayName: 'name', roles: 'roles', branchIds: 'branches',
-  doctorProfile: 'doctor details',
+  doctorProfile: 'doctor details', managesSchedules: 'schedule rights',
 }
 
 /** One audit entry as a sentence that follows the actor's name. */
@@ -66,6 +66,29 @@ export function describeAudit({ action, metadata: m }: Pick<AuditEntry, 'action'
     case 'patient.erasure_requested': return 'asked for a patient record to be erased'
     case 'patient.erasure_rejected': return 'refused to erase a patient record'
     case 'patient.erased': return 'erased a patient record'
+    case 'doctor.activated': return `lets ${name} take appointments again`
+    case 'doctor.deactivated': return `stopped new appointments for ${name}`
+    case 'doctor.photo_changed': return `changed the picture of ${name}`
+    case 'doctor.photo_removed': return `removed the picture of ${name}`
+    case 'schedule.changed': return `set new weekly hours for ${name}`
+    case 'schedule.requested': return `asked for other hours for ${name}`
+    case 'schedule.approved': return `approved the hours ${name} asked for`
+    case 'schedule.rejected': return `refused the hours ${name} asked for`
+    case 'schedule.cancelled': return `withdrew hours of ${name}`
+    case 'schedule.override_added': return `changed one day for ${name}`
+    case 'schedule.break_added': return `added a break for ${name}`
+    case 'schedule.break_changed': return `changed a break of ${name}`
+    case 'schedule.break_removed': return `removed a break of ${name}`
+    case 'leave.added': return `entered leave for ${name}`
+    case 'leave.requested': return `asked for leave for ${name}`
+    case 'leave.changed': return `changed leave of ${name}`
+    case 'leave.approved': return `approved leave for ${name}`
+    case 'leave.rejected': return `refused leave for ${name}`
+    case 'leave.cancelled': return `cancelled leave of ${name}`
+    case 'holiday.added': return `added the holiday ${name}`
+    case 'holiday.changed': return `changed the holiday ${name}`
+    case 'holiday.removed': return `deleted the holiday ${name}`
+    case 'scheduling.rules_changed': return 'changed the scheduling rules'
     default: return action
   }
 }

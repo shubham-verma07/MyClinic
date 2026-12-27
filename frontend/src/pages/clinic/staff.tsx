@@ -6,7 +6,7 @@ import { useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { z } from 'zod'
 import { ConfirmButton, Empty, Filter, LinkDialog, Loaded, PageHeader, Pager, Panel, SearchBox, Status, type IssuedLink } from '@/components/common'
-import { CheckboxGroup, FormError, SubmitButton, TextField } from '@/components/form'
+import { CheckboxField, CheckboxGroup, FormError, SubmitButton, TextField } from '@/components/form'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { api, query } from '@/lib/api'
@@ -118,6 +118,7 @@ const schema = z.object({
   phone,
   roles: z.array(z.enum(ROLES)).min(1, 'Choose at least one role.'),
   branchIds: z.array(z.string()),
+  managesSchedules: z.boolean(),
   specialization: optionalText(120),
   registrationNumber: optionalText(60),
   consultationMinutes: z.string().regex(/^\d+$/, 'Enter whole minutes.').refine((v) => Number(v) >= 5 && Number(v) <= 240, 'Enter 5 to 240 minutes.'),
@@ -130,11 +131,12 @@ function StaffForm({ clinicId, staff, onDone }: { clinicId: string; staff: Staff
     resolver: zodResolver(schema),
     defaultValues: {
       email: staff?.email ?? '', displayName: staff?.displayName ?? '', phone: staff?.phone ?? '', roles: staff?.roles ?? ([] as Role[]),
-      branchIds: staff?.branches.map((b) => b.id) ?? [], specialization: doctor?.specialization ?? '',
+      branchIds: staff?.branches.map((b) => b.id) ?? [], managesSchedules: staff?.managesSchedules ?? false, specialization: doctor?.specialization ?? '',
       registrationNumber: doctor?.registrationNumber ?? '', consultationMinutes: String(doctor?.consultationMinutes ?? 15),
     },
   })
-  const isDoctor = form.watch('roles').includes('DOCTOR')
+  const roles = form.watch('roles')
+  const isDoctor = roles.includes('DOCTOR')
 
   const { dirtyFields: dirty } = form.formState
   const submit = form.handleSubmit(async (v) => {
@@ -143,6 +145,7 @@ function StaffForm({ clinicId, staff, onDone }: { clinicId: string; staff: Staff
       phone: v.phone || null,
       roles: v.roles,
       branchIds: v.branchIds,
+      managesSchedules: v.managesSchedules,
       doctorProfile: isDoctor
         ? { specialization: v.specialization || null, registrationNumber: v.registrationNumber || null, consultationMinutes: Number(v.consultationMinutes) }
         : undefined,
@@ -158,6 +161,7 @@ function StaffForm({ clinicId, staff, onDone }: { clinicId: string; staff: Staff
         phone: dirty.phone ? body.phone : undefined,
         roles: dirty.roles && body.roles,
         branchIds: dirty.branchIds && body.branchIds,
+        managesSchedules: dirty.managesSchedules && body.managesSchedules,
         doctorProfile: dirty.specialization || dirty.registrationNumber || dirty.consultationMinutes ? body.doctorProfile : undefined,
       }
       if (Object.values(changes).some((c) => c !== undefined)) await api(`/clinic/staff/${staff.id}`, { method: 'PATCH', clinicId, body: changes })
@@ -179,6 +183,9 @@ function StaffForm({ clinicId, staff, onDone }: { clinicId: string; staff: Staff
         <TextField form={form} name="phone" label="Phone (optional)" type="tel" autoComplete="off" />
       </div>
       <CheckboxGroup form={form} name="roles" label="Roles" options={ROLES.map((r) => ({ value: r, label: ROLE_LABELS[r] }))} />
+      {roles.includes('RECEPTIONIST') && !roles.includes('CLINIC_ADMIN') && (
+        <CheckboxField form={form} name="managesSchedules" label="May change doctors' hours and enter their leave" hint="Without this, receptionists only see them." />
+      )}
       {isDoctor && (
         <div className="grid gap-4 sm:grid-cols-2">
           <TextField form={form} name="specialization" label="Specialization (optional)" autoComplete="off" />

@@ -5,6 +5,12 @@ import { homePath, useSession } from '@/lib/session'
 import { AccountPage, ClinicChooser } from '@/pages/account'
 import { ClinicActivity, PlatformActivity } from '@/pages/activity'
 import { BranchesPage } from '@/pages/clinic/branches'
+import { CalendarPage } from '@/pages/clinic/calendar'
+import { DoctorPage, MyDoctorPage } from '@/pages/clinic/doctor'
+import { DoctorsPage } from '@/pages/clinic/doctors'
+import { HolidaysPage } from '@/pages/clinic/holidays'
+import { HoursPage } from '@/pages/clinic/hours'
+import { LeavePage } from '@/pages/clinic/leave'
 import { ClinicOverview } from '@/pages/clinic/overview'
 import { ClinicProfilePage } from '@/pages/clinic/profile'
 import { StaffPage } from '@/pages/clinic/staff'
@@ -36,6 +42,13 @@ export function App() {
         </Route>
         <Route path="/c/:clinicId" element={<ClinicShell />}>
           <Route index element={<ClinicOverview />} />
+          <Route path="calendar" element={<CalendarPage />} />
+          <Route path="me" element={<MyDoctorPage />} />
+          <Route element={<RequirePermission permission="doctor:read-all" />}><Route path="doctors" element={<DoctorsPage />} /></Route>
+          <Route path="doctors/:doctorId" element={<DoctorPage />} />
+          <Route path="doctors/:doctorId/hours" element={<HoursPage />} />
+          <Route path="leave" element={<LeavePage />} />
+          <Route path="holidays" element={<HolidaysPage />} />
           <Route path="branches" element={<BranchesPage />} />
           <Route path="staff" element={<StaffPage />} />
           <Route path="profile" element={<ClinicProfilePage />} />

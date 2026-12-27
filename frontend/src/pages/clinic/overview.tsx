@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { AuditList, Figures, Loaded, PageHeader, Panel } from '@/components/common'
+import { ConflictsPanel } from '@/components/leave'
 import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api'
 import { useClinic } from '@/lib/session'
@@ -13,6 +14,8 @@ interface ClinicDashboard {
   receptionists: number
   admins: number
   pendingInvitations: number
+  pendingLeaves: number
+  pendingScheduleRequests: number
   profileComplete: boolean
 }
 
@@ -31,6 +34,10 @@ export function ClinicOverview() {
     d.pendingInvitations > 0 && {
       text: d.pendingInvitations === 1 ? '1 person has not accepted their invitation' : `${d.pendingInvitations} people have not accepted their invitations`,
       to: `${base}/staff?status=INVITED`, action: 'See who',
+    },
+    d.pendingLeaves + d.pendingScheduleRequests > 0 && {
+      text: d.pendingLeaves + d.pendingScheduleRequests === 1 ? 'A doctor is waiting for your decision' : `${d.pendingLeaves + d.pendingScheduleRequests} requests from doctors are waiting for your decision`,
+      to: `${base}/leave`, action: 'Decide',
     },
   ].filter((t) => t !== false)
 
@@ -60,6 +67,7 @@ export function ClinicOverview() {
           </>
         )}
       </Loaded>
+      <ConflictsPanel />
       {clinic.can('audit:read') && (
         <Panel title="Recent activity" action={<Button asChild variant="link"><Link to={`${base}/activity`}>All activity</Link></Button>}>
           <Loaded query={recent}>{(data) => <AuditList entries={data.items} timeZone={clinic.timezone} />}</Loaded>

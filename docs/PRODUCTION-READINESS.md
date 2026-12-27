@@ -8,7 +8,7 @@ decisions that only the owner can provide.
 | Criterion | Implemented | Tested locally | Verified in production |
 |---|---|---|---|
 | Tenant isolation in application and database | Yes | Yes | Same code |
-| Tests run automatically | Yes, GitHub Actions | Scripts yes, workflow no | No: no repository on GitHub |
+| Tests run automatically | Yes, GitHub Actions | Scripts yes, workflow result not checked here | Repository exists; confirm that the workflow is green |
 | Encryption with a managed key | Yes, AWS KMS | With an emulator | No |
 | HTTPS with a real certificate | Yes, Caddy and Let's Encrypt | Self-signed | No |
 | Encrypted backups outside the server | Yes | With a local S3 server | No |
@@ -21,7 +21,7 @@ decisions that only the owner can provide.
 
 ## Missing
 
-1. **GitHub repository.** Push `main`, then require the CI jobs for merging.
+1. **GitHub.** `main` is pushed. Require the CI jobs for merging.
 2. **Server and domain,** with ports 80 and 443 open and an encrypted disk.
 3. **AWS KMS key** with the policy in `ENCRYPTION-ARCHITECTURE.md`.
 4. **Storage for backups** in a separate account, and an age key pair made on another computer.

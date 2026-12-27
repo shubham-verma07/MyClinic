@@ -5,6 +5,7 @@ export type StaffStatus = 'INVITED' | 'ACTIVE' | 'DISABLED'
 export type Permission =
   | 'clinic:read' | 'clinic:update' | 'branch:read' | 'branch:manage' | 'staff:read' | 'staff:manage' | 'audit:read'
   | 'patient:read' | 'patient:manage' | 'privacy:manage'
+  | 'doctor:read' | 'doctor:read-all' | 'doctor:manage' | 'schedule:manage' | 'schedule:request' | 'schedule:approve' | 'holiday:manage'
 
 export interface ClinicAccess {
   id: string
@@ -82,6 +83,7 @@ export interface Staff {
   phone: string | null
   roles: Role[]
   status: StaffStatus
+  managesSchedules: boolean
   joinedAt: string | null
   branches: { id: string; name: string }[]
   doctorProfile: {
@@ -119,3 +121,134 @@ export interface AuditEntry {
   createdAt: string
   clinic?: { id: string; name: string } | null
 }
+
+/** 'YYYY-MM-DD' at the clinic */
+export type Day = string
+/** 'HH:MM', 00:00 to 24:00, on the clinic's clock */
+export type Time = string
+export type DayStatus = 'WORKING' | 'OFF' | 'LEAVE' | 'HOLIDAY' | 'INACTIVE'
+export type RequestStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED'
+export type BreakKind = 'LUNCH' | 'TEA' | 'PERSONAL' | 'CUSTOM'
+export type LeaveDuration = 'FULL_DAY' | 'HALF_DAY' | 'CUSTOM'
+export type LeaveCategory = 'PERSONAL' | 'MEDICAL' | 'EMERGENCY' | 'OTHER'
+export type SelfService = 'NONE' | 'APPROVAL' | 'DIRECT'
+
+export interface Doctor {
+  id: string
+  membershipId: string
+  displayName: string
+  email: string
+  phone: string | null
+  specialization: string | null
+  qualification: string | null
+  registrationNumber: string | null
+  description: string | null
+  consultationMinutes: number
+  bufferMinutes: number
+  slotIntervalMinutes: number | null
+  /** Takes appointments */
+  isActive: boolean
+  access: StaffStatus
+  availability: DayStatus | 'AVAILABLE' | 'BREAK'
+  branches: { id: string; name: string; isActive: boolean }[]
+  photoUpdatedAt: string | null
+}
+
+export interface SessionBreak { id: string; kind: BreakKind; label: string | null; start: Time; end: Time }
+export interface ScheduleSession { id: string; weekday: number; branch: { id: string; name: string }; start: Time; end: Time; breaks: SessionBreak[] }
+
+export interface Schedule {
+  id: string
+  kind: 'WEEKLY' | 'OVERRIDE'
+  status: RequestStatus
+  effectiveFrom: Day
+  effectiveTo: Day | null
+  consultationMinutes: number | null
+  bufferMinutes: number | null
+  slotIntervalMinutes: number | null
+  note: string | null
+  decisionNote: string | null
+  sessions: ScheduleSession[]
+}
+
+export interface DoctorSchedule {
+  timezone: string
+  today: Day
+  defaults: { consultationMinutes: number; bufferMinutes: number; slotIntervalMinutes: number | null }
+  current: Schedule | null
+  upcoming: Schedule[]
+  overrides: Schedule[]
+  requests: Schedule[]
+}
+
+export interface Availability {
+  from: Day
+  to: Day
+  days: { date: Day; status: DayStatus; slots: { startsAt: string; endsAt: string; branchId: string }[] }[]
+}
+
+export interface Leave {
+  id: string
+  doctorId: string
+  doctor: { id: string; displayName: string }
+  status: RequestStatus
+  duration: LeaveDuration
+  startDate: Day
+  endDate: Day
+  half: 'FIRST' | 'SECOND' | null
+  start: Time
+  end: Time
+  /** null: hidden from this person */
+  category: LeaveCategory | null
+  note: string | null
+  decisionNote: string | null
+}
+
+export interface Conflict {
+  appointmentId: string
+  startsAt: string
+  endsAt: string
+  reason: 'INACTIVE' | 'LEAVE' | 'HOLIDAY' | 'OUTSIDE_HOURS'
+  doctor: { id: string; displayName: string }
+  branch: { id: string; name: string }
+}
+
+export interface Holiday {
+  id: string
+  name: string
+  date: Day
+  description: string | null
+  isAnnual: boolean
+  isActive: boolean
+  branch: { id: string; name: string } | null
+}
+
+export interface SchedulingRules {
+  doctorLeave: SelfService
+  doctorSchedule: SelfService
+  halfDayTime: Time
+  allowDuplicateRegistration: boolean
+}
+
+export type CalendarView = 'day' | 'week' | 'month'
+export interface CalendarAppointment { id: string; status: 'REQUESTED' | 'CONFIRMED' | 'COMPLETED' | 'NO_SHOW'; branchId: string; start: Time; end: Time }
+export interface CalendarDay {
+  date: Day
+  status: DayStatus
+  override: { note: string | null } | null
+  sessions: { start: Time; end: Time; branch: { id: string; name: string }; holiday: string | null; breaks: { start: Time; end: Time; kind: BreakKind; label: string | null }[] }[]
+  leaves: { start: Time; end: Time }[]
+  appointmentCount: number
+  /** Empty in the month view */
+  appointments: CalendarAppointment[]
+}
+export interface CalendarDoctor { id: string; displayName: string; specialization: string | null; days: CalendarDay[] }
+export interface Calendar {
+  from: Day
+  to: Day
+  today: Day
+  holidays: { id: string; date: Day; name: string; description: string | null; branch: { id: string; name: string } | null }[]
+  doctors: Page<CalendarDoctor>
+}
+
+export interface ScheduleChange { id: string; action: string; actorName: string; snapshot: Partial<Omit<Schedule, 'status'> & Leave> & { weekday?: number }; createdAt: string }

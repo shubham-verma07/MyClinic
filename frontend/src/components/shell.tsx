@@ -9,7 +9,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { signOut, useSession, useSessionQuery } from '@/lib/session'
-import type { Permission } from '@/lib/types'
+import type { Permission, Role } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
 export function RequireSession() {
@@ -106,8 +106,13 @@ export function PlatformShell() {
   )
 }
 
-const CLINIC_NAV: (NavItem & { needs: Permission })[] = [
+const CLINIC_NAV: (NavItem & { needs: Permission; role?: Role })[] = [
   { to: '', label: 'Overview', end: true, needs: 'clinic:read' },
+  { to: '/calendar', label: 'Calendar', needs: 'doctor:read' },
+  { to: '/me', label: 'My schedule', needs: 'schedule:request', role: 'DOCTOR' },
+  { to: '/doctors', label: 'Doctors', needs: 'doctor:read-all' },
+  { to: '/leave', label: 'Leave', needs: 'doctor:read' },
+  { to: '/holidays', label: 'Holidays', needs: 'doctor:read' },
   { to: '/branches', label: 'Branches', needs: 'branch:read' },
   { to: '/staff', label: 'Staff', needs: 'staff:read' },
   { to: '/profile', label: 'Clinic profile', needs: 'clinic:read' },
@@ -118,7 +123,7 @@ export function ClinicShell() {
   const { clinicId } = useParams()
   const clinic = useSession().clinics.find((c) => c.id === clinicId)
   if (!clinic) return <Navigate to="/clinics" replace />
-  const nav = CLINIC_NAV.filter((n) => clinic.permissions.includes(n.needs)).map((n) => ({ ...n, to: `/c/${clinic.id}${n.to}` }))
+  const nav = CLINIC_NAV.filter((n) => clinic.permissions.includes(n.needs) && (!n.role || clinic.roles.includes(n.role))).map((n) => ({ ...n, to: `/c/${clinic.id}${n.to}` }))
   return (
     // key: switching clinics starts every page, form and filter afresh
     <Shell key={clinic.id} plate={clinic.name} nav={clinic.status === 'ACTIVE' ? nav : []}>

@@ -64,13 +64,11 @@ export const Empty = ({ children }: { children: ReactNode }) => <div className="
 
 const TONES = { ACTIVE: 'bg-ok text-ok-foreground', INVITED: 'bg-pending text-pending-foreground', DISABLED: 'bg-secondary', SUSPENDED: 'bg-destructive/10 text-destructive' }
 
-export function Status({ value }: { value: StaffStatus | ClinicStatus }) {
-  return (
-    <span className={cn('inline-block rounded px-2 py-0.5 text-sm font-medium whitespace-nowrap', TONES[value])}>
-      {value === 'SUSPENDED' ? 'Suspended' : STATUS_LABELS[value]}
-    </span>
-  )
-}
+export const Chip = ({ tone, children }: { tone: string; children: ReactNode }) =>
+  <span className={cn('inline-block rounded px-2 py-0.5 text-sm font-medium whitespace-nowrap', tone)}>{children}</span>
+
+export const Status = ({ value }: { value: StaffStatus | ClinicStatus }) =>
+  <Chip tone={TONES[value]}>{value === 'SUSPENDED' ? 'Suspended' : STATUS_LABELS[value]}</Chip>
 
 /** Key counts in one strip: read together, not as separate cards. */
 export function Figures({ items }: { items: { label: string; value: number }[] }) {

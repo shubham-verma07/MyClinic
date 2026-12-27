@@ -16,6 +16,8 @@
     --color-pending: var(--pending);
     --color-pending-foreground: var(--pending-foreground);
     --color-ok: var(--ok);
+    --color-waiting: var(--waiting);
+    --color-away: var(--away);
     --color-ok-foreground: var(--ok-foreground);
     --color-accent-foreground: var(--accent-foreground);
     --color-accent: var(--accent);
@@ -64,6 +66,9 @@
     --pending: #fbe5b3;
     --pending-foreground: #634200;
     --ok: #d3eadd;
+    /* Solid bars in the calendar, too dark or too light for text on them */
+    --waiting: #b0760a;
+    --away: #eec4bf;
     --ok-foreground: #14532f;
     --border: #cddad3;
     --input: #8a9a93;
@@ -91,6 +96,10 @@
     outline-offset: -6px;
     font-stretch: 112%;
   }
+}
+
+@utility stripes {
+  background: repeating-linear-gradient(135deg, var(--card) 0 4px, var(--border) 4px 7px);
 }
 
 @media (prefers-reduced-motion: reduce) {
