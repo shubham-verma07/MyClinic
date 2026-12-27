@@ -5,10 +5,10 @@ import { ConflictsPanel, DecisionButtons, LeaveDialog, LeaveList } from '@/compo
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { api, query } from '@/lib/api'
-import { formatDays, REQUEST_LABELS, useDoctorNames } from '@/lib/schedule'
+import { formatDays, REQUEST_LABELS, useDoctorNames, useRights } from '@/lib/schedule'
 import { useClinic } from '@/lib/session'
 import type { Doctor, Leave, Page, Schedule } from '@/lib/types'
-import { HoursTable, useRights } from './doctor'
+import { HoursTable } from './doctor'
 
 export function LeavePage() {
   const clinic = useClinic()
@@ -35,7 +35,7 @@ export function LeavePage() {
         {right !== 'NONE' && (seesAll || own.data) && <Button onClick={() => setAdding(true)}>{right === 'APPROVAL' ? 'Request leave' : 'Add leave'}</Button>}
       </PageHeader>
       {clinic.can('schedule:approve') && <HoursRequests />}
-      <ConflictsPanel always />
+      <div className="mb-6"><ConflictsPanel always /></div>
       <div className="mb-4 flex flex-wrap items-end gap-3">
         {seesAll && <Filter label="Doctor" all="All doctors" options={names} value={doctorId} onChange={filter(setDoctorId)} />}
         <Filter label="Status" all="All statuses" options={REQUEST_LABELS} value={status} onChange={filter(setStatus)} />

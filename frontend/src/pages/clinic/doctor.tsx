@@ -11,11 +11,10 @@ import { api, query } from '@/lib/api'
 import { describeAudit, formatDateTime } from '@/lib/format'
 import {
   addDays, BREAK_LABELS, byWeekday, DAY_LABELS, describeSizes, formatDay, formatDays, formatTimes, NOW_LABELS, NOW_TONES, REQUEST_LABELS, REQUEST_TONES,
-  scheduleChanged, todayIn, WEEKDAYS,
+  scheduleChanged, todayIn, useRights, WEEKDAYS,
 } from '@/lib/schedule'
 import { useClinic } from '@/lib/session'
-import type { Availability, Doctor, DoctorSchedule, Leave, Page, Schedule, ScheduleChange, ScheduleSession, SelfService } from '@/lib/types'
-import { rulesQuery } from './doctors'
+import type { Availability, Doctor, DoctorSchedule, Leave, Page, Schedule, ScheduleChange, ScheduleSession } from '@/lib/types'
 
 export const doctorQuery = (clinicId: string, id: string) => ({
   queryKey: ['clinic', clinicId, 'doctors', 'one', id], queryFn: () => api<Doctor>(`/doctors/${id}`, { clinicId }),
@@ -23,16 +22,6 @@ export const doctorQuery = (clinicId: string, id: string) => ({
 export const scheduleQuery = (clinicId: string, id: string) => ({
   queryKey: ['clinic', clinicId, 'schedule', id], queryFn: () => api<DoctorSchedule>(`/doctors/${id}/schedule`, { clinicId }),
 })
-
-/** What this person may do with the doctors they see. Doctors see only themselves, so no doctor is needed here. */
-export function useRights(): { hours: SelfService; leave: SelfService } {
-  const clinic = useClinic()
-  const manages = clinic.can('schedule:manage')
-  const asDoctor = !manages && clinic.can('schedule:request')
-  const { data } = useQuery({ ...rulesQuery(clinic.id), enabled: asDoctor })
-  if (asDoctor) return { hours: data?.doctorSchedule ?? 'NONE', leave: data?.doctorLeave ?? 'NONE' }
-  return { hours: manages ? 'DIRECT' : 'NONE', leave: !manages ? 'NONE' : clinic.can('schedule:approve') ? 'DIRECT' : 'APPROVAL' }
-}
 
 export function DoctorPage() {
   const clinic = useClinic()

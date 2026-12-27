@@ -4,12 +4,12 @@ import { toast } from 'sonner'
 import { ConfirmButton } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { api, apiImage } from '@/lib/api'
+import { initials } from '@/lib/format'
 import { scheduleChanged } from '@/lib/schedule'
 import type { Doctor } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
 type Person = Pick<Doctor, 'id' | 'displayName' | 'photoUpdatedAt'>
-const initials = (name: string) => name.replace(/^Dr\.?\s+/i, '').split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase()
 
 /** Decorative: the name always stands beside it. */
 export function DoctorPhoto({ clinicId, doctor, className }: { clinicId: string; doctor: Person; className?: string }) {

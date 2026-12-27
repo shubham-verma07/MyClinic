@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
 import { api } from './api'
-import { queryClient } from './session'
-import type { BreakKind, Conflict, Day, DayStatus, Doctor, LeaveCategory, LeaveDuration, Page, RequestStatus, Schedule, ScheduleSession, Time } from './types'
+import { queryClient, useClinic } from './session'
+import type { BreakKind, CalendarDay, Conflict, Day, DayStatus, Doctor, LeaveCategory, LeaveDuration, Page, RequestStatus, Schedule, ScheduleSession, SchedulingRules, SelfService, Time } from './types'
 
 export const WEEKDAYS = ['', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 export const BREAK_LABELS: Record<BreakKind, string> = { LUNCH: 'Lunch', TEA: 'Tea', PERSONAL: 'Personal', CUSTOM: 'Other' }
@@ -62,10 +63,89 @@ export async function scheduleChanged(clinicId: string): Promise<void> {
   await queryClient.invalidateQueries({ queryKey: ['clinic', clinicId] })
 }
 
+export const doctorNamesQuery = (clinicId: string) => ({
+  queryKey: ['clinic', clinicId, 'doctors', 'names'], queryFn: () => api<Page<Doctor>>('/doctors?pageSize=100', { clinicId }),
+})
+
 /** Names for filters and forms. shortcut: the first 100 doctors, add a search box when a clinic has more. */
 export function useDoctorNames(clinicId: string, enabled = true): Record<string, string> {
-  const { data } = useQuery({
-    queryKey: ['clinic', clinicId, 'doctors', 'names'], enabled, queryFn: () => api<Page<Doctor>>('/doctors?pageSize=100', { clinicId }),
-  })
+  const { data } = useQuery({ ...doctorNamesQuery(clinicId), enabled })
   return Object.fromEntries((data?.items ?? []).map((d) => [d.id, d.displayName]))
+}
+
+/** The day in words: label of every calendar cell. */
+export function describeDay(day: CalendarDay): string {
+  const open = day.sessions.filter((s) => !s.holiday)
+  return [
+    DAY_LABELS[day.status], day.status === 'WORKING' && open.map(formatTimes).join(' and '), day.status === 'WORKING' && day.leaves.length > 0 && 'partly on leave',
+    day.override && 'changed day', day.appointmentCount > 0 && (day.appointmentCount === 1 ? '1 appointment' : `${day.appointmentCount} appointments`),
+  ].filter(Boolean).join(', ')
+}
+
+export type Moment =
+  | { kind: 'FREE' | 'BOOKED' | 'BREAK' | 'LEAVE' | 'HOLIDAY'; until: Time }
+  | { kind: 'OFF'; next: Time | null; worked: boolean }
+  | { kind: 'INACTIVE' }
+
+/** What a doctor does at one minute of the day, from the calendar's data. Leave and holidays win over hours, as in the API. */
+export function momentAt(day: CalendarDay, minute: number): Moment {
+  const covers = (r: { start: Time; end: Time }) => minutesOf(r.start) <= minute && minute < minutesOf(r.end)
+  if (day.status === 'INACTIVE') return { kind: 'INACTIVE' }
+  const leave = day.leaves.find(covers)
+  if (leave) return { kind: 'LEAVE', until: leave.end }
+  const session = day.sessions.find(covers)
+  if (session?.holiday) return { kind: 'HOLIDAY', until: session.end }
+  const booked = day.appointments.find((a) => a.status !== 'NO_SHOW' && covers(a))
+  if (booked) return { kind: 'BOOKED', until: booked.end }
+  if (!session) {
+    const open = day.sessions.filter((s) => !s.holiday)
+    const next = open.map((s) => s.start).filter((t) => minutesOf(t) > minute).sort()[0] ?? null
+    return { kind: 'OFF', next, worked: open.some((s) => minutesOf(s.end) <= minute) }
+  }
+  const pause = session.breaks.find(covers)
+  if (pause) return { kind: 'BREAK', until: pause.end }
+  const starts = [...session.breaks, ...day.leaves, ...day.appointments].map((r) => r.start).filter((t) => minutesOf(t) > minute)
+  return { kind: 'FREE', until: [session.end, ...starts].sort()[0] }
+}
+
+export function describeMoment(m: Moment): string {
+  switch (m.kind) {
+    case 'FREE': return `Free until ${formatTime(m.until)}`
+    case 'BOOKED': return `Appointment until ${formatTime(m.until)}`
+    case 'BREAK': return `On a break until ${formatTime(m.until)}`
+    case 'LEAVE': return m.until === '24:00' ? 'On leave' : `On leave until ${formatTime(m.until)}`
+    case 'HOLIDAY': return 'Closed for a holiday'
+    case 'INACTIVE': return DAY_LABELS.INACTIVE
+    case 'OFF': return m.next ? `Starts at ${formatTime(m.next)}` : m.worked ? 'Finished for the day' : DAY_LABELS.OFF
+  }
+}
+
+/** Day and minute at the clinic */
+export function clockIn(timeZone: string, at = new Date()): { today: Day; minute: number } {
+  const time = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at)
+  return { today: todayIn(timeZone), minute: minutesOf(time) }
+}
+
+/** Follows the clinic's clock, so that a screen left open stays right, also past midnight. */
+export function useClock(timeZone: string) {
+  const [now, setNow] = useState(() => clockIn(timeZone))
+  useEffect(() => {
+    const timer = setInterval(() => setNow(clockIn(timeZone)), 15_000)
+    return () => clearInterval(timer)
+  }, [timeZone])
+  return now
+}
+
+export const rulesQuery = (clinicId: string) => ({
+  queryKey: ['clinic', clinicId, 'rules'], queryFn: () => api<SchedulingRules>('/scheduling-settings', { clinicId }),
+})
+
+/** What this person may do with the doctors they see. Doctors see only themselves, so no doctor is needed here. */
+export function useRights(): { hours: SelfService; leave: SelfService } {
+  const clinic = useClinic()
+  const manages = clinic.can('schedule:manage')
+  const asDoctor = !manages && clinic.can('schedule:request')
+  const { data } = useQuery({ ...rulesQuery(clinic.id), enabled: asDoctor })
+  if (asDoctor) return { hours: data?.doctorSchedule ?? 'NONE', leave: data?.doctorLeave ?? 'NONE' }
+  return { hours: manages ? 'DIRECT' : 'NONE', leave: !manages ? 'NONE' : clinic.can('schedule:approve') ? 'DIRECT' : 'APPROVAL' }
 }

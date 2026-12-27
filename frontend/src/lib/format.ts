@@ -10,6 +10,11 @@ export const formatDate = (iso: string, timeZone?: string) =>
 export const formatDateTime = (iso: string, timeZone?: string) =>
   new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone }).format(new Date(iso))
 
+export const formatClock = (iso: string, timeZone?: string) => new Intl.DateTimeFormat('en-IN', { timeStyle: 'short', timeZone }).format(new Date(iso))
+
+/** 'Dr. Asha Kulkarni' as 'AK' */
+export const initials = (name: string) => name.replace(/^Dr\.?\s+/i, '').split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase()
+
 /** Rough name for a browser, enough to recognize one's own devices. */
 export function describeDevice(userAgent: string | null): string {
   const find = (names: Record<string, RegExp>) => Object.entries(names).find(([, re]) => re.test(userAgent ?? ''))?.[0]

@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from '@/components/ui/input'
 import { api, query } from '@/lib/api'
 import {
-  addDays, addMonths, BREAK_LABELS, DAY_LABELS, DAY_TONES, formatDay, formatTime, formatTimes, minutesOf, todayIn, useDoctorNames, weekdayOf, WEEKDAYS,
+  addDays, addMonths, BREAK_LABELS, DAY_LABELS, DAY_TONES, describeDay, formatDay, formatTime, formatTimes, minutesOf, todayIn, useDoctorNames, weekdayOf, WEEKDAYS,
 } from '@/lib/schedule'
 import { useClinic } from '@/lib/session'
 import type { Calendar, CalendarAppointment, CalendarDay, CalendarDoctor, CalendarView, Day, DayStatus, Time } from '@/lib/types'
@@ -109,15 +109,6 @@ function Holidays({ data }: { data: Calendar }) {
       ))}
     </ul>
   )
-}
-
-/** The day in words: label of every calendar cell. */
-export function describeDay(day: CalendarDay): string {
-  const open = day.sessions.filter((s) => !s.holiday)
-  return [
-    DAY_LABELS[day.status], day.status === 'WORKING' && open.map(formatTimes).join(' and '), day.status === 'WORKING' && day.leaves.length > 0 && 'partly on leave',
-    day.override && 'changed day', day.appointmentCount > 0 && (day.appointmentCount === 1 ? '1 appointment' : `${day.appointmentCount} appointments`),
-  ].filter(Boolean).join(', ')
 }
 
 interface ViewProps { data: Calendar; doctors: CalendarDoctor[]; status: DayStatus | ''; onSelect: OnSelect }

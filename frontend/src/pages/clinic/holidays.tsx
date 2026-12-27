@@ -1,6 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
+import { useSearchParams } from 'react-router'
 import { useForm } from 'react-hook-form'
 import { toast } from 'sonner'
 import { z } from 'zod'
@@ -22,7 +23,7 @@ export function HolidaysPage() {
   const [year, setYear] = useState(String(thisYear))
   const [branchId, setBranchId] = useState('')
   const [page, setPage] = useState(1)
-  const [editing, setEditing] = useState<Holiday | 'new' | null>(null)
+  const [editing, setEditing] = useState<Holiday | 'new' | null>(useSearchParams()[0].has('add') ? 'new' : null)
   const branches = useQuery(branchesQuery(clinicId))
   const canManage = clinic.can('holiday:manage')
   const holidays = useQuery({

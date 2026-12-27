@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { describeDay } from '@/pages/clinic/calendar'
 import { hoursSchema } from '@/pages/clinic/hours'
-import { addDays, addMonths, formatDays, formatTime, todayIn, weekdayOf } from './schedule'
+import { addDays, addMonths, describeDay, describeMoment, formatDays, formatTime, momentAt, todayIn, weekdayOf } from './schedule'
 import type { CalendarDay } from './types'
 
 describe('dates', () => {
@@ -49,4 +48,21 @@ it('describes a calendar day in words', () => {
   }
   expect(describeDay(day)).toBe('Working, 10:00 am to 1:00 pm, partly on leave, changed day, 2 appointments')
   expect(describeDay({ ...day, status: 'HOLIDAY', override: null, leaves: [], appointmentCount: 0 })).toBe('Holiday')
+})
+
+it('tells what a doctor does at one minute', () => {
+  const day: CalendarDay = {
+    date: '2027-01-25', status: 'WORKING', override: null, leaves: [{ start: '12:00', end: '13:00' }], appointmentCount: 1,
+    sessions: [
+      { start: '10:00', end: '14:00', branch: { id: 'b', name: 'Main' }, holiday: null, breaks: [{ start: '11:30', end: '11:45', kind: 'TEA', label: null }] },
+      { start: '17:00', end: '20:00', branch: { id: 'b', name: 'Main' }, holiday: null, breaks: [] },
+    ],
+    appointments: [{ id: 'a', status: 'CONFIRMED', branchId: 'b', start: '10:30', end: '10:45' }],
+  }
+  const at = (h: number, m = 0) => describeMoment(momentAt(day, h * 60 + m))
+  expect([at(9), at(10), at(10, 30), at(10, 45), at(11, 30), at(12), at(13), at(14), at(20)]).toEqual([
+    'Starts at 10:00 am', 'Free until 10:30 am', 'Appointment until 10:45 am', 'Free until 11:30 am', 'On a break until 11:45 am', 'On leave until 1:00 pm',
+    'Free until 2:00 pm', 'Starts at 5:00 pm', 'Finished for the day',
+  ])
+  expect(describeMoment(momentAt({ ...day, sessions: [], leaves: [], appointments: [], status: 'OFF' }, 600))).toBe('Day off')
 })

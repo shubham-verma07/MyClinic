@@ -2,13 +2,26 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/anek-latin/wdth.css";
+@import "@fontsource/hind/400.css";
+@import "@fontsource/hind/500.css";
+@import "@fontsource/hind/600.css";
 
-/* One light theme. The variant stays defined so that shadcn components compile unchanged. */
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
-    --font-heading: var(--font-sans);
-    --font-sans: 'Anek Latin Variable', system-ui, sans-serif;
+    --font-heading: 'Anek Latin Variable', system-ui, sans-serif;
+    --font-sans: 'Hind', system-ui, sans-serif;
+    --color-highlight: var(--highlight);
+    --color-highlight-foreground: var(--highlight-foreground);
+    --color-shift: var(--shift);
+    --color-alert: var(--alert);
+    --color-alert-foreground: var(--alert-foreground);
+    --color-overlay: var(--overlay);
+    --color-chart-1: var(--primary);
+    --color-chart-2: var(--highlight);
+    --color-scene: var(--scene);
+    --color-scene-ground: var(--scene-ground);
+    --color-scene-skin: var(--scene-skin);
     --color-ring: var(--ring);
     --color-input: var(--input);
     --color-border: var(--border);
@@ -43,37 +56,80 @@
 }
 
 /*
- * Clinic corridor: pale distempered walls, white paper on top, and one cobalt enamel
- * nameplate that says whose clinic this is. Cobalt is for the plate and for actions.
- * Marigold marks things that wait for someone.
+ * The clinic's day. Every colour of the app is here, once per theme.
+ * Teal: actions and working time. Marigold: now, and things that wait for someone; never text.
+ * Red: conflicts and errors only.
  */
 :root {
-    --background: #e9f1ed;
-    --foreground: #17213b;
+    color-scheme: light;
+    --background: #f4f6f8;
+    --foreground: #14213a;
     --card: #ffffff;
-    --card-foreground: #17213b;
+    --card-foreground: #14213a;
     --popover: #ffffff;
-    --popover-foreground: #17213b;
-    --primary: #1d3e8c;
+    --popover-foreground: #14213a;
+    --primary: #0b6e69;
     --primary-foreground: #ffffff;
-    --secondary: #dbe7e1;
-    --secondary-foreground: #17213b;
-    --muted: #f1f6f3;
-    --muted-foreground: #4d5a58;
-    --accent: #dfe9e4;
-    --accent-foreground: #17213b;
-    --destructive: #a92f24;
-    --pending: #fbe5b3;
-    --pending-foreground: #634200;
-    --ok: #d3eadd;
-    /* Solid bars in the calendar, too dark or too light for text on them */
-    --waiting: #b0760a;
-    --away: #eec4bf;
-    --ok-foreground: #14532f;
-    --border: #cddad3;
-    --input: #8a9a93;
-    --ring: #1d3e8c;
+    --secondary: #e4e9ef;
+    --secondary-foreground: #14213a;
+    --muted: #eef1f5;
+    --muted-foreground: #536079;
+    --accent: #e8edf2;
+    --accent-foreground: #14213a;
+    --highlight: #f2a93b;
+    --highlight-foreground: #14213a;
+    --pending: #fdeed3;
+    --pending-foreground: #14213a;
+    --ok: #d9ecea;
+    --ok-foreground: #0a514d;
+    /* Working hours in a timeline, behind appointments */
+    --shift: #c4e1de;
+    --waiting: #f2a93b;
+    --away: #b9c2d0;
+    --destructive: #c93c3c;
+    --alert: #fbe7e7;
+    --alert-foreground: #9c2424;
+    --border: #d8dfe7;
+    --input: #7f8ca0;
+    --ring: #0b6e69;
+    --overlay: rgb(20 33 58 / 0.4);
+    --scene: #d6e9e7;
+    --scene-ground: #e4e9ef;
+    --scene-skin: #a86a43;
     --radius: 0.5rem;
+}
+
+.dark {
+    color-scheme: dark;
+    --background: #0d1526;
+    --foreground: #e6ebf3;
+    --card: #14213a;
+    --card-foreground: #e6ebf3;
+    --popover: #1a2945;
+    --popover-foreground: #e6ebf3;
+    --primary: #4fc0b8;
+    --primary-foreground: #0d1526;
+    --secondary: #24344f;
+    --secondary-foreground: #e6ebf3;
+    --muted: #1b2a45;
+    --muted-foreground: #a4b1c7;
+    --accent: #22324f;
+    --accent-foreground: #e6ebf3;
+    --pending: #4a3a1e;
+    --pending-foreground: #fbe6c2;
+    --ok: #17413f;
+    --ok-foreground: #b5e5e0;
+    --shift: #1f5552;
+    --away: #4b5b77;
+    --destructive: #f08a8a;
+    --alert: #47232d;
+    --alert-foreground: #fbc9c9;
+    --border: #2b3b58;
+    --input: #6d7d99;
+    --ring: #4fc0b8;
+    --overlay: rgb(4 8 16 / 0.6);
+    --scene: #16304a;
+    --scene-ground: #24344f;
 }
 
 @layer base {
@@ -83,23 +139,19 @@
   body {
     @apply bg-background text-foreground font-sans text-base leading-normal;
   }
-  h1, h2 {
+  h1, h2, h3 {
+    @apply font-heading;
     text-wrap: balance;
-  }
-}
-
-@layer components {
-  /* Enamel nameplate: fired cobalt with the thin white line set in from the edge. */
-  .nameplate {
-    @apply rounded-md bg-primary text-primary-foreground;
-    outline: 1.5px solid rgb(255 255 255 / 0.85);
-    outline-offset: -6px;
-    font-stretch: 112%;
   }
 }
 
 @utility stripes {
   background: repeating-linear-gradient(135deg, var(--card) 0 4px, var(--border) 4px 7px);
+}
+
+/* Leave: hatched, so that it differs from working time without relying on colour */
+@utility hatched {
+  background: repeating-linear-gradient(135deg, var(--away) 0 5px, var(--secondary) 5px 9px);
 }
 
 @media (prefers-reduced-motion: reduce) {

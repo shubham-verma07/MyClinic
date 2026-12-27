@@ -12,10 +12,10 @@ import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { api } from '@/lib/api'
 import { optionalText, showApiError } from '@/lib/forms'
-import { BREAK_LABELS, minutesOf, scheduleChanged, WEEKDAYS } from '@/lib/schedule'
+import { BREAK_LABELS, minutesOf, scheduleChanged, WEEKDAYS, useRights } from '@/lib/schedule'
 import { useClinic } from '@/lib/session'
 import type { BreakKind, Doctor, DoctorSchedule, Schedule } from '@/lib/types'
-import { doctorQuery, scheduleQuery, useRights } from './doctor'
+import { doctorQuery, scheduleQuery } from './doctor'
 
 /** A time field ends its day at 00:00, the API at 24:00. */
 const toEnd = (time: string) => (time === '00:00' ? '24:00' : time)

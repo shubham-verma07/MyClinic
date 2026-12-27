@@ -1,6 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
+import { useSearchParams } from 'react-router'
 import { useForm } from 'react-hook-form'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
@@ -13,14 +14,11 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { api, query } from '@/lib/api'
 import { showApiError } from '@/lib/forms'
-import { NOW_LABELS, NOW_TONES, scheduleChanged } from '@/lib/schedule'
+import { NOW_LABELS, NOW_TONES, rulesQuery, scheduleChanged } from '@/lib/schedule'
 import { useClinic } from '@/lib/session'
 import type { Doctor, Page, SchedulingRules } from '@/lib/types'
 import { branchesQuery } from './branches'
 
-export const rulesQuery = (clinicId: string) => ({
-  queryKey: ['clinic', clinicId, 'rules'], queryFn: () => api<SchedulingRules>('/scheduling-settings', { clinicId }),
-})
 
 export function DoctorsPage() {
   const clinic = useClinic()
@@ -30,7 +28,7 @@ export function DoctorsPage() {
   const [branchId, setBranchId] = useState('')
   const [status, setStatus] = useState('')
   const [page, setPage] = useState(1)
-  const [open, setOpen] = useState<'doctor' | 'rules' | null>(null)
+  const [open, setOpen] = useState<'doctor' | 'rules' | null>(useSearchParams()[0].has('add') ? 'doctor' : null)
   const [issued, setIssued] = useState<IssuedLink | null>(null)
   const branches = useQuery(branchesQuery(clinicId))
   const doctors = useQuery({

@@ -24,7 +24,7 @@ export function StaffPage() {
   const [search, setSearch] = useState('')
   const [role, setRole] = useState('')
   const [page, setPage] = useState(1)
-  const [editing, setEditing] = useState<Staff | 'new' | null>(null)
+  const [editing, setEditing] = useState<Staff | 'new' | null>(params.has('add') ? 'new' : null)
   const [issued, setIssued] = useState<IssuedLink | null>(null)
   const canManage = clinic.can('staff:manage')
   const staff = useQuery({

@@ -1,14 +1,26 @@
-import { ChevronsUpDown, Menu } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import {
+  ArrowLeftRight, Building2, CalendarClock, CalendarDays, Check, ChevronsUpDown, History, LayoutDashboard, LogOut, MapPin, Menu, Moon, PanelLeftClose, PanelLeftOpen,
+  PartyPopper, Plane, Stethoscope, Sun, Sunrise, UserRound, Users, type LucideIcon,
+} from 'lucide-react'
+import * as m from 'motion/react-m'
+import { Component, Suspense, useState, type ReactNode } from 'react'
 import { Link, Navigate, NavLink, Outlet, useLocation, useParams } from 'react-router'
 import { toast } from 'sonner'
+import { CommandMenu } from '@/components/command-menu'
 import { Empty } from '@/components/common'
+import { ClinicMorning, LostRoad, Mark } from '@/components/illustrations'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
+import { Skeleton } from '@/components/ui/skeleton'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { initials } from '@/lib/format'
+import { arrive, TIMING } from '@/lib/motion'
 import { signOut, useSession, useSessionQuery } from '@/lib/session'
+import { stored } from '@/lib/storage'
+import { useTheme } from '@/lib/theme'
 import type { Permission, Role } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
@@ -28,78 +40,137 @@ export function RequireSession() {
   return <div className="grid min-h-svh place-content-center text-muted-foreground" role="status">Loading…</div>
 }
 
-interface NavItem { to: string; label: string; end?: boolean }
+interface NavItem { to: string; label: string; icon: LucideIcon; end?: boolean; /** Starts a new block of the menu */ block?: boolean }
 
-function Shell({ plate, nav, children }: { plate: string; nav: NavItem[]; children: ReactNode }) {
-  const [open, setOpen] = useState(false)
-  const links = (
-    <nav aria-label="Main" className="grid gap-1">
-      {nav.map(({ to, label, end }) => (
-        <NavLink
-          key={to} to={to} end={end} onClick={() => setOpen(false)}
-          className={({ isActive }) => cn(
-            'flex min-h-11 items-center rounded-md px-4 outline-none hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50',
-            isActive && 'bg-card font-semibold text-primary hover:bg-card',
-          )}
-        >
-          {label}
-        </NavLink>
-      ))}
+const ring = 'outline-none focus-visible:ring-3 focus-visible:ring-ring/50'
+
+function Nav({ items, narrow, onNavigate }: { items: NavItem[]; narrow?: boolean; onNavigate?: () => void }) {
+  return (
+    <nav aria-label="Main" className="grid gap-0.5">
+      {items.map(({ to, label, icon: Icon, end, block }) => {
+        const link = (
+          <NavLink
+            key={to} to={to} end={end} onClick={onNavigate}
+            className={({ isActive }) => cn(
+              ring, 'relative flex h-10 items-center gap-3 rounded-lg px-3 transition-colors max-lg:h-11', block && 'mt-4',
+              isActive ? 'font-medium text-primary' : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+            )}
+          >
+            {({ isActive }) => <>
+              {isActive && <m.span layoutId={onNavigate ? 'nav-drawer' : 'nav'} className="absolute inset-0 rounded-lg bg-ok" transition={TIMING.ui} />}
+              <Icon aria-hidden className="relative size-5 shrink-0" /><span className={cn('relative truncate', narrow && 'sr-only')}>{label}</span>
+            </>}
+          </NavLink>
+        )
+        return narrow ? <Tooltip key={to}><TooltipTrigger asChild>{link}</TooltipTrigger><TooltipContent side="right">{label}</TooltipContent></Tooltip> : link
+      })}
     </nav>
   )
-  const sign = <div className="nameplate px-5 py-4 text-xl leading-snug font-semibold break-words">{plate}</div>
+}
+
+function Shell({ place, nav, children }: { place: string; nav: NavItem[]; children: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  const [narrow, setNarrow] = useState(() => stored.get('sidebar') === 'narrow')
+  const { pathname } = useLocation()
+  const { dark, toggleTheme } = useTheme()
+  const toggle = () => { stored.set('sidebar', narrow ? 'wide' : 'narrow'); setNarrow(!narrow) }
+  const Fold = narrow ? PanelLeftOpen : PanelLeftClose
 
   return (
-    <div className="mx-auto min-h-svh max-w-7xl lg:grid lg:grid-cols-[16rem_minmax(0,1fr)]">
+    <div className="min-h-svh lg:grid lg:grid-cols-[auto_minmax(0,1fr)]">
       <a href="#content" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-card focus:p-3">Skip to content</a>
-      <aside className="hidden p-5 lg:sticky lg:top-0 lg:flex lg:h-svh lg:flex-col lg:gap-6">
-        {sign}{links}<div className="mt-auto"><AccountMenu /></div>
+      <aside className={cn('sticky top-0 hidden h-svh flex-col gap-5 overflow-x-hidden overflow-y-auto border-r bg-card p-3 transition-[width] duration-200 lg:flex', narrow ? 'w-[4.25rem]' : 'w-60')}>
+        <div className="flex h-10 items-center gap-3 px-1.5"><Mark /><span className={cn('font-heading text-lg font-semibold whitespace-nowrap', narrow && 'sr-only')}>Clinic Automation</span></div>
+        <Nav items={nav} narrow={narrow} />
+        <Button variant="ghost" className={cn('mt-auto h-10 gap-3 px-3 text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground', !narrow && 'justify-start')} aria-expanded={!narrow} onClick={toggle}>
+          <Fold className="size-5" /><span className={cn(narrow && 'sr-only')}>{narrow ? 'Widen menu' : 'Narrow menu'}</span>
+        </Button>
       </aside>
-      <header className="flex items-center gap-3 p-4 lg:hidden">
-        <Sheet open={open} onOpenChange={setOpen}>
-          <SheetTrigger asChild><Button variant="outline" size="icon" className="size-11" aria-label="Open menu"><Menu /></Button></SheetTrigger>
-          <SheetContent side="left" className="gap-6 bg-background p-5 pt-14">
-            <SheetTitle className="sr-only">Menu</SheetTitle>
-            <SheetDescription className="sr-only">Pages and account</SheetDescription>
-            {links}<div className="mt-auto"><AccountMenu /></div>
-          </SheetContent>
-        </Sheet>
-        <div className="nameplate min-w-0 flex-1 truncate px-5 py-3 font-semibold">{plate}</div>
-      </header>
-      <main id="content" tabIndex={-1} className="min-w-0 px-4 pt-2 pb-16 outline-none lg:px-6 lg:pt-8">{children}</main>
+      <div className="min-w-0">
+        <header className="sticky top-0 z-30 flex h-16 items-center gap-1.5 border-b bg-card px-3 sm:gap-2 lg:px-6">
+          <Sheet open={open} onOpenChange={setOpen}>
+            <SheetTrigger asChild><Button variant="ghost" size="icon" className="size-11 lg:hidden" aria-label="Open menu"><Menu className="size-5" /></Button></SheetTrigger>
+            <SheetContent side="left" className="gap-5 overflow-y-auto p-3 pt-4 text-base">
+              <SheetTitle className="flex h-10 items-center gap-3 px-1.5 text-lg font-semibold"><Mark />Clinic Automation</SheetTitle>
+              <SheetDescription className="sr-only">Pages of this app</SheetDescription>
+              <Nav items={nav} onNavigate={() => setOpen(false)} />
+            </SheetContent>
+          </Sheet>
+          <PlaceSwitcher place={place} />
+          <div className="ml-auto flex items-center gap-1.5 sm:gap-2">
+            <CommandMenu pages={nav} />
+            <Button variant="ghost" size="icon" className="max-sm:hidden" aria-label={dark ? 'Light theme' : 'Dark theme'} onClick={toggleTheme}>{dark ? <Sun className="size-5" /> : <Moon className="size-5" />}</Button>
+            <ProfileMenu />
+          </div>
+        </header>
+        <main id="content" tabIndex={-1} className="mx-auto max-w-[90rem] px-4 pt-6 pb-16 outline-none lg:px-8">
+          <PageBoundary key={pathname}>
+            <Suspense fallback={<PageSkeleton />}><m.div {...arrive}>{children}</m.div></Suspense>
+          </PageBoundary>
+        </main>
+      </div>
     </div>
   )
 }
 
-function AccountMenu() {
+const PageSkeleton = () => (
+  <div className="grid gap-6" role="status" aria-label="Loading"><Skeleton className="h-9 w-48" /><Skeleton className="h-72 rounded-xl" /><Skeleton className="h-40 rounded-xl" /></div>
+)
+
+/** The clinic one works in, and the way to the others */
+function PlaceSwitcher({ place }: { place: string }) {
   const { user, clinics } = useSession()
-  const places = clinics.length + (user.isSuperAdmin ? 1 : 0)
+  const name = <span className="truncate font-heading text-lg font-semibold">{place}</span>
+  if (clinics.length + (user.isSuperAdmin ? 1 : 0) < 2) return <div className="flex min-w-0 px-2">{name}</div>
+  const item = (to: string, label: string) => (
+    <DropdownMenuItem key={to} asChild><Link to={to}><span className="min-w-0 flex-1 break-words">{label}</span>{label === place && <><Check /><span className="sr-only">(open now)</span></>}</Link></DropdownMenuItem>
+  )
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button variant="outline" className="h-auto min-h-11 w-full justify-between bg-card text-left whitespace-normal">{user.fullName}<ChevronsUpDown className="text-muted-foreground" /></Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="min-w-56">
-        <DropdownMenuLabel className="font-normal break-all text-muted-foreground">{user.email}</DropdownMenuLabel>
-        <DropdownMenuSeparator />
-        {places > 1 && user.isSuperAdmin && <DropdownMenuItem asChild><Link to="/platform">Platform</Link></DropdownMenuItem>}
-        {places > 1 && <DropdownMenuItem asChild><Link to="/clinics">Switch clinic</Link></DropdownMenuItem>}
-        <DropdownMenuItem asChild><Link to="/account">My account</Link></DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => { signOut().catch((e: Error) => toast.error(e.message)) }}>Sign out</DropdownMenuItem>
+      <DropdownMenuTrigger asChild><Button variant="ghost" className="h-11 min-w-0 shrink px-2">{name}<span className="sr-only">, switch clinic</span><ChevronsUpDown className="text-muted-foreground" /></Button></DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="max-h-80 min-w-60">
+        {user.isSuperAdmin && item('/platform', PLATFORM)}
+        {clinics.map((c) => item(`/c/${c.id}`, c.name))}
       </DropdownMenuContent>
     </DropdownMenu>
   )
 }
+
+function ProfileMenu() {
+  const { user, clinics } = useSession()
+  const { dark, toggleTheme } = useTheme()
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="icon" className="size-11 rounded-full">
+          <span className="sr-only">{user.fullName}</span>
+          <span aria-hidden className="grid size-9 place-content-center rounded-full bg-primary text-sm font-semibold text-primary-foreground">{initials(user.fullName)}</span>
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-60">
+        <DropdownMenuLabel className="font-normal"><span className="block text-base font-medium text-foreground">{user.fullName}</span><span className="break-all text-muted-foreground">{user.email}</span></DropdownMenuLabel>
+        <DropdownMenuSeparator />
+        {clinics.length + (user.isSuperAdmin ? 1 : 0) > 1 && <DropdownMenuItem asChild><Link to="/clinics"><ArrowLeftRight />Switch clinic</Link></DropdownMenuItem>}
+        <DropdownMenuItem asChild><Link to="/account"><UserRound />My account</Link></DropdownMenuItem>
+        <DropdownMenuItem className="sm:hidden" onSelect={toggleTheme}>{dark ? <Sun /> : <Moon />}{dark ? 'Light theme' : 'Dark theme'}</DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => { signOut().catch((e: Error) => toast.error(e.message)) }}><LogOut />Sign out</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+const PLATFORM = 'All clinics'
 
 export function PlatformShell() {
   const { user, mfa } = useSession()
   if (!user.isSuperAdmin) return <Navigate to="/" replace />
   if (mfa.setupRequired) return <Navigate to="/account" replace />
   return (
-    <Shell plate="Clinic Automation" nav={[
-      { to: '/platform', label: 'Overview', end: true },
-      { to: '/platform/clinics', label: 'Clinics' },
-      { to: '/platform/activity', label: 'Activity' },
+    <Shell place={PLATFORM} nav={[
+      { to: '/platform', label: 'Overview', icon: LayoutDashboard, end: true },
+      { to: '/platform/clinics', label: 'Clinics', icon: Building2 },
+      { to: '/platform/activity', label: 'Activity', icon: History },
     ]}>
       <Outlet />
     </Shell>
@@ -107,16 +178,16 @@ export function PlatformShell() {
 }
 
 const CLINIC_NAV: (NavItem & { needs: Permission; role?: Role })[] = [
-  { to: '', label: 'Overview', end: true, needs: 'clinic:read' },
-  { to: '/calendar', label: 'Calendar', needs: 'doctor:read' },
-  { to: '/me', label: 'My schedule', needs: 'schedule:request', role: 'DOCTOR' },
-  { to: '/doctors', label: 'Doctors', needs: 'doctor:read-all' },
-  { to: '/leave', label: 'Leave', needs: 'doctor:read' },
-  { to: '/holidays', label: 'Holidays', needs: 'doctor:read' },
-  { to: '/branches', label: 'Branches', needs: 'branch:read' },
-  { to: '/staff', label: 'Staff', needs: 'staff:read' },
-  { to: '/profile', label: 'Clinic profile', needs: 'clinic:read' },
-  { to: '/activity', label: 'Activity', needs: 'audit:read' },
+  { to: '', label: 'Today', icon: Sunrise, end: true, needs: 'clinic:read' },
+  { to: '/calendar', label: 'Calendar', icon: CalendarDays, needs: 'doctor:read' },
+  { to: '/me', label: 'My schedule', icon: CalendarClock, needs: 'schedule:request', role: 'DOCTOR' },
+  { to: '/doctors', label: 'Doctors', icon: Stethoscope, block: true, needs: 'doctor:read-all' },
+  { to: '/leave', label: 'Leave', icon: Plane, needs: 'doctor:read' },
+  { to: '/holidays', label: 'Holidays', icon: PartyPopper, needs: 'doctor:read' },
+  { to: '/branches', label: 'Branches', icon: MapPin, block: true, needs: 'branch:read' },
+  { to: '/staff', label: 'Staff', icon: Users, needs: 'staff:read' },
+  { to: '/profile', label: 'Clinic profile', icon: Building2, needs: 'clinic:read' },
+  { to: '/activity', label: 'Activity', icon: History, needs: 'audit:read' },
 ]
 
 export function ClinicShell() {
@@ -126,9 +197,9 @@ export function ClinicShell() {
   const nav = CLINIC_NAV.filter((n) => clinic.permissions.includes(n.needs) && (!n.role || clinic.roles.includes(n.role))).map((n) => ({ ...n, to: `/c/${clinic.id}${n.to}` }))
   return (
     // key: switching clinics starts every page, form and filter afresh
-    <Shell key={clinic.id} plate={clinic.name} nav={clinic.status === 'ACTIVE' ? nav : []}>
+    <Shell key={clinic.id} place={clinic.name} nav={clinic.status === 'ACTIVE' ? nav : []}>
       {clinic.status === 'ACTIVE' ? <Outlet /> : (
-        <div className="rounded-lg border bg-card"><Empty>
+        <div className="rounded-xl border bg-card"><Empty>
           <h1 className="text-xl font-semibold text-foreground">{clinic.name} is suspended</h1>
           <p className="mt-1">Nobody can open its records until the platform team reactivates it. Contact support to sort this out.</p>
         </Empty></div>
@@ -143,18 +214,41 @@ export function RequirePermission({ permission }: { permission: Permission }) {
   return clinic?.permissions.includes(permission) ? <Outlet /> : <Navigate to={`/c/${clinicId}`} replace />
 }
 
-/** Signed-out pages: a two-tone clinic wall with the nameplate above the form. */
+/** Signed-out pages: the clinic in the morning beside the form, above it on small screens. */
 export function DoorPage({ title, plate = 'Clinic Automation', children }: { title: string; plate?: string; children: ReactNode }) {
   return (
-    <main className="grid min-h-svh content-center justify-items-center bg-[linear-gradient(to_bottom,var(--background)_58%,#b9cfc4_58%)] p-4">
+    <div className="grid min-h-svh bg-card max-lg:grid-rows-[auto_1fr] lg:grid-cols-[minmax(0,1.25fr)_minmax(26rem,1fr)]">
       <title>{`${title} | Clinic Automation`}</title>
-      <div className="grid w-full max-w-md gap-4">
-        <div className="nameplate px-8 py-6 text-center text-2xl leading-snug font-semibold break-words">{plate}</div>
-        <div className="grid gap-5 rounded-lg border bg-card p-6 sm:p-8">
-          <h1 className="text-xl font-semibold">{title}</h1>
+      <div className="relative h-56 overflow-hidden bg-scene sm:h-72 lg:h-auto"><ClinicMorning className="absolute inset-0 size-full" /></div>
+      <main className="flex flex-col justify-center px-5 py-8 sm:px-10">
+        <m.div {...arrive} className="mx-auto grid w-full max-w-sm gap-6 max-lg:mt-0 max-lg:mb-auto">
+          <div className="flex items-center gap-3"><Mark /><span className="min-w-0 font-heading text-lg font-semibold break-words">{plate}</span></div>
+          <h1 className="text-3xl font-semibold tracking-tight">{title}</h1>
           {children}
-        </div>
-      </div>
-    </main>
+        </m.div>
+      </main>
+    </div>
   )
+}
+
+/** Errors that end a page: a wrong address, or a part of the app that did not load. */
+export function ErrorPage({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div className="grid min-h-[70svh] place-content-center justify-items-center gap-2 p-6 text-center">
+      <title>{`${title} | Clinic Automation`}</title>
+      <LostRoad className="mb-3 h-52 max-w-full" />
+      <h1 className="text-2xl font-semibold">{title}</h1>
+      {children}
+    </div>
+  )
+}
+
+/** Catches crashes and files that are gone after an update. The menu stays usable. */
+class PageBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+  static getDerivedStateFromError = () => ({ failed: true })
+  render() {
+    if (!this.state.failed) return this.props.children
+    return <ErrorPage title="This page did not load"><p className="mb-3 text-muted-foreground">Your saved data is safe. Load the page again to continue.</p><Button onClick={() => location.reload()}>Load again</Button></ErrorPage>
+  }
 }

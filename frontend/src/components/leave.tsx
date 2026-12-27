@@ -1,11 +1,13 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery } from '@tanstack/react-query'
+import { AnimatePresence } from 'motion/react'
+import * as m from 'motion/react-m'
 import { useId, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
 import { z } from 'zod'
-import { Chip, ConfirmButton, Empty, Loaded, Panel } from '@/components/common'
+import { Chip, ConfirmButton, Empty, Loaded, Panel, StatusBadge } from '@/components/common'
 import { FormError, SelectField, SubmitButton, TextField } from '@/components/form'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -14,6 +16,7 @@ import { Label } from '@/components/ui/label'
 import { api } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
 import { optionalText, showApiError } from '@/lib/forms'
+import { listItem } from '@/lib/motion'
 import {
   CATEGORY_LABELS, DURATION_LABELS, formatDays, formatTimes, REASON_LABELS, REQUEST_LABELS, REQUEST_TONES, scheduleChanged, todayIn, useDoctorNames,
 } from '@/lib/schedule'
@@ -192,31 +195,38 @@ export function LeaveList({ leaves, showDoctor, canChange, asks }: { leaves: Lea
   )
 }
 
+export const conflictsQuery = (clinicId: string) => ({
+  queryKey: ['clinic', clinicId, 'conflicts'], queryFn: () => api<{ items: Conflict[]; total: number }>('/schedule-conflicts', { clinicId }),
+})
+
 /** Appointments that no longer fit. Shown only while there are any, unless `always`. */
-export function ConflictsPanel({ always }: { always?: boolean }) {
+export function ConflictsPanel({ always, limit = Infinity }: { always?: boolean; limit?: number }) {
   const clinic = useClinic()
-  const conflicts = useQuery({
-    queryKey: ['clinic', clinic.id, 'conflicts'], enabled: clinic.can('doctor:read-all'),
-    queryFn: () => api<{ items: Conflict[]; total: number }>('/schedule-conflicts', { clinicId: clinic.id }),
-  })
+  const conflicts = useQuery({ ...conflictsQuery(clinic.id), enabled: clinic.can('doctor:read-all') })
   if (!clinic.can('doctor:read-all') || (!always && !conflicts.isError && !conflicts.data?.total)) return null
   return (
-    <Panel title="Appointments to move" className="mb-6">
+    <Panel title="Appointments to move">
       <Loaded query={conflicts}>
-        {({ items }) => items.length === 0 ? <Empty>Every upcoming appointment fits the doctors' hours.</Empty> : (
-          <ul className="divide-y">
-            {items.map((c) => (
-              <li key={c.appointmentId} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
-                <span>
-                  <span className="font-medium">{formatDateTime(c.startsAt, clinic.timezone)}</span> with {c.doctor.displayName}, {c.branch.name}
-                </span>
-                <span className="flex items-center gap-3">
-                  <Chip tone="bg-pending text-pending-foreground">{REASON_LABELS[c.reason]}</Chip>
-                  <Button asChild variant="outline"><Link to={`/c/${clinic.id}/doctors/${c.doctor.id}`} aria-label={`Open doctor: ${c.doctor.displayName}`}>Open doctor</Link></Button>
-                </span>
-              </li>
-            ))}
-          </ul>
+        {({ items, total }) => items.length === 0 ? <Empty>Every upcoming appointment fits the doctors' hours.</Empty> : (
+          <>
+            <ul className="divide-y">
+              <AnimatePresence initial={false}>
+                {items.slice(0, limit).map((c) => (
+                  <m.li key={c.appointmentId} {...listItem} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-3">
+                    <span>
+                      <span className="block font-medium">{formatDateTime(c.startsAt, clinic.timezone)}</span>
+                      <span className="block text-muted-foreground">{c.doctor.displayName}, {c.branch.name}</span>
+                    </span>
+                    <span className="flex flex-wrap items-center gap-3">
+                      <StatusBadge tone="alert">{REASON_LABELS[c.reason]}</StatusBadge>
+                      <Button asChild variant="outline"><Link to={`/c/${clinic.id}/doctors/${c.doctor.id}`} aria-label={`Open doctor: ${c.doctor.displayName}`}>Open doctor</Link></Button>
+                    </span>
+                  </m.li>
+                ))}
+              </AnimatePresence>
+            </ul>
+            {total > limit && <p className="border-t px-5 py-3"><Link className="font-medium text-primary underline underline-offset-4" to={`/c/${clinic.id}/leave`}>See all {total}</Link></p>}
+          </>
         )}
       </Loaded>
     </Panel>
