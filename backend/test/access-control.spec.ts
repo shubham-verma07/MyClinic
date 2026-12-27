@@ -7,7 +7,7 @@ let h: Harness;
 let clinic: ClinicFixture;
 let doctor: Client;
 let receptionist: Client;
-let routes: { method: 'get' | 'post' | 'patch'; path: string }[];
+let routes: { method: 'get' | 'post' | 'patch' | 'put' | 'delete'; path: string }[];
 
 const PUBLIC = new Set([
   'post /auth/login', 'post /auth/refresh', 'post /auth/logout', 'post /auth/invitations/preview',
@@ -17,6 +17,16 @@ const PUBLIC = new Set([
 const STAFF_READABLE = new Set([
   'get /clinic/profile', 'get /clinic/branches', 'get /clinic/staff', 'get /clinic/staff/{id}', 'get /clinic/dashboard',
   'get /clinic/patients', 'get /clinic/patients/{id}', 'get /clinic/patients/{id}/consents', 'get /clinic/privacy/notices',
+  'get /doctors', 'get /doctors/me', 'get /doctors/{id}', 'get /doctors/{id}/photo', 'get /doctors/{id}/schedule', 'get /doctors/{id}/availability',
+  'get /doctors/{id}/breaks', 'get /doctors/{id}/leaves', 'get /leaves', 'get /holidays', 'get /calendar/day', 'get /calendar/week',
+  'get /calendar/month', 'get /scheduling-settings',
+]);
+const RECEPTION_READABLE = new Set(['get /schedule-conflicts']);
+/** Doctors reach these for themselves only; the walk below uses an unknown doctor. */
+const DOCTOR_OWN = new Set([
+  'put /doctors/{id}/schedule', 'delete /doctors/{id}/schedule/{scheduleId}', 'post /doctors/{id}/schedule-overrides', 'get /doctors/{id}/schedule-history',
+  'post /doctors/{id}/breaks', 'patch /doctors/{id}/breaks/{breakId}', 'delete /doctors/{id}/breaks/{breakId}',
+  'post /doctors/{id}/leaves', 'patch /doctors/{id}/leaves/{leaveId}', 'delete /doctors/{id}/leaves/{leaveId}',
 ]);
 const RECEPTION_WRITABLE = new Set([
   'post /clinic/patients', 'patch /clinic/patients/{id}', 'post /clinic/patients/{id}/consents',
@@ -37,8 +47,15 @@ beforeAll(async () => {
 afterAll(() => h.stop());
 
 it('finds the routes', () => {
-  expect(routes.length).toBeGreaterThan(25);
-  for (const p of [...PUBLIC, ...STAFF_READABLE, ...RECEPTION_WRITABLE]) expect(routes.map(key)).toContain(p);
+  expect(routes.length).toBeGreaterThan(60);
+  for (const p of [...PUBLIC, ...STAFF_READABLE, ...RECEPTION_WRITABLE, ...RECEPTION_READABLE, ...DOCTOR_OWN]) expect(routes.map(key)).toContain(p);
+});
+
+it('describes every doctor and scheduling route in the API documentation', () => {
+  const document = SwaggerModule.createDocument(h.app, new DocumentBuilder().build());
+  const described = Object.entries(document.paths).filter(([p]) => /\/(doctors|leaves|holidays|calendar|schedul)/.test(p));
+  expect(described.flatMap(([, methods]) => Object.values(methods)).length).toBe(40);
+  for (const [path, methods] of described) for (const op of Object.values(methods)) expect((op as { summary?: string }).summary, path).toBeTruthy();
 });
 
 it('requires sign-in on everything that is not deliberately public', async () => {
@@ -58,10 +75,11 @@ it('keeps every platform route from clinic staff, admins included', async () => 
 });
 
 it('lets doctors read and receptionists also keep the patient register, and nothing more', async () => {
-  for (const r of routes.filter((r) => r.path.startsWith('/clinic'))) {
+  for (const r of routes.filter((r) => !PUBLIC.has(key(r)) && !/^\/(auth|platform)/.test(r.path))) {
     for (const client of [doctor, receptionist]) {
       const { status } = await client.call(r.method, concrete(r.path));
-      if (STAFF_READABLE.has(key(r))) expect([200, 404], key(r)).toContain(status);
+      if (STAFF_READABLE.has(key(r)) || (client === receptionist && RECEPTION_READABLE.has(key(r)))) expect([200, 404], key(r)).toContain(status);
+      else if (client === doctor && DOCTOR_OWN.has(key(r))) expect([400, 404], key(r)).toContain(status);
       else if (client === receptionist && RECEPTION_WRITABLE.has(key(r))) expect([400, 404], key(r)).toContain(status);
       else expect(status, key(r)).toBe(403);
     }

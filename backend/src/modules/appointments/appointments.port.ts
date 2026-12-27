@@ -1,12 +1,12 @@
 import type { AppointmentStatus } from '../../generated/prisma/enums.js';
 
 /**
- * Phase 2 boundary: booking and approval. Tables `appointments` and `patients` exist.
+ * Phase 3 boundary: booking and approval. Tables `appointments` and `patients` exist.
  * Allowed status changes are fixed here so that every entry point (reception desk,
  * WhatsApp, doctor approval) follows the same lifecycle.
  *
- * Before booking goes live, add an exclusion constraint against overlapping confirmed
- * appointments for one doctor; an application-level check alone would race.
+ * A booking calls AvailabilityService.assertFree in its own transaction before it writes.
+ * The constraint `appointments_no_overlap` is the last line of defence, not the check.
  */
 export const APPOINTMENT_TRANSITIONS: Record<AppointmentStatus, readonly AppointmentStatus[]> = {
   REQUESTED: ['CONFIRMED', 'REJECTED', 'CANCELLED'],

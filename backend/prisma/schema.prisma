@@ -70,6 +70,8 @@ model Clinic {
   integrationSecrets IntegrationSecret[]
   privacyNotices     PrivacyNotice[]
   retentionPolicy    RetentionPolicy?
+  holidays           ClinicHoliday[]
+  schedulingSettings SchedulingSettings?
 
   @@index([status])
   @@map("clinics")
@@ -88,9 +90,12 @@ model Branch {
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  clinic       Clinic             @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  staff        MembershipBranch[]
-  appointments Appointment[]
+  clinic           Clinic                  @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  staff            MembershipBranch[]
+  appointments     Appointment[]
+  scheduleSessions DoctorScheduleSession[]
+  holidays         ClinicHoliday[]
+  holds            AppointmentHold[]
 
   @@unique([tenantId, id])
   @@unique([tenantId, name])
@@ -190,16 +195,18 @@ model ActionToken {
 
 /// A user's place in one clinic: roles, status and clinic-specific contact details.
 model Membership {
-  id          String           @id @default(uuid(7)) @db.Uuid
-  tenantId    String           @map("tenant_id") @db.Uuid
-  userId      String           @map("user_id") @db.Uuid
-  displayName String           @map("display_name") @db.VarChar(160)
-  phone       String?          @db.VarChar(20)
-  roles       ClinicRole[]
-  status      MembershipStatus @default(INVITED)
-  joinedAt    DateTime?        @map("joined_at") @db.Timestamptz(3)
-  createdAt   DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt   DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id               String           @id @default(uuid(7)) @db.Uuid
+  tenantId         String           @map("tenant_id") @db.Uuid
+  userId           String           @map("user_id") @db.Uuid
+  displayName      String           @map("display_name") @db.VarChar(160)
+  phone            String?          @db.VarChar(20)
+  roles            ClinicRole[]
+  /// Extra right for this person, meant for receptionists: change doctors' schedules.
+  managesSchedules Boolean          @default(false) @map("manages_schedules")
+  status           MembershipStatus @default(INVITED)
+  joinedAt         DateTime?        @map("joined_at") @db.Timestamptz(3)
+  createdAt        DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   clinic        Clinic             @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   user          User               @relation(fields: [userId], references: [id], onDelete: Restrict)
@@ -231,14 +238,27 @@ model DoctorProfile {
   tenantId            String   @map("tenant_id") @db.Uuid
   membershipId        String   @map("membership_id") @db.Uuid
   specialization      String?  @db.VarChar(120)
+  qualification       String?  @db.VarChar(200)
   registrationNumber  String?  @map("registration_number") @db.VarChar(60)
+  description         String?  @db.VarChar(2000)
   consultationMinutes Int      @default(15) @map("consultation_minutes")
+  /// Kept free after each appointment.
+  bufferMinutes       Int      @default(0) @map("buffer_minutes")
+  /// From one slot start to the next. NULL: consultation plus buffer.
+  slotIntervalMinutes Int?     @map("slot_interval_minutes")
+  /// false: takes no new appointments. Independent of sign-in access.
+  isActive            Boolean  @default(true) @map("is_active")
   createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt           DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   membership     Membership             @relation(fields: [tenantId, membershipId], references: [tenantId, id], onDelete: Cascade)
   googleCalendar GoogleCalendarAccount?
   appointments   Appointment[]
+  photo          DoctorPhoto?
+  schedules      DoctorSchedule[]
+  leaves         DoctorLeave[]
+  holds          AppointmentHold[]
+  changes        ScheduleChange[]
 
   @@unique([tenantId, id])
   @@unique([tenantId, membershipId])
@@ -269,7 +289,8 @@ model AuditLog {
 }
 
 // ---------------------------------------------------------------------------
-// Phase 2+ foundations. Tables, relations and RLS exist; no API uses them yet.
+// Foundations for later phases: booking, WhatsApp, Google Calendar, billing.
+// Tables, relations and RLS exist. Availability already reads appointments.
 // ---------------------------------------------------------------------------
 
 enum IntegrationStatus {
@@ -645,4 +666,233 @@ model PatientAccessLog {
 
   @@index([tenantId, patientId, createdAt(sort: Desc)])
   @@map("patient_access_logs")
+}
+
+// ---------------------------------------------------------------------------
+// Doctors and scheduling (docs/SCHEDULING-ENGINE.md)
+// Times are minutes after local midnight in the clinic's time zone, 0 to 1440.
+// Overlaps are excluded by constraints in the migration; Prisma cannot express them.
+// ---------------------------------------------------------------------------
+
+enum RequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum ScheduleKind {
+  WEEKLY
+  /// Replaces the weekly hours on one date. No sessions: a day off.
+  OVERRIDE
+}
+
+enum BreakKind {
+  LUNCH
+  TEA
+  PERSONAL
+  CUSTOM
+}
+
+enum LeaveDuration {
+  FULL_DAY
+  HALF_DAY
+  CUSTOM
+}
+
+enum LeaveCategory {
+  EMERGENCY
+  PERSONAL
+  MEDICAL
+  OTHER
+}
+
+/// What doctors may do to their own schedule or leave.
+enum DoctorSelfService {
+  NONE
+  APPROVAL
+  DIRECT
+}
+
+/// Apart from doctor_profiles so that lists never load image bytes.
+model DoctorPhoto {
+  doctorProfileId String   @id @map("doctor_profile_id") @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  contentType     String   @map("content_type") @db.VarChar(20)
+  bytes           Bytes
+  updatedAt       DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  doctorProfile DoctorProfile @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, doctorProfileId])
+  @@map("doctor_photos")
+}
+
+/// One version of a doctor's hours. On a given date an override wins, then the approved
+/// weekly version that started last. Older versions stay, so past days keep their hours.
+model DoctorSchedule {
+  id                  String        @id @default(uuid(7)) @db.Uuid
+  tenantId            String        @map("tenant_id") @db.Uuid
+  doctorProfileId     String        @map("doctor_profile_id") @db.Uuid
+  kind                ScheduleKind  @default(WEEKLY)
+  status              RequestStatus
+  effectiveFrom       DateTime      @map("effective_from") @db.Date
+  /// Inclusive. NULL: until further notice.
+  effectiveTo         DateTime?     @map("effective_to") @db.Date
+  /// NULL: the doctor's own value.
+  consultationMinutes Int?          @map("consultation_minutes")
+  bufferMinutes       Int?          @map("buffer_minutes")
+  slotIntervalMinutes Int?          @map("slot_interval_minutes")
+  note                String?       @db.VarChar(500)
+  requestedBy         String        @map("requested_by") @db.Uuid
+  decidedBy           String?       @map("decided_by") @db.Uuid
+  decidedAt           DateTime?     @map("decided_at") @db.Timestamptz(3)
+  decisionNote        String?       @map("decision_note") @db.VarChar(500)
+  createdAt           DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  doctorProfile DoctorProfile           @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Restrict)
+  sessions      DoctorScheduleSession[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, doctorProfileId, status, effectiveFrom])
+  @@index([tenantId, status, createdAt])
+  @@map("doctor_schedules")
+}
+
+model DoctorScheduleSession {
+  id          String @id @default(uuid(7)) @db.Uuid
+  tenantId    String @map("tenant_id") @db.Uuid
+  scheduleId  String @map("schedule_id") @db.Uuid
+  branchId    String @map("branch_id") @db.Uuid
+  /// ISO: 1 = Monday, 7 = Sunday
+  weekday     Int    @db.SmallInt
+  startMinute Int    @map("start_minute") @db.SmallInt
+  endMinute   Int    @map("end_minute") @db.SmallInt
+
+  schedule DoctorSchedule @relation(fields: [tenantId, scheduleId], references: [tenantId, id], onDelete: Cascade)
+  branch   Branch         @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  breaks   DoctorBreak[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, scheduleId])
+  @@index([tenantId, branchId])
+  @@map("doctor_schedule_sessions")
+}
+
+model DoctorBreak {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  sessionId   String    @map("session_id") @db.Uuid
+  kind        BreakKind
+  label       String?   @db.VarChar(80)
+  startMinute Int       @map("start_minute") @db.SmallInt
+  endMinute   Int       @map("end_minute") @db.SmallInt
+
+  session DoctorScheduleSession @relation(fields: [tenantId, sessionId], references: [tenantId, id], onDelete: Cascade)
+
+  @@index([tenantId, sessionId])
+  @@map("doctor_breaks")
+}
+
+model DoctorLeave {
+  id              String        @id @default(uuid(7)) @db.Uuid
+  tenantId        String        @map("tenant_id") @db.Uuid
+  doctorProfileId String        @map("doctor_profile_id") @db.Uuid
+  duration        LeaveDuration
+  category        LeaveCategory
+  status          RequestStatus
+  startDate       DateTime      @map("start_date") @db.Date
+  /// Inclusive; later than start_date only for full days.
+  endDate         DateTime      @map("end_date") @db.Date
+  startMinute     Int           @map("start_minute") @db.SmallInt
+  endMinute       Int           @map("end_minute") @db.SmallInt
+  note            String?       @db.VarChar(500)
+  requestedBy     String        @map("requested_by") @db.Uuid
+  decidedBy       String?       @map("decided_by") @db.Uuid
+  decidedAt       DateTime?     @map("decided_at") @db.Timestamptz(3)
+  decisionNote    String?       @map("decision_note") @db.VarChar(500)
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  doctorProfile DoctorProfile @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, doctorProfileId, startDate])
+  @@index([tenantId, status, startDate])
+  @@map("doctor_leaves")
+}
+
+model ClinicHoliday {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  /// NULL: the whole clinic.
+  branchId    String?  @map("branch_id") @db.Uuid
+  date        DateTime @db.Date
+  /// Same day and month in every later year too.
+  isAnnual    Boolean  @default(false) @map("is_annual")
+  name        String   @db.VarChar(120)
+  description String?  @db.VarChar(500)
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  clinic Clinic  @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  branch Branch? @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId, date])
+  @@index([tenantId, branchId])
+  @@map("clinic_holidays")
+}
+
+/// Append-only: every change to a doctor's schedule, breaks and leave, with the result.
+model ScheduleChange {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  doctorProfileId String   @map("doctor_profile_id") @db.Uuid
+  action          String   @db.VarChar(80)
+  entityId        String   @map("entity_id") @db.Uuid
+  snapshot        Json
+  actorId         String   @map("actor_id") @db.Uuid
+  actorName       String   @map("actor_name") @db.VarChar(160)
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  doctorProfile DoctorProfile @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId, doctorProfileId, createdAt(sort: Desc)])
+  @@map("schedule_changes")
+}
+
+/// Keeps a slot free for a few minutes while a booking is completed.
+model AppointmentHold {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  doctorProfileId String   @map("doctor_profile_id") @db.Uuid
+  branchId        String   @map("branch_id") @db.Uuid
+  startsAt        DateTime @map("starts_at") @db.Timestamptz(3)
+  endsAt          DateTime @map("ends_at") @db.Timestamptz(3)
+  expiresAt       DateTime @map("expires_at") @db.Timestamptz(3)
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  doctorProfile DoctorProfile @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Cascade)
+  branch        Branch        @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId, doctorProfileId, startsAt])
+  @@index([tenantId, branchId])
+  @@map("appointment_holds")
+}
+
+/// The clinic's own rules. No row: the defaults below.
+model SchedulingSettings {
+  tenantId                   String            @id @map("tenant_id") @db.Uuid
+  doctorLeave                DoctorSelfService @default(APPROVAL) @map("doctor_leave")
+  doctorSchedule             DoctorSelfService @default(APPROVAL) @map("doctor_schedule")
+  /// Where a half day of leave begins or ends.
+  halfDayMinute              Int               @default(780) @map("half_day_minute") @db.SmallInt
+  allowDuplicateRegistration Boolean           @default(false) @map("allow_duplicate_registration")
+  updatedAt                  DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  clinic Clinic @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@map("scheduling_settings")
 }

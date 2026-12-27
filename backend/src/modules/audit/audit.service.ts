@@ -13,11 +13,21 @@ export type AuditAction =
   | 'auth.email_verified' | 'auth.mfa_enabled' | 'auth.mfa_disabled' | 'auth.mfa_failed' | 'auth.recovery_code_used'
   | 'auth.session_revoked'
   | 'privacy.notice_published' | 'privacy.retention_changed'
-  | 'patient.erasure_requested' | 'patient.erasure_rejected' | 'patient.erased';
+  | 'patient.erasure_requested' | 'patient.erasure_rejected' | 'patient.erased'
+  | 'doctor.activated' | 'doctor.deactivated' | 'doctor.photo_changed' | 'doctor.photo_removed'
+  | ScheduleAction
+  | 'holiday.added' | 'holiday.changed' | 'holiday.removed' | 'scheduling.rules_changed';
+
+/** Also kept, with details, in the schedule history of the doctor. */
+export type ScheduleAction =
+  | 'schedule.changed' | 'schedule.requested' | 'schedule.approved' | 'schedule.rejected' | 'schedule.cancelled'
+  | 'schedule.override_added' | 'schedule.break_added' | 'schedule.break_changed' | 'schedule.break_removed'
+  | 'leave.added' | 'leave.requested' | 'leave.changed' | 'leave.approved' | 'leave.rejected' | 'leave.cancelled';
 
 export interface AuditEntry {
   action: AuditAction;
-  entityType: 'clinic' | 'branch' | 'membership' | 'user' | 'session' | 'patient' | 'privacy_notice';
+  entityType: 'clinic' | 'branch' | 'membership' | 'user' | 'session' | 'patient' | 'privacy_notice'
+    | 'doctor' | 'schedule' | 'leave' | 'holiday';
   entityId: string;
   tenantId?: string;
   metadata?: Prisma.InputJsonObject;

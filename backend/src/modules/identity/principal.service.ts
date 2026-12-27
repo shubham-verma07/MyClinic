@@ -70,6 +70,7 @@ export class PrincipalService {
           clinicStatus: m.clinic.status,
           timezone: m.clinic.timezone,
           roles: m.roles,
+          managesSchedules: m.managesSchedules,
         })),
       };
     });

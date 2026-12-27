@@ -4,6 +4,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
+import { PHOTO_MAX_BYTES, PHOTO_TYPES } from './modules/doctors/doctors.dto.js';
 import type { Env } from './config/env.js';
 
 /** Shared by main.ts and the integration tests, so tests exercise the real HTTP setup. */
@@ -14,6 +15,7 @@ export function configureApp(app: NestExpressApplication): void {
   app.use(helmet());
   app.use(cookieParser());
   app.useBodyParser('json', { limit: '100kb' });
+  app.useBodyParser('raw', { type: PHOTO_TYPES, limit: PHOTO_MAX_BYTES });
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
   app.enableShutdownHooks();
 

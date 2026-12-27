@@ -223,7 +223,7 @@ export class AuthController {
       },
       clinics: p.memberships.map((m) => ({
         id: m.tenantId, name: m.clinicName, slug: m.clinicSlug, status: m.clinicStatus, timezone: m.timezone,
-        roles: m.roles, permissions: permissionsFor(m.roles),
+        roles: m.roles, permissions: permissionsFor(m.roles, m.managesSchedules),
       })),
     };
   }

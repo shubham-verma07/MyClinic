@@ -18,6 +18,7 @@ function fixtureIds() {
   return {
     user: randomUUID(), membership: randomUUID(), branch: randomUUID(), doctor: randomUUID(),
     patient: randomUUID(), plan: randomUUID(), notice: randomUUID(), consent: randomUUID(),
+    schedule: randomUUID(), session: randomUUID(),
   };
 }
 
@@ -82,6 +83,17 @@ beforeAll(async () => {
     await q(`INSERT INTO privacy_notices (id, tenant_id, language, version, body) VALUES ($1, $2, 'en', 1, 'b')`, [f.notice, t]);
     await q(`INSERT INTO consent_records (id, tenant_id, patient_id, purpose, action, notice_id, method, given_by) VALUES ($1, $2, $3, 'TREATMENT', 'GRANTED', $4, 'IN_PERSON', 'PATIENT')`, [f.consent, t, f.patient, f.notice]);
     await q(`INSERT INTO erasure_requests (id, tenant_id, patient_id, requested_by) VALUES ($1, $2, $3, $4)`, [randomUUID(), t, f.patient, f.membership]);
+    await q(`INSERT INTO doctor_photos (doctor_profile_id, tenant_id, content_type, bytes) VALUES ($1, $2, 'image/png', 'x')`, [f.doctor, t]);
+    await q(`INSERT INTO doctor_schedules (id, tenant_id, doctor_profile_id, status, effective_from, requested_by) VALUES ($1, $2, $3, 'APPROVED', '2027-01-01', $4)`, [f.schedule, t, f.doctor, f.membership]);
+    await q('INSERT INTO doctor_schedule_sessions (id, tenant_id, schedule_id, branch_id, weekday, start_minute, end_minute) VALUES ($1, $2, $3, $4, 1, 540, 780)', [f.session, t, f.schedule, f.branch]);
+    await q(`INSERT INTO doctor_breaks (id, tenant_id, session_id, kind, start_minute, end_minute) VALUES ($1, $2, $3, 'TEA', 600, 615)`, [randomUUID(), t, f.session]);
+    await q(`INSERT INTO doctor_leaves (id, tenant_id, doctor_profile_id, duration, category, status, start_date, end_date, start_minute, end_minute, requested_by) VALUES ($1, $2, $3, 'FULL_DAY', 'OTHER', 'APPROVED', '2027-02-01', '2027-02-02', 0, 1440, $4)`,
+      [randomUUID(), t, f.doctor, f.membership]);
+    await q(`INSERT INTO clinic_holidays (id, tenant_id, date, name) VALUES ($1, $2, '2027-01-26', 'H')`, [randomUUID(), t]);
+    await q(`INSERT INTO schedule_changes (id, tenant_id, doctor_profile_id, action, entity_id, snapshot, actor_id, actor_name) VALUES ($1, $2, $3, 'x', $4, '{}', $5, 'M')`,
+      [randomUUID(), t, f.doctor, f.schedule, f.membership]);
+    await q(`INSERT INTO appointment_holds (id, tenant_id, doctor_profile_id, branch_id, starts_at, ends_at, expires_at) VALUES ($1, $2, $3, $4, now(), now() + interval '15 minutes', now())`, [randomUUID(), t, f.doctor, f.branch]);
+    await q('INSERT INTO scheduling_settings (tenant_id) VALUES ($1)', [t]);
     await q('INSERT INTO retention_policies (tenant_id, patient_days) VALUES ($1, 1000)', [t]);
     await q(`INSERT INTO patient_access_logs (id, tenant_id, patient_id, action) VALUES ($1, $2, $3, 'VIEW')`, [randomUUID(), t, f.patient]);
     // A real wrapped value: other specs in this database walk all MFA rows.
@@ -120,7 +132,7 @@ describe('configuration', () => {
 describe('every table with a tenant_id', () => {
   it('shows clinic A its own rows and none of clinic B', async () => {
     const tables = await tenantTables();
-    expect(tables.length).toBeGreaterThanOrEqual(19);
+    expect(tables.length).toBeGreaterThanOrEqual(28);
     for (const table of tables) {
       const { rows } = await as(inA, `SELECT DISTINCT tenant_id FROM ${table}`);
       expect(rows, table).toEqual([{ tenant_id: A }]);
@@ -220,7 +232,7 @@ describe.each(['patients', 'doctor_profiles', 'appointments', 'clinics'])('%s of
 describe('an appointment in clinic A', () => {
   const book = (branch: string, doctor: string, patient: string, tenant = A) => as(inA,
     `INSERT INTO appointments (id, tenant_id, branch_id, doctor_profile_id, patient_id, starts_at, ends_at)
-     VALUES ($1, $2, $3, $4, $5, now(), now() + interval '15 minutes')`, [randomUUID(), tenant, branch, doctor, patient]);
+     VALUES ($1, $2, $3, $4, $5, now() + interval '1 hour', now() + interval '75 minutes')`, [randomUUID(), tenant, branch, doctor, patient]);
   const [a, b] = [ids[A], ids[B]];
 
   it('can use its own branch, doctor and patient', async () => {
@@ -230,6 +242,15 @@ describe('an appointment in clinic A', () => {
     await expect(book(b.branch, a.doctor, a.patient)).rejects.toThrow(/foreign key/);
     await expect(book(a.branch, b.doctor, a.patient)).rejects.toThrow(/foreign key/);
     await expect(book(a.branch, a.doctor, b.patient)).rejects.toThrow(/foreign key/);
+  });
+  it('cannot take a time that is already occupied, but can follow directly', async () => {
+    const at = (start: string, status = 'CONFIRMED') => as(inA,
+      `INSERT INTO appointments (id, tenant_id, branch_id, doctor_profile_id, patient_id, status, starts_at, ends_at)
+       SELECT $1, tenant_id, branch_id, doctor_profile_id, patient_id, $2::"AppointmentStatus", starts_at + $3::interval, ends_at + $3::interval FROM appointments`,
+      [randomUUID(), status, start]);
+    await expect(at('10 minutes')).rejects.toThrow(/appointments_no_overlap/);
+    expect((await at('15 minutes')).rowCount).toBe(1);
+    expect((await at('10 minutes', 'CANCELLED')).rowCount).toBe(1);
   });
   it('cannot be written into clinic B', async () => {
     await expect(book(b.branch, b.doctor, b.patient, B)).rejects.toThrow(/row-level security/);
@@ -263,7 +284,8 @@ describe('sensitive data', () => {
 
   it('keeps patients, appointments and integrations out of the platform scope', async () => {
     for (const table of ['patients', 'appointments', 'whatsapp_accounts', 'google_calendar_accounts', 'doctor_profiles', 'tenant_data_keys', 'integration_secrets',
-      'consent_records', 'erasure_requests', 'patient_access_logs']) {
+      'consent_records', 'erasure_requests', 'patient_access_logs', 'doctor_photos', 'doctor_schedules', 'doctor_schedule_sessions', 'doctor_breaks',
+      'doctor_leaves', 'clinic_holidays', 'schedule_changes', 'appointment_holds', 'scheduling_settings']) {
       expect((await as({ scope: 'platform' }, `SELECT 1 FROM ${table}`)).rowCount, table).toBe(0);
     }
   });
@@ -323,6 +345,40 @@ describe('switching clinics', () => {
     expect((await client.query('SELECT 1 FROM patients')).rowCount).toBe(0);
     client.release();
     await single.end();
+  });
+});
+
+describe('schedules in the database', () => {
+  const [a, b] = [ids[A], ids[B]];
+  const session = (schedule: string, branch: string, start: number, end: number, weekday = 1) => as(inA,
+    'INSERT INTO doctor_schedule_sessions (id, tenant_id, schedule_id, branch_id, weekday, start_minute, end_minute) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+    [randomUUID(), A, schedule, branch, weekday, start, end]);
+
+  it('cannot use a schedule, branch or doctor of clinic B', async () => {
+    await expect(session(b.schedule, a.branch, 900, 960)).rejects.toThrow(/foreign key/);
+    await expect(session(a.schedule, b.branch, 900, 960)).rejects.toThrow(/foreign key/);
+    await expect(as(inA, `INSERT INTO doctor_schedules (id, tenant_id, doctor_profile_id, status, effective_from, requested_by) VALUES ($1, $2, $3, 'APPROVED', now(), $1)`,
+      [randomUUID(), A, b.doctor])).rejects.toThrow(/foreign key/);
+    await expect(as(inA, `INSERT INTO clinic_holidays (id, tenant_id, branch_id, date, name) VALUES ($1, $2, $3, now(), 'x')`, [randomUUID(), A, b.branch])).rejects.toThrow(/foreign key/);
+  });
+
+  it('cannot hold overlapping or impossible hours', async () => {
+    await expect(session(a.schedule, a.branch, 700, 800)).rejects.toThrow(/no_overlap/);
+    await expect(session(a.schedule, a.branch, 800, 800)).rejects.toThrow(/_times/);
+    expect((await session(a.schedule, a.branch, 780, 900)).rowCount).toBe(1);
+    expect((await session(a.schedule, a.branch, 700, 800, 2)).rowCount).toBe(1);
+  });
+
+  it('cannot hold overlapping leave', async () => {
+    const leave = (day: string) => as(inA, `INSERT INTO doctor_leaves (id, tenant_id, doctor_profile_id, duration, category, status, start_date, end_date, start_minute, end_minute, requested_by)
+      VALUES ($1, $2, $3, 'CUSTOM', 'OTHER', 'PENDING', $4::date, $4::date, 600, 660, $1)`, [randomUUID(), A, a.doctor, day]);
+    await expect(leave('2027-02-02')).rejects.toThrow(/doctor_leaves_no_overlap/);
+    expect((await leave('2027-02-03')).rowCount).toBe(1);
+  });
+
+  it('keeps the change history append-only', async () => {
+    await expect(as(inA, `UPDATE schedule_changes SET action = 'y'`)).rejects.toThrow(/permission denied/);
+    await expect(as(inA, 'DELETE FROM schedule_changes')).rejects.toThrow(/permission denied/);
   });
 });
 

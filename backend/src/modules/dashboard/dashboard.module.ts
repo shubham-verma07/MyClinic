@@ -39,6 +39,8 @@ export class DashboardController {
       receptionists: await tx.membership.count({ where: { tenantId, status: 'ACTIVE', roles: { has: 'RECEPTIONIST' } } }),
       admins: await tx.membership.count({ where: { tenantId, status: 'ACTIVE', roles: { has: 'CLINIC_ADMIN' } } }),
       pendingInvitations: await tx.membership.count({ where: { tenantId, status: 'INVITED' } }),
+      pendingLeaves: await tx.doctorLeave.count({ where: { tenantId, status: 'PENDING' } }),
+      pendingScheduleRequests: await tx.doctorSchedule.count({ where: { tenantId, status: 'PENDING' } }),
       profileComplete: Boolean(
         await tx.clinic.findFirst({
           where: { id: tenantId, phone: { not: null }, addressLine: { not: null }, city: { not: null } }, select: { id: true },

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Migrations on a throwaway server: from nothing, twice, against schema.prisma, and as an
-# upgrade of a Phase 1 database that already has data.
+# upgrade of a first-release database that already has data.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 compose=(docker compose -f "$PWD/docker-compose.test.yml" -p clinic-migrations)
@@ -29,8 +29,11 @@ phase1() {
                INSERT INTO users (id, email, full_name) VALUES ('00000000-0000-0000-0000-000000000002', 'old@x.example', 'Old')"
 }
 phase1 upgrade
+sql upgrade -c "INSERT INTO memberships (id, tenant_id, user_id, display_name, roles) VALUES ('00000000-0000-0000-0000-000000000004', '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000002', 'Dr. Old', '{DOCTOR}');
+                INSERT INTO doctor_profiles (id, tenant_id, membership_id, registration_number, consultation_minutes) VALUES ('00000000-0000-0000-0000-000000000005', '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000004', 'R-1', 25)"
 deploy >/dev/null || fail "upgrade"
 [ "$(sql upgrade -c "SELECT (SELECT count(*) FROM clinics) || ',' || (SELECT count(*) FROM users WHERE email_verified_at IS NULL)")" = 1,1 ] || fail "upgrade lost data"
+[ "$(sql upgrade -c "SELECT registration_number, consultation_minutes, buffer_minutes, is_active FROM doctor_profiles")" = "R-1|25|0|t" ] || fail "upgrade changed a doctor"
 echo "ok: upgrade keeps existing data"
 
 phase1 with_patients

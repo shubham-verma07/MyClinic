@@ -14,10 +14,12 @@ import { BranchesModule } from './modules/branches/branches.module.js';
 import { ClinicProfileModule } from './modules/clinic-profile/clinic-profile.module.js';
 import { ClinicsModule } from './modules/clinics/clinics.module.js';
 import { DashboardModule } from './modules/dashboard/dashboard.module.js';
+import { DoctorsModule } from './modules/doctors/doctors.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 import { IdentityModule } from './modules/identity/identity.module.js';
 import { MailModule } from './modules/mail/mail.module.js';
 import { PrivacyModule } from './modules/privacy/privacy.module.js';
+import { SchedulingModule } from './modules/scheduling/scheduling.module.js';
 import { StaffModule } from './modules/staff/staff.module.js';
 import { RedisModule } from './redis/redis.module.js';
 
@@ -56,6 +58,8 @@ import { RedisModule } from './redis/redis.module.js';
     ClinicProfileModule,
     BranchesModule,
     StaffModule,
+    DoctorsModule,
+    SchedulingModule,
     PrivacyModule,
     DashboardModule,
     HealthModule,
