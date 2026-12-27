@@ -120,7 +120,7 @@ describe('audit log', () => {
 
     const own = (await clinic.admin.get('/clinic/audit-logs')).body.items;
     expect(own.map((e: { action: string }) => e.action)).toEqual(['clinic.updated', 'branch.created', 'staff.joined', 'staff.invited', 'clinic.created']);
-    expect(own[0]).toMatchObject({ actorType: 'PLATFORM', actorName: 'Platform team', metadata: { fields: ['city'] } });
+    expect(own[0]).toMatchObject({ actorType: 'PLATFORM', actorName: 'DocDin Admin', metadata: { fields: ['city'] } });
     expect(own[1]).toMatchObject({ actorType: 'USER', actorName: 'Clinic Admin', metadata: { name: 'Audited' } });
     expect(own[0]).not.toHaveProperty('ip');
 

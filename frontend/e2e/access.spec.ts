@@ -2,6 +2,14 @@ import { expect, test } from '@playwright/test'
 import { demo, enterRecoveryCode, expectAccessible, ROOT, signIn } from './helpers'
 
 test.describe('signing in', () => {
+  test('shows the product name and tagline', async ({ page }) => {
+    await page.goto('/login')
+    await expect(page).toHaveTitle('Sign in | DocDin')
+    await expect(page.getByRole('main').getByRole('img', { name: 'DocDin' })).toBeVisible()
+    await expect(page.getByText('Doctor ka poora din, ek jagah.')).toBeVisible()
+    await expect(page.locator('meta[name=description]')).toHaveAttribute('content', 'Doctor ka poora din, ek jagah.')
+  })
+
   test('explains a wrong password and keeps the email', async ({ page }) => {
     await page.goto('/login')
     await page.getByRole('button', { name: 'Sign in' }).click()
@@ -11,6 +19,17 @@ test.describe('signing in', () => {
     await page.getByRole('button', { name: 'Sign in' }).click()
     await expect(page.getByRole('alert')).toHaveText('Email or password is incorrect.')
     await expect(page.getByLabel('Email')).toHaveValue('nobody@e2e.example')
+  })
+
+  test('the narrow menu keeps its icon in view and opens again', async ({ page }) => {
+    await signIn(page, demo('asha@sunrise.example'))
+    await page.getByRole('button', { name: 'Narrow menu' }).click()
+    const menu = page.getByRole('complementary')
+    await expect(menu.getByText('DocDin')).toBeAttached()
+    await menu.getByRole('link', { name: 'Calendar' }).click()
+    await expect(page).toHaveURL(/calendar/)
+    await page.getByRole('button', { name: 'Widen menu' }).click()
+    await expect(menu.getByRole('img', { name: 'DocDin' })).toBeVisible()
   })
 
   test('returns to the requested page, survives a reload, and signs out', async ({ page, context }) => {

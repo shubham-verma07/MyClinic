@@ -3,7 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 const log = vi.hoisted(() => {
   // Read once at import, therefore set before the application is loaded.
   Object.assign(process.env, {
-    MAIL_PROVIDER: 'smtp', MAIL_FROM: 'Clinic <no-reply@clinic.example>', SMTP_HOST: '127.0.0.1', SMTP_PORT: '51025', SMTP_SECURITY: 'none',
+    MAIL_PROVIDER: 'smtp', MAIL_FROM: 'no-reply@clinic.example', SMTP_HOST: '127.0.0.1', SMTP_PORT: '51025', SMTP_SECURITY: 'none',
     LOG_LEVEL: 'trace',
   });
   const lines: string[] = [];
@@ -22,7 +22,7 @@ const { MAIL_TRANSPORT } = await import('../src/modules/mail/mail.transport.js')
 const API = 'http://127.0.0.1:58025/api/v1';
 let h: Awaited<ReturnType<typeof Harness.start>>;
 
-async function inbox(to: string, count = 1): Promise<{ Subject: string; Text: string }[]> {
+async function inbox(to: string, count = 1): Promise<{ Subject: string; Text: string; From: { Name: string; Address: string } }[]> {
   for (let i = 0; i < 50; i++) {
     const { messages } = await (await fetch(`${API}/search?query=${encodeURIComponent(`to:"${to}"`)}`)).json();
     if (messages.length >= count) {
@@ -56,7 +56,9 @@ describe('invitations', () => {
   it('go to the invited person only, never into the response', async () => {
     const c = await clinic();
     expect(c.response.invitation).toEqual({ expiresAt: expect.any(String), emailedTo: c.email });
-    expect(c.message.Subject).toContain('Invitation to join Clinic');
+    expect(c.message.Subject).toMatch(/^Invitation to join Clinic .* on DocDin$/);
+    expect(c.message.From).toEqual({ Name: 'DocDin', Address: 'no-reply@clinic.example' });
+    expect(c.message.Text).toContain('Doctor ka poora din, ek jagah.');
     expect((await c.admin.get('/auth/me')).body.user.emailVerified).toBe(true); // the link proved the address
 
     const doctor = uniqEmail('doctor');
@@ -81,7 +83,7 @@ describe('forgotten password', () => {
   it('can be reset by the owner of the address', async () => {
     const c = await clinic();
     expect((await h.client().post('/auth/password/forgot', { email: c.email })).status).toBe(202);
-    const reset = (await inbox(c.email, 2)).find((m) => m.Subject === 'Reset your password')!;
+    const reset = (await inbox(c.email, 2)).find((m) => m.Subject === 'Reset your DocDin password')!;
     expect((await h.client().post('/auth/password/reset', { token: tokenIn(reset.Text), password: 'an entirely new one' })).status).toBe(204);
     await h.client().login(c.email, 'an entirely new one');
     expect((await inbox(c.email, 3)).some((m) => m.Subject.startsWith('Security notice') && m.Text.includes('password was changed'))).toBe(true);

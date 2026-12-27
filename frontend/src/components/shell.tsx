@@ -8,7 +8,8 @@ import { Link, Navigate, NavLink, Outlet, useLocation, useParams } from 'react-r
 import { toast } from 'sonner'
 import { CommandMenu } from '@/components/command-menu'
 import { Empty } from '@/components/common'
-import { ClinicMorning, LostRoad, Mark } from '@/components/illustrations'
+import { ClinicMorning, LostRoad } from '@/components/illustrations'
+import { Mark, Wordmark } from '@/components/logo'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -20,6 +21,7 @@ import { initials } from '@/lib/format'
 import { arrive, TIMING } from '@/lib/motion'
 import { signOut, useSession, useSessionQuery } from '@/lib/session'
 import { stored } from '@/lib/storage'
+import { BRAND, pageTitle } from '@/lib/brand'
 import { useTheme } from '@/lib/theme'
 import type { Permission, Role } from '@/lib/types'
 import { cn } from '@/lib/utils'
@@ -62,7 +64,8 @@ function Nav({ items, narrow, onNavigate }: { items: NavItem[]; narrow?: boolean
             </>}
           </NavLink>
         )
-        return narrow ? <Tooltip key={to}><TooltipTrigger asChild>{link}</TooltipTrigger><TooltipContent side="right">{label}</TooltipContent></Tooltip> : link
+        // The div is needed: asChild would turn the link's className function into text
+        return narrow ? <Tooltip key={to}><TooltipTrigger asChild><div>{link}</div></TooltipTrigger><TooltipContent side="right">{label}</TooltipContent></Tooltip> : link
       })}
     </nav>
   )
@@ -80,7 +83,7 @@ function Shell({ place, nav, children }: { place: string; nav: NavItem[]; childr
     <div className="min-h-svh lg:grid lg:grid-cols-[auto_minmax(0,1fr)]">
       <a href="#content" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-card focus:p-3">Skip to content</a>
       <aside className={cn('sticky top-0 hidden h-svh flex-col gap-5 overflow-x-hidden overflow-y-auto border-r bg-card p-3 transition-[width] duration-200 lg:flex', narrow ? 'w-[4.25rem]' : 'w-60')}>
-        <div className="flex h-10 items-center gap-3 px-1.5"><Mark /><span className={cn('font-heading text-lg font-semibold whitespace-nowrap', narrow && 'sr-only')}>Clinic Automation</span></div>
+        <div className="flex h-10 shrink-0 items-center px-1.5">{narrow ? <><Mark /><span className="sr-only">{BRAND.name}</span></> : <Wordmark />}</div>
         <Nav items={nav} narrow={narrow} />
         <Button variant="ghost" className={cn('mt-auto h-10 gap-3 px-3 text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground', !narrow && 'justify-start')} aria-expanded={!narrow} onClick={toggle}>
           <Fold className="size-5" /><span className={cn(narrow && 'sr-only')}>{narrow ? 'Widen menu' : 'Narrow menu'}</span>
@@ -91,7 +94,7 @@ function Shell({ place, nav, children }: { place: string; nav: NavItem[]; childr
           <Sheet open={open} onOpenChange={setOpen}>
             <SheetTrigger asChild><Button variant="ghost" size="icon" className="size-11 lg:hidden" aria-label="Open menu"><Menu className="size-5" /></Button></SheetTrigger>
             <SheetContent side="left" className="gap-5 overflow-y-auto p-3 pt-4 text-base">
-              <SheetTitle className="flex h-10 items-center gap-3 px-1.5 text-lg font-semibold"><Mark />Clinic Automation</SheetTitle>
+              <SheetTitle className="flex h-10 items-center px-1.5"><Wordmark /></SheetTitle>
               <SheetDescription className="sr-only">Pages of this app</SheetDescription>
               <Nav items={nav} onNavigate={() => setOpen(false)} />
             </SheetContent>
@@ -160,7 +163,7 @@ function ProfileMenu() {
   )
 }
 
-const PLATFORM = 'All clinics'
+const PLATFORM = BRAND.admin
 
 export function PlatformShell() {
   const { user, mfa } = useSession()
@@ -201,7 +204,7 @@ export function ClinicShell() {
       {clinic.status === 'ACTIVE' ? <Outlet /> : (
         <div className="rounded-xl border bg-card"><Empty>
           <h1 className="text-xl font-semibold text-foreground">{clinic.name} is suspended</h1>
-          <p className="mt-1">Nobody can open its records until the platform team reactivates it. Contact support to sort this out.</p>
+          <p className="mt-1">Nobody can open its records until the {BRAND.admin} reactivates it. Contact support to sort this out.</p>
         </Empty></div>
       )}
     </Shell>
@@ -215,14 +218,16 @@ export function RequirePermission({ permission }: { permission: Permission }) {
 }
 
 /** Signed-out pages: the clinic in the morning beside the form, above it on small screens. */
-export function DoorPage({ title, plate = 'Clinic Automation', children }: { title: string; plate?: string; children: ReactNode }) {
+export function DoorPage({ title, plate, children }: { title: string; plate?: string; children: ReactNode }) {
   return (
     <div className="grid min-h-svh bg-card max-lg:grid-rows-[auto_1fr] lg:grid-cols-[minmax(0,1.25fr)_minmax(26rem,1fr)]">
-      <title>{`${title} | Clinic Automation`}</title>
+      <title>{pageTitle(title)}</title>
       <div className="relative h-56 overflow-hidden bg-scene sm:h-72 lg:h-auto"><ClinicMorning className="absolute inset-0 size-full" /></div>
       <main className="flex flex-col justify-center px-5 py-8 sm:px-10">
         <m.div {...arrive} className="mx-auto grid w-full max-w-sm gap-6 max-lg:mt-0 max-lg:mb-auto">
-          <div className="flex items-center gap-3"><Mark /><span className="min-w-0 font-heading text-lg font-semibold break-words">{plate}</span></div>
+          {plate
+            ? <div className="flex items-center gap-3"><Mark /><span className="min-w-0 font-heading text-lg font-semibold break-words">{plate}</span></div>
+            : <div><Wordmark className="h-9" /><p lang="hi-Latn" className="mt-1 text-muted-foreground">{BRAND.tagline}</p></div>}
           <h1 className="text-3xl font-semibold tracking-tight">{title}</h1>
           {children}
         </m.div>
@@ -235,7 +240,7 @@ export function DoorPage({ title, plate = 'Clinic Automation', children }: { tit
 export function ErrorPage({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div className="grid min-h-[70svh] place-content-center justify-items-center gap-2 p-6 text-center">
-      <title>{`${title} | Clinic Automation`}</title>
+      <title>{pageTitle(title)}</title>
       <LostRoad className="mb-3 h-52 max-w-full" />
       <h1 className="text-2xl font-semibold">{title}</h1>
       {children}

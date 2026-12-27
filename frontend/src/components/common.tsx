@@ -17,6 +17,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { pageTitle } from '@/lib/brand'
 import { describeAudit, formatClock, formatDate, formatDateTime, STATUS_LABELS } from '@/lib/format'
 import { listItem } from '@/lib/motion'
 import type { AuditEntry, ClinicStatus, OneTimeLink, Page, StaffStatus } from '@/lib/types'
@@ -25,7 +26,7 @@ import { cn } from '@/lib/utils'
 export function PageHeader({ title, note, children }: { title: string; note?: ReactNode; children?: ReactNode }) {
   return (
     <div className="mb-6 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
-      <title>{`${title} | Clinic Automation`}</title>
+      <title>{pageTitle(title)}</title>
       <div>
         <h1 className="text-3xl leading-tight font-semibold tracking-tight">{title}</h1>
         {note && <p className="text-muted-foreground">{note}</p>}

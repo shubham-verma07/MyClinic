@@ -1,4 +1,4 @@
-# Clinic Automation SaaS
+# DocDin
 
 Multi-tenant platform for clinics. Phase 1 covers sign-in, roles, clinics, branches, staff and
 the audit log, plus patient records with consent as an API without screens. Phase 2 adds doctors, working hours, breaks,
@@ -81,7 +81,7 @@ one holds without the other:
    `DbService` is the only way to the database and declares a scope for each transaction; with no
    scope, no rows are visible. Composite foreign keys stop references across clinics.
 
-Super Admins manage the clinic registry. They have no access inside a clinic unless it invites them.
+Super Admins (shown as “DocDin Admin” in the app) manage the clinic registry. They have no access inside a clinic unless it invites them.
 
 When you add a clinic-owned table: include `tenant_id`, use composite `(tenant_id, id)` keys, and
 enable, force and write a policy in the same migration. `test/rls.spec.ts` fails if a table has none.

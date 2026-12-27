@@ -177,13 +177,3 @@ export function LostRoad({ className }: { className?: string }) {
     </Scene>
   )
 }
-
-/** The mark: a clinic's cross above the rising sun */
-export function Mark({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 32 32" aria-hidden className={cn('size-8 shrink-0', className)}>
-      <rect width="32" height="32" rx="7" fill={TEAL} /><path d="M5 27a11 9.5 0 0 1 22 0Z" fill={MARIGOLD} />
-      <path d="M14.25 4.5h3.5v4h4V12h-4v4h-3.5v-4h-4V8.5h4Z" fill="var(--primary-foreground)" />
-    </svg>
-  )
-}

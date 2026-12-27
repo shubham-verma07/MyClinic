@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import type { Actor, Principal } from '../../common/access.js';
+import { BRAND } from '../../common/brand.js';
 import { AppError } from '../../common/errors.js';
 import { KEY_MANAGER, type KeyManager } from '../../crypto/key-manager.js';
 import { DbService } from '../../database/db.service.js';
@@ -48,7 +49,7 @@ export class MfaService {
       await tx.userMfa.create({ data: { userId, secretWrapped: wrapped, kekId } });
     });
     const secret = base32(raw);
-    const issuer = encodeURIComponent('Clinic Automation');
+    const issuer = encodeURIComponent(BRAND.name);
     return { secret, uri: `otpauth://totp/${issuer}:${encodeURIComponent(email)}?secret=${secret}&issuer=${issuer}` };
   }
 

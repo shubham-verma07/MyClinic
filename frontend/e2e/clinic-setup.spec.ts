@@ -105,7 +105,7 @@ test('a clinic goes from registration to a working team', async ({ page: root, b
   await test.step('activity tells the story', async () => {
     await admin.getByRole('link', { name: 'Activity', exact: true }).click()
     await expect(admin.getByText('Meera Joshi removed access for Dr. Farah Khan')).toBeVisible()
-    await expect(admin.getByText('Platform team registered the clinic')).toBeVisible()
+    await expect(admin.getByText('DocDin Admin registered the clinic')).toBeVisible()
   })
 
   await test.step('suspension blocks the clinic until it is lifted', async () => {
@@ -132,7 +132,7 @@ test('Super Admin edits a clinic, adds an admin and resets a password', async ({
 
   await root.getByLabel('City').fill('Nashik')
   await root.getByRole('button', { name: 'Save changes' }).click()
-  await expect(root.getByText('Platform team changed').or(root.getByText('changed the clinic profile (city)'))).toBeVisible()
+  await expect(root.getByText('DocDin Admin changed').or(root.getByText('changed the clinic profile (city)'))).toBeVisible()
 
   await root.getByRole('button', { name: 'Invite admin' }).click()
   await root.getByRole('dialog').getByLabel('Name').fill('Second Admin')
