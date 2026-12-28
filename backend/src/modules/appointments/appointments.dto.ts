@@ -141,3 +141,9 @@ export class PendingApprovalQuery extends PageQuery {
   @IsOptional() @IsUUID()
   branchId?: string;
 }
+
+export class RejectAppointmentDto {
+  @ApiProperty({ maxLength: 500 })
+  @Transform(trim) @IsString() @Length(1, 500)
+  reason!: string;
+}

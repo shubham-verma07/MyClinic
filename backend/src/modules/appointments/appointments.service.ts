@@ -85,7 +85,7 @@ async function resolveAppointmentType(
   return { settings, appointmentType: matched.code, durationMinutes: matched.durationMinutes };
 }
 
-const listSelect = {
+export const listSelect = {
   id: true,
   appointmentNumber: true,
   status: true,
@@ -111,7 +111,7 @@ const listSelect = {
   patient: { select: { id: true, fullName: true, phoneEncrypted: true } },
 } satisfies Prisma.AppointmentSelect;
 
-type ListRow = Prisma.AppointmentGetPayload<{ select: typeof listSelect }>;
+export type ListRow = Prisma.AppointmentGetPayload<{ select: typeof listSelect }>;
 
 const rescheduleSelect = {
   id: true,
@@ -702,7 +702,7 @@ async function logPatientAccessList(
   });
 }
 
-function formatListRow(
+export function formatListRow(
   r: ListRow,
   cipher: TenantCipher,
   access: Parameters<typeof canApprove>[0],

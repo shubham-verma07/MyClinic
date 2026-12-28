@@ -4,9 +4,10 @@ import {
 import { ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { CurrentClinic, RequirePermission } from '../../common/access.js';
 import type { ClinicContext } from '../../common/access.js';
+import { AppointmentsLifecycleService } from './appointments-lifecycle.service.js';
 import {
   AppointmentAvailabilityQuery, AppointmentListQuery, AppointmentSummaryQuery, CreateAppointmentDto,
-  CreateHoldDto, PendingApprovalQuery,
+  CreateHoldDto, PendingApprovalQuery, RejectAppointmentDto,
 } from './appointments.dto.js';
 import { AppointmentsService } from './appointments.service.js';
 
@@ -15,7 +16,10 @@ const Id = (name = 'id') => Param(name, ParseUUIDPipe);
 @ApiTags('appointments')
 @Controller('appointments')
 export class AppointmentsController {
-  constructor(private readonly appointments: AppointmentsService) {}
+  constructor(
+    private readonly appointments: AppointmentsService,
+    private readonly lifecycle: AppointmentsLifecycleService,
+  ) {}
 
   // Static routes must stay above `:id` so Nest does not parse them as UUID params.
   @Get('availability')
@@ -85,5 +89,42 @@ export class AppointmentsController {
   @ApiOperation({ summary: 'Get appointment status transitions, reschedule requests, and cancellation' })
   history(@CurrentClinic() ctx: ClinicContext, @Id() id: string) {
     return this.appointments.history(ctx, id);
+  }
+
+  @Post(':id/approve')
+  @HttpCode(200)
+  @RequirePermission('appointment:approve')
+  @ApiOperation({ summary: 'Approve a pending appointment after re-checking slot availability' })
+  @ApiHeader({ name: 'Idempotency-Key', required: false, description: 'Replay-protection key (max 128 chars)' })
+  approve(
+    @CurrentClinic() ctx: ClinicContext,
+    @Id() id: string,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.lifecycle.approve(ctx, id, idempotencyKey);
+  }
+
+  @Post(':id/reject')
+  @HttpCode(200)
+  @RequirePermission('appointment:approve')
+  @ApiOperation({ summary: 'Reject a pending appointment or decline a pending reschedule request' })
+  reject(@CurrentClinic() ctx: ClinicContext, @Id() id: string, @Body() dto: RejectAppointmentDto) {
+    return this.lifecycle.reject(ctx, id, dto);
+  }
+
+  @Post(':id/complete')
+  @HttpCode(200)
+  @RequirePermission('appointment:manage', 'appointment:approve')
+  @ApiOperation({ summary: 'Mark a started confirmed appointment as completed' })
+  complete(@CurrentClinic() ctx: ClinicContext, @Id() id: string) {
+    return this.lifecycle.complete(ctx, id);
+  }
+
+  @Post(':id/no-show')
+  @HttpCode(200)
+  @RequirePermission('appointment:manage', 'appointment:approve')
+  @ApiOperation({ summary: 'Mark a started confirmed appointment as no-show' })
+  noShow(@CurrentClinic() ctx: ClinicContext, @Id() id: string) {
+    return this.lifecycle.noShow(ctx, id);
   }
 }

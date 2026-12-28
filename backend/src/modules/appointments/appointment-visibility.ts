@@ -71,6 +71,15 @@ export function canApprove(access: AppointmentActorAccess, doctorMembershipId: s
   );
 }
 
+/** Returns true when this actor may mark an appointment belonging to `doctorMembershipId` completed or no-show. */
+export function canManage(access: AppointmentActorAccess, doctorMembershipId: string): boolean {
+  return (
+    access.roles.includes('CLINIC_ADMIN')
+    || access.roles.includes('RECEPTIONIST')
+    || (access.roles.includes('DOCTOR') && doctorMembershipId === access.membershipId)
+  );
+}
+
 /** Blocks branch-scoped receptionists from creating/releasing records outside their assigned branches. */
 export function assertBranchAllowed(access: AppointmentActorAccess, branchId: string): void {
   if (access.roles.includes('CLINIC_ADMIN')) return;
