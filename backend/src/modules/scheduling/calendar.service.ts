@@ -45,15 +45,17 @@ export class CalendarService {
       const ids = doctors.map((d) => d.id);
       const rules = await loadRules(tx, tenantId, ids, from, to);
       const [start, end] = [toInstant(from, 0, timezone), toInstant(to, MINUTES_PER_DAY, timezone)];
+      const statuses: AppointmentStatus[] = q.includeCancelled ? [...SHOWN, 'CANCELLED'] : SHOWN;
       // A month of a busy clinic has tens of thousands of appointments: there the number per day is enough
       const appointments = view === 'month' ? [] : await tx.appointment.findMany({
-        where: { tenantId, doctorProfileId: { in: ids }, status: { in: SHOWN }, branchId: branchIds && { in: branchIds }, startsAt: { gte: start, lt: end } },
-        orderBy: { startsAt: 'asc' }, select: { id: true, doctorProfileId: true, branchId: true, startsAt: true, endsAt: true, status: true },
+        where: { tenantId, doctorProfileId: { in: ids }, status: { in: statuses }, branchId: branchIds && { in: branchIds }, startsAt: { gte: start, lt: end } },
+        orderBy: { startsAt: 'asc' },
+        select: { id: true, appointmentNumber: true, source: true, doctorProfileId: true, branchId: true, startsAt: true, endsAt: true, status: true },
       });
       const counts = view !== 'month' ? [] : await tx.$queryRaw<{ doctorId: string; day: Day; count: number }[]>`
         SELECT doctor_profile_id AS "doctorId", to_char(starts_at AT TIME ZONE ${timezone}, 'YYYY-MM-DD') AS day, count(*)::int AS count
         FROM appointments
-        WHERE tenant_id = ${tenantId}::uuid AND doctor_profile_id = ANY(${ids}::uuid[]) AND status::text = ANY(${SHOWN}::text[])
+        WHERE tenant_id = ${tenantId}::uuid AND doctor_profile_id = ANY(${ids}::uuid[]) AND status::text = ANY(${statuses}::text[])
           AND starts_at >= ${start} AND starts_at < ${end} AND (${!branchIds} OR branch_id = ANY(${branchIds ?? []}::uuid[]))
         GROUP BY 1, 2`;
       const branches = await tx.branch.findMany({ where: { tenantId, id: branchIds && { in: branchIds } }, select: { id: true, name: true } });
@@ -90,7 +92,12 @@ export class CalendarService {
               appointmentCount: perDay.get(day) ?? ofDay.length,
               /** Empty in the month view, which has only the number */
               appointments: ofDay.map((a) => ({
-                id: a.id, status: a.status, branchId: a.branchId, start: formatTime(localMinute(a.startsAt, timezone)),
+                id: a.id,
+                appointmentNumber: a.appointmentNumber,
+                status: a.status,
+                source: a.source,
+                branchId: a.branchId,
+                start: formatTime(localMinute(a.startsAt, timezone)),
                 // Ends after midnight: shown until the end of this day
                 end: localDay(a.endsAt, timezone) === day ? formatTime(localMinute(a.endsAt, timezone)) : '24:00',
               })),

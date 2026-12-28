@@ -220,4 +220,69 @@ describe('calendar', () => {
     expect(await seen('', other.client)).toEqual([other.id]);
     expect(await seen('?pageSize=1&page=2')).toEqual([s.doctor.id]);
   });
+
+  it('exposes appointmentNumber, source and lifecycle statuses without patient PII, and gates CANCELLED on includeCancelled', async () => {
+    const s = await withHours();
+    const confirmedId = await book(s, MON, '10:00', '10:30', 'CONFIRMED');
+    const pendingId = await book(s, MON, '10:30', '11:00', 'PENDING_APPROVAL');
+    const rescheduleId = await book(s, MON, '11:30', '12:00', 'RESCHEDULE_REQUESTED');
+    const completedId = await book(s, MON, '12:00', '12:30', 'COMPLETED');
+    const noShowId = await book(s, MON, '12:30', '13:00', 'NO_SHOW');
+    const cancelledId = await book(s, MON, '10:00', '10:30', 'CANCELLED');
+    await harness().owner.query(`UPDATE appointments SET source = 'WHATSAPP' WHERE id = $1`, [pendingId]);
+    await harness().owner.query(`UPDATE appointments SET source = 'ONLINE' WHERE id = $1`, [cancelledId]);
+
+    const expectedNumber = (id: string) => `FIX-${MON.replaceAll('-', '')}-${id.slice(0, 6).toUpperCase()}`;
+    const expectedKeys = ['appointmentNumber', 'branchId', 'end', 'id', 'source', 'start', 'status'];
+    const piiLeak = /Secret|patient|patientId|fullName|phone/i;
+
+    const dayRes = await s.admin.get(`/calendar/day?date=${MON}`);
+    expect(dayRes.status).toBe(200);
+    expect(dayRes.text).not.toMatch(piiLeak);
+    const dayEntry = dayRes.body.doctors.items[0].days[0];
+    expect(dayEntry.appointmentCount).toBe(5);
+    expect(dayEntry.appointments).toHaveLength(5);
+    for (const appt of dayEntry.appointments) expect(Object.keys(appt).sort()).toEqual(expectedKeys);
+    expect(dayEntry.appointments.map((a: { id: string }) => a.id).sort()).toEqual(
+      [confirmedId, pendingId, rescheduleId, completedId, noShowId].sort(),
+    );
+    expect(dayEntry.appointments.find((a: { id: string }) => a.id === confirmedId)).toEqual({
+      id: confirmedId, appointmentNumber: expectedNumber(confirmedId), status: 'CONFIRMED', source: 'INTERNAL_API',
+      branchId: s.main, start: '10:00', end: '10:30',
+    });
+    expect(dayEntry.appointments.find((a: { id: string }) => a.id === pendingId)).toEqual({
+      id: pendingId, appointmentNumber: expectedNumber(pendingId), status: 'PENDING_APPROVAL', source: 'WHATSAPP',
+      branchId: s.main, start: '10:30', end: '11:00',
+    });
+
+    const weekFalse = await s.admin.get(`/calendar/week?date=${TUE}&includeCancelled=false`);
+    expect(weekFalse.status).toBe(200);
+    expect(weekFalse.text).not.toMatch(piiLeak);
+    expect(weekFalse.body.doctors.items[0].days[0].appointmentCount).toBe(5);
+    expect(weekFalse.body.doctors.items[0].days[0].appointments.some((a: { status: string }) => a.status === 'CANCELLED')).toBe(false);
+
+    const weekTrue = await s.admin.get(`/calendar/week?date=${TUE}&includeCancelled=true`);
+    expect(weekTrue.status).toBe(200);
+    expect(weekTrue.text).not.toMatch(piiLeak);
+    const weekTrueDay = weekTrue.body.doctors.items[0].days[0];
+    expect(weekTrueDay.appointmentCount).toBe(6);
+    for (const appt of weekTrueDay.appointments) expect(Object.keys(appt).sort()).toEqual(expectedKeys);
+    expect(weekTrueDay.appointments.find((a: { id: string }) => a.id === cancelledId)).toEqual({
+      id: cancelledId, appointmentNumber: expectedNumber(cancelledId), status: 'CANCELLED', source: 'ONLINE',
+      branchId: s.main, start: '10:00', end: '10:30',
+    });
+
+    const monthDefault = await s.admin.get(`/calendar/month?date=${MON}`);
+    expect(monthDefault.status).toBe(200);
+    expect(monthDefault.body.doctors.items[0].days[6].appointmentCount).toBe(5);
+    expect(monthDefault.body.doctors.items[0].days[6].appointments).toEqual([]);
+
+    const monthWithCancelled = await s.admin.get(`/calendar/month?date=${MON}&includeCancelled=true`);
+    expect(monthWithCancelled.status).toBe(200);
+    expect(monthWithCancelled.body.doctors.items[0].days[6].appointmentCount).toBe(6);
+    expect(monthWithCancelled.body.doctors.items[0].days[6].appointments).toEqual([]);
+
+    const invalid = await s.admin.get(`/calendar/day?date=${MON}&includeCancelled=yes`);
+    expect(invalid.status).toBe(400);
+  });
 });

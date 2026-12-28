@@ -10,6 +10,11 @@ import { BreakKind, DoctorSelfService, LeaveCategory, LeaveDuration, RequestStat
 import { IsDay, IsTime, OptionalDay, OptionalTime } from './time.js';
 
 const Weekday = () => ApiProperty({ minimum: 1, maximum: 7, description: '1 = Monday, 7 = Sunday' });
+const parseQueryBool = ({ value }: { value: unknown }) => {
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  return value;
+};
 
 export class BreakDto {
   @IsTime() start!: string;
@@ -150,6 +155,9 @@ export class CalendarQuery extends PageQuery {
   @OptionalDay() date?: string;
   @ApiPropertyOptional() @IsOptional() @IsUUID() doctorId?: string;
   @ApiPropertyOptional() @IsOptional() @IsUUID() branchId?: string;
+  @ApiPropertyOptional({ type: Boolean, description: 'Include cancelled appointments' })
+  @IsOptional() @Transform(parseQueryBool) @IsBoolean()
+  includeCancelled?: boolean;
 }
 
 export class AppointmentTypeDto {
