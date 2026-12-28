@@ -1,5 +1,6 @@
 import { DbService, type Tx } from '../database/db.service.js';
 import type { ClinicRole } from '../generated/prisma/enums.js';
+import { deriveClinicCode } from '../modules/clinics/clinics.service.js';
 import { PasswordService } from '../modules/identity/password.service.js';
 import { parseTime, toDate } from '../modules/scheduling/time.js';
 
@@ -57,7 +58,7 @@ try {
     const clinic = await db.platform(NO_USER, async (tx) => {
       if (await tx.clinic.findUnique({ where: { slug: c.slug } })) return null;
       return tx.clinic.create({
-        data: { name: c.name, slug: c.slug, city: c.city, state: c.state, phone: c.phone, addressLine: c.address },
+        data: { name: c.name, slug: c.slug, code: deriveClinicCode(c.slug), city: c.city, state: c.state, phone: c.phone, addressLine: c.address },
       });
     });
     if (!clinic) {

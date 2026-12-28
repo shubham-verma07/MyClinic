@@ -183,8 +183,9 @@ describe('erasure', () => {
     const { rows: [d] } = await h.owner.query('SELECT id FROM doctor_profiles WHERE tenant_id = $1 LIMIT 1', [a.id]);
     const { body: branch } = await a.admin.post('/clinic/branches', { name: `Branch ${randomUUID().slice(0, 8)}` });
     await h.owner.query(
-      `INSERT INTO appointments (id, tenant_id, branch_id, doctor_profile_id, patient_id, starts_at, ends_at)
-       VALUES ($1, $2, $3, $4, $5, now() + interval '1 day', now() + interval '25 hours')`, [randomUUID(), a.id, branch.id, d.id, id]);
+      `INSERT INTO appointments (id, tenant_id, branch_id, doctor_profile_id, patient_id, appointment_number, starts_at, ends_at)
+       VALUES ($1, $2, $3, $4, $5, $6, now() + interval '1 day', now() + interval '25 hours')`,
+      [randomUUID(), a.id, branch.id, d.id, id, `PRV-${randomUUID().replaceAll('-', '').slice(0, 8).toUpperCase()}`]);
     const res = await a.admin.post(`/clinic/privacy/erasure-requests/${await request(id)}/complete`, { reason: 'Registered by mistake' });
     expect(res.body.error.code).toBe('UPCOMING_APPOINTMENTS');
   });

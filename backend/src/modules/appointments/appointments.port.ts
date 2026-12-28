@@ -9,10 +9,12 @@ import type { AppointmentStatus } from '../../generated/prisma/enums.js';
  * The constraint `appointments_no_overlap` is the last line of defence, not the check.
  */
 export const APPOINTMENT_TRANSITIONS: Record<AppointmentStatus, readonly AppointmentStatus[]> = {
-  REQUESTED: ['CONFIRMED', 'REJECTED', 'CANCELLED'],
-  CONFIRMED: ['CANCELLED', 'COMPLETED', 'NO_SHOW'],
+  PENDING_APPROVAL: ['CONFIRMED', 'REJECTED', 'RESCHEDULE_REQUESTED', 'CANCELLED', 'EXPIRED'],
+  CONFIRMED: ['RESCHEDULE_REQUESTED', 'CANCELLED', 'COMPLETED', 'NO_SHOW'],
+  RESCHEDULE_REQUESTED: ['PENDING_APPROVAL', 'CONFIRMED', 'REJECTED', 'CANCELLED', 'EXPIRED'],
   REJECTED: [],
   CANCELLED: [],
   COMPLETED: [],
   NO_SHOW: [],
+  EXPIRED: [],
 };

@@ -12,7 +12,7 @@ describe('availability', () => {
   it('leaves out occupied time and its buffer', async () => {
     const s = await withHours();
     await book(s, MON, '10:30', '11:00');
-    await book(s, MON, '12:00', '12:30', 'REQUESTED');
+    await book(s, MON, '12:00', '12:30', 'PENDING_APPROVAL');
     await book(s, MON, '12:30', '13:00', 'CANCELLED');
     expect((await day(s, MON)).slots).toEqual(['10:00', '11:30', '12:30']);
   });

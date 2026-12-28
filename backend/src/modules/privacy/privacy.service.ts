@@ -4,6 +4,7 @@ import { AppError } from '../../common/errors.js';
 import { toPage, toSkipTake } from '../../common/pagination.js';
 import { DbService, type Tx } from '../../database/db.service.js';
 import { AuditService } from '../audit/audit.service.js';
+import { OCCUPYING } from '../scheduling/rules.js';
 import type { ErasureQuery, PublishNoticeDto, RetentionDto } from './privacy.dto.js';
 import { eraseIdentity, lastActivity, retentionOf } from './retention.js';
 
@@ -86,7 +87,7 @@ export class PrivacyService {
     return this.db.tenant(ctx, async (tx) => {
       const { patientId } = await this.open(tx, ctx, id);
       const upcoming = await tx.appointment.count({
-        where: { tenantId, patientId, endsAt: { gt: new Date() }, status: { in: ['REQUESTED', 'CONFIRMED'] } },
+        where: { tenantId, patientId, endsAt: { gt: new Date() }, status: { in: OCCUPYING } },
       });
       if (upcoming > 0) throw AppError.conflict('UPCOMING_APPOINTMENTS', 'Cancel the upcoming appointments of this patient first.');
       const { patientDays } = await retentionOf(tx, tenantId);

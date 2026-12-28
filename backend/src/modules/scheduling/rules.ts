@@ -4,8 +4,8 @@ import type { AppointmentStatus } from '../../generated/prisma/enums.js';
 import type { DoctorRules, ScheduleRule } from './engine.js';
 import { addDays, localDay, toDate, toDay, type Day } from './time.js';
 
-/** Appointments that keep a time occupied. The exclusion constraint in the database uses the same two. */
-export const OCCUPYING: AppointmentStatus[] = ['REQUESTED', 'CONFIRMED'];
+/** Appointments that keep a time occupied. The exclusion constraint in the database uses the same three. */
+export const OCCUPYING: AppointmentStatus[] = ['PENDING_APPROVAL', 'CONFIRMED', 'RESCHEDULE_REQUESTED'];
 
 export const timezoneOf = async (tx: Tx, tenantId: string): Promise<string> =>
   (await tx.clinic.findUniqueOrThrow({ where: { id: tenantId }, select: { timezone: true } })).timezone;

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { BRAND } from '../../common/brand.js';
 import type { Actor } from '../../common/access.js';
@@ -12,6 +13,22 @@ import { PrincipalService } from '../identity/principal.service.js';
 import { Mailer } from '../mail/mailer.service.js';
 import { MembershipInviter } from '../staff/membership-inviter.js';
 import type { ClinicAdminDto, ClinicQuery, CreateClinicDto, UpdateClinicDto } from './clinics.dto.js';
+
+/** Derives a clinic code (2-10 uppercase alphanumeric chars) from a slug. */
+export function deriveClinicCode(slug: string): string {
+  return slug.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().padEnd(2, 'X').slice(0, 10);
+}
+
+async function uniqueClinicCode(tx: Tx, slug: string): Promise<string> {
+  const base = deriveClinicCode(slug);
+  if (!(await tx.clinic.findUnique({ where: { code: base }, select: { id: true } }))) return base;
+  const prefix = base.slice(0, 8);
+  for (let i = 1; i < 100; i++) {
+    const candidate = `${prefix}${String(i).padStart(2, '0')}`;
+    if (!(await tx.clinic.findUnique({ where: { code: candidate }, select: { id: true } }))) return candidate;
+  }
+  return `${base.slice(0, 4)}${randomBytes(3).toString('hex').toUpperCase()}`;
+}
 
 /** Super Admin's view of clinics: the registry and its admins, not what happens inside. */
 @Injectable()
@@ -56,7 +73,8 @@ export class ClinicsService {
       if (await tx.clinic.findUnique({ where: { slug: data.slug }, select: { id: true } })) {
         throw AppError.conflict('SLUG_TAKEN', 'Another clinic already uses this short name.');
       }
-      const clinic = await tx.clinic.create({ data });
+      const code = await uniqueClinicCode(tx, data.slug);
+      const clinic = await tx.clinic.create({ data: { ...data, code } });
       await this.audit.record(tx, actor, {
         action: 'clinic.created', entityType: 'clinic', entityId: clinic.id, tenantId: clinic.id, metadata: { name: clinic.name },
       });

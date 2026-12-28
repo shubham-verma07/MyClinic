@@ -17,7 +17,7 @@ const ids = { [A]: fixtureIds(), [B]: fixtureIds() };
 function fixtureIds() {
   return {
     user: randomUUID(), membership: randomUUID(), branch: randomUUID(), doctor: randomUUID(),
-    patient: randomUUID(), plan: randomUUID(), notice: randomUUID(), consent: randomUUID(),
+    patient: randomUUID(), appointment: randomUUID(), plan: randomUUID(), notice: randomUUID(), consent: randomUUID(),
     schedule: randomUUID(), session: randomUUID(),
   };
 }
@@ -60,7 +60,8 @@ beforeAll(async () => {
   for (const t of [A, B]) {
     const f = ids[t];
     const q = (sql: string, p: unknown[]) => owner.query(sql, p);
-    await q('INSERT INTO clinics (id, name, slug) VALUES ($1, $2, $3)', [t, `RLS ${t}`, `rls-${t}`]);
+    await q('INSERT INTO clinics (id, name, slug, code) VALUES ($1, $2, $3, $4)',
+      [t, `RLS ${t}`, `rls-${t}`, `R${t.replaceAll('-', '').slice(0, 9).toUpperCase()}`]);
     await q('INSERT INTO users (id, email, full_name) VALUES ($1, $2, $3)', [f.user, `${f.user}@rls.example`, 'RLS User']);
     await q('INSERT INTO user_credentials (user_id, password_hash) VALUES ($1, $2)', [f.user, 'not-a-real-hash']);
     await q(`INSERT INTO memberships (id, tenant_id, user_id, display_name, roles, status) VALUES ($1, $2, $3, 'M', '{DOCTOR}', 'ACTIVE')`, [f.membership, t, f.user]);
@@ -71,8 +72,19 @@ beforeAll(async () => {
       [randomUUID(), f.user, t, f.membership, randomUUID().replaceAll('-', '').repeat(2)]);
     await q(`INSERT INTO audit_logs (id, tenant_id, actor_type, action, entity_type) VALUES ($1, $2, 'SYSTEM', 'test', 'clinic')`, [randomUUID(), t]);
     await q(`INSERT INTO patients (id, tenant_id, full_name) VALUES ($1, $2, 'P')`, [f.patient, t]);
-    await q(`INSERT INTO appointments (id, tenant_id, branch_id, doctor_profile_id, patient_id, starts_at, ends_at) VALUES ($1, $2, $3, $4, $5, now(), now() + interval '15 minutes')`,
-      [randomUUID(), t, f.branch, f.doctor, f.patient]);
+    await q(`INSERT INTO appointments (id, tenant_id, branch_id, doctor_profile_id, patient_id, appointment_number, starts_at, ends_at) VALUES ($1, $2, $3, $4, $5, $6, now(), now() + interval '15 minutes')`,
+      [f.appointment, t, f.branch, f.doctor, f.patient, `RLS-${t.slice(0, 8).toUpperCase()}-000001`]);
+    await q(`INSERT INTO appointment_sequences (tenant_id, date_key, last_value) VALUES ($1, '20261229', 1)`, [t]);
+    await q(`INSERT INTO appointment_status_logs (id, tenant_id, appointment_id, to_status, actor_type) VALUES ($1, $2, $3, 'PENDING_APPROVAL', 'SYSTEM')`,
+      [randomUUID(), t, f.appointment]);
+    await q(`INSERT INTO appointment_reschedule_requests (id, tenant_id, appointment_id, previous_status, initiated_by_role, previous_branch_id, previous_starts_at, previous_ends_at, proposed_branch_id, proposed_starts_at, proposed_ends_at)
+             VALUES ($1, $2, $3, 'CONFIRMED', 'RECEPTIONIST', $4, now(), now() + interval '15 minutes', $4, now() + interval '1 hour', now() + interval '75 minutes')`,
+      [randomUUID(), t, f.appointment, f.branch]);
+    await q(`INSERT INTO appointment_cancellations (id, tenant_id, appointment_id, cancelled_by_role, reason) VALUES ($1, $2, $3, 'RECEPTIONIST', 'test')`,
+      [randomUUID(), t, f.appointment]);
+    await q(`INSERT INTO idempotency_records (id, tenant_id, scope, idempotency_key, request_hash, status_code, response_body, expires_at)
+             VALUES ($1, $2, 'appointments.create', $3, $4, 201, '{}', now() + interval '1 day')`,
+      [randomUUID(), t, randomUUID(), 'a'.repeat(64)]);
     await q(`INSERT INTO whatsapp_accounts (id, tenant_id, waba_id, phone_number_id, display_phone) VALUES ($1, $2, 'w', $3, '1')`, [randomUUID(), t, t]);
     await q(`INSERT INTO google_calendar_accounts (id, tenant_id, doctor_profile_id, google_email, calendar_id) VALUES ($1, $2, $3, 'g', 'c')`, [randomUUID(), t, f.doctor]);
     await q(`INSERT INTO notification_jobs (id, tenant_id, channel, template, payload, dedupe_key) VALUES ($1, $2, 'WHATSAPP', 't', '{}', 'k')`, [randomUUID(), t]);
@@ -132,7 +144,14 @@ describe('configuration', () => {
 describe('every table with a tenant_id', () => {
   it('shows clinic A its own rows and none of clinic B', async () => {
     const tables = await tenantTables();
-    expect(tables.length).toBeGreaterThanOrEqual(28);
+    expect(tables.length).toBeGreaterThanOrEqual(33);
+    expect(tables).toEqual(expect.arrayContaining([
+      'appointment_sequences',
+      'appointment_status_logs',
+      'appointment_reschedule_requests',
+      'appointment_cancellations',
+      'idempotency_records',
+    ]));
     for (const table of tables) {
       const { rows } = await as(inA, `SELECT DISTINCT tenant_id FROM ${table}`);
       expect(rows, table).toEqual([{ tenant_id: A }]);
@@ -231,8 +250,9 @@ describe.each(['patients', 'doctor_profiles', 'appointments', 'clinics'])('%s of
 
 describe('an appointment in clinic A', () => {
   const book = (branch: string, doctor: string, patient: string, tenant = A) => as(inA,
-    `INSERT INTO appointments (id, tenant_id, branch_id, doctor_profile_id, patient_id, starts_at, ends_at)
-     VALUES ($1, $2, $3, $4, $5, now() + interval '1 hour', now() + interval '75 minutes')`, [randomUUID(), tenant, branch, doctor, patient]);
+    `INSERT INTO appointments (id, tenant_id, branch_id, doctor_profile_id, patient_id, appointment_number, starts_at, ends_at)
+     VALUES ($1, $2, $3, $4, $5, $6, now() + interval '1 hour', now() + interval '75 minutes')`,
+    [randomUUID(), tenant, branch, doctor, patient, `T-${randomUUID().replaceAll('-', '').slice(0, 12).toUpperCase()}`]);
   const [a, b] = [ids[A], ids[B]];
 
   it('can use its own branch, doctor and patient', async () => {
@@ -245,12 +265,25 @@ describe('an appointment in clinic A', () => {
   });
   it('cannot take a time that is already occupied, but can follow directly', async () => {
     const at = (start: string, status = 'CONFIRMED') => as(inA,
-      `INSERT INTO appointments (id, tenant_id, branch_id, doctor_profile_id, patient_id, status, starts_at, ends_at)
-       SELECT $1, tenant_id, branch_id, doctor_profile_id, patient_id, $2::"AppointmentStatus", starts_at + $3::interval, ends_at + $3::interval FROM appointments`,
-      [randomUUID(), status, start]);
-    await expect(at('10 minutes')).rejects.toThrow(/appointments_no_overlap/);
+      `INSERT INTO appointments (id, tenant_id, branch_id, doctor_profile_id, patient_id, appointment_number, status, starts_at, ends_at)
+       SELECT $1, tenant_id, branch_id, doctor_profile_id, patient_id, $4, $2::"AppointmentStatus", starts_at + $3::interval, ends_at + $3::interval FROM appointments LIMIT 1`,
+      [randomUUID(), status, start, `T-${randomUUID().replaceAll('-', '').slice(0, 12).toUpperCase()}`]);
+    await expect(at('10 minutes', 'PENDING_APPROVAL')).rejects.toThrow(/appointments_no_overlap/);
+    await expect(at('10 minutes', 'CONFIRMED')).rejects.toThrow(/appointments_no_overlap/);
+    await expect(at('10 minutes', 'RESCHEDULE_REQUESTED')).rejects.toThrow(/appointments_no_overlap/);
     expect((await at('15 minutes')).rowCount).toBe(1);
     expect((await at('10 minutes', 'CANCELLED')).rowCount).toBe(1);
+  });
+  it('denies deleting appointments and changing appointment_number', async () => {
+    await expect(as(inA, 'DELETE FROM appointments WHERE id = $1', [a.appointment])).rejects.toThrow(/permission denied/);
+    await expect(as(inA, `UPDATE appointments SET appointment_number = 'TAMPERED-1' WHERE id = $1`, [a.appointment]))
+      .rejects.toThrow(/appointment_number cannot be changed/);
+  });
+  it('keeps appointment_status_logs and appointment_cancellations append-only', async () => {
+    await expect(as(inA, `UPDATE appointment_status_logs SET reason = 'x'`)).rejects.toThrow(/permission denied/);
+    await expect(as(inA, 'DELETE FROM appointment_status_logs')).rejects.toThrow(/permission denied/);
+    await expect(as(inA, `UPDATE appointment_cancellations SET reason = 'x'`)).rejects.toThrow(/permission denied/);
+    await expect(as(inA, 'DELETE FROM appointment_cancellations')).rejects.toThrow(/permission denied/);
   });
   it('cannot be written into clinic B', async () => {
     await expect(book(b.branch, b.doctor, b.patient, B)).rejects.toThrow(/row-level security/);
@@ -285,7 +318,8 @@ describe('sensitive data', () => {
   it('keeps patients, appointments and integrations out of the platform scope', async () => {
     for (const table of ['patients', 'appointments', 'whatsapp_accounts', 'google_calendar_accounts', 'doctor_profiles', 'tenant_data_keys', 'integration_secrets',
       'consent_records', 'erasure_requests', 'patient_access_logs', 'doctor_photos', 'doctor_schedules', 'doctor_schedule_sessions', 'doctor_breaks',
-      'doctor_leaves', 'clinic_holidays', 'schedule_changes', 'appointment_holds', 'scheduling_settings']) {
+      'doctor_leaves', 'clinic_holidays', 'schedule_changes', 'appointment_holds', 'scheduling_settings',
+      'appointment_sequences', 'appointment_status_logs', 'appointment_reschedule_requests', 'appointment_cancellations', 'idempotency_records']) {
       expect((await as({ scope: 'platform' }, `SELECT 1 FROM ${table}`)).rowCount, table).toBe(0);
     }
   });
@@ -387,6 +421,19 @@ describe('rules a clinic cannot change about itself', () => {
     await expect(as(inA, `UPDATE clinics SET status = 'SUSPENDED' WHERE id = $1`, [A])).rejects.toThrow(/managed by the platform/);
     await expect(as(inA, `UPDATE clinics SET slug = 'other' WHERE id = $1`, [A])).rejects.toThrow(/managed by the platform/);
     expect((await as(inA, `UPDATE clinics SET name = 'New name' WHERE id = $1`, [A])).rowCount).toBe(1);
+  });
+
+  it('cannot change clinic code after an appointment exists, in tenant or platform scope', async () => {
+    await expect(as(inA, `UPDATE clinics SET code = 'NEWCODE1' WHERE id = $1`, [A])).rejects.toThrow(/clinic code cannot be changed/);
+    await expect(as({ scope: 'platform' }, `UPDATE clinics SET code = 'NEWCODE2' WHERE id = $1`, [A])).rejects.toThrow(/clinic code cannot be changed/);
+    const fresh = randomUUID();
+    const code = `F${fresh.replaceAll('-', '').slice(0, 8).toUpperCase()}`;
+    await owner.query('INSERT INTO clinics (id, name, slug, code) VALUES ($1, $2, $3, $4)', [fresh, 'No Appt', `no-appt-${fresh}`, code]);
+    try {
+      expect((await as({ scope: 'tenant', tenant: fresh, user: ids[A].user }, `UPDATE clinics SET code = 'UPDATED1' WHERE id = $1`, [fresh])).rowCount).toBe(1);
+    } finally {
+      await owner.query('DELETE FROM clinics WHERE id = $1', [fresh]);
+    }
   });
 
   it('cannot rewrite consent, notices or the access log', async () => {
