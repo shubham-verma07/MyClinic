@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import type { Tx } from '../../database/db.service.js';
+import { Prisma } from '../../generated/prisma/client.js';
 import { OutboxService } from '../notifications/outbox.service.js';
 import { canonicalRequestHash, IdempotencyService } from './idempotency.service.js';
 import { formatAppointmentNumber, NumberingService } from './numbering.service.js';
@@ -183,6 +184,24 @@ describe('IdempotencyService.run', () => {
     expect(saved.requestHash).toBe(canonicalRequestHash({ a: 1 }));
     expect(saved.expiresAt.getTime() - before).toBeGreaterThanOrEqual(24 * 60 * 60_000 - 1000);
     expect(saved.expiresAt.getTime() - before).toBeLessThanOrEqual(24 * 60 * 60_000 + 5000);
+  });
+
+  it('persists Prisma.JsonNull when fn returns null or undefined body', async () => {
+    const nullCase = fakeTx();
+    const nullRes = await service.run(nullCase.tx, tenantId, 'appointments.cancel', 'key-null', { id: '1' }, async () => ({
+      statusCode: 204,
+      body: null,
+    }));
+    expect(nullRes).toEqual({ statusCode: 204, body: null, replayed: false });
+    expect(nullCase.create.mock.calls[0][0].data.responseBody).toBe(Prisma.JsonNull);
+
+    const undefCase = fakeTx();
+    const undefRes = await service.run(undefCase.tx, tenantId, 'appointments.cancel', 'key-undef', { id: '2' }, async () => ({
+      statusCode: 204,
+      body: undefined,
+    }));
+    expect(undefRes).toEqual({ statusCode: 204, body: undefined, replayed: false });
+    expect(undefCase.create.mock.calls[0][0].data.responseBody).toBe(Prisma.JsonNull);
   });
 });
 

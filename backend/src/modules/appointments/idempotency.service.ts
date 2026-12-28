@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { AppError } from '../../common/errors.js';
 import type { Tx } from '../../database/db.service.js';
+import { Prisma } from '../../generated/prisma/client.js';
 
 const MAX_IDEMPOTENCY_KEY_LENGTH = 128;
 const IDEMPOTENCY_TTL_MS = 24 * 60 * 60_000;
@@ -89,7 +90,8 @@ export class IdempotencyService {
     }
 
     const res = await fn();
-    const responseBody = JSON.parse(JSON.stringify(res.body ?? null));
+    const parsed = JSON.parse(JSON.stringify(res.body ?? null));
+    const responseBody = parsed === null ? Prisma.JsonNull : parsed;
     const expiresAt = new Date(now.getTime() + IDEMPOTENCY_TTL_MS);
 
     await tx.idempotencyRecord.create({
