@@ -7,6 +7,7 @@ export class AppError extends HttpException {
     readonly code: string,
     message: string,
     readonly retryAfter?: number,
+    readonly details?: unknown,
   ) {
     super(message, status);
   }
@@ -15,7 +16,8 @@ export class AppError extends HttpException {
   static unauthorized = (code: string, message: string) => new AppError(401, code, message);
   static forbidden = (code: string, message: string) => new AppError(403, code, message);
   static notFound = (what: string) => new AppError(404, 'NOT_FOUND', `${what} not found.`);
-  static conflict = (code: string, message: string) => new AppError(409, code, message);
+  static conflict = (code: string, message: string, details?: Record<string, unknown>) =>
+    new AppError(409, code, message, undefined, details);
   static tooManyRequests = (retryAfter: number) =>
     new AppError(429, 'RATE_LIMITED', `Too many attempts. Try again in ${retryAfter} seconds.`, retryAfter);
 }

@@ -13,7 +13,7 @@ export type AuditAction =
   | 'auth.email_verified' | 'auth.mfa_enabled' | 'auth.mfa_disabled' | 'auth.mfa_failed' | 'auth.recovery_code_used'
   | 'auth.session_revoked'
   | 'privacy.notice_published' | 'privacy.retention_changed'
-  | 'patient.erasure_requested' | 'patient.erasure_rejected' | 'patient.erased'
+  | 'patient.erasure_requested' | 'patient.erasure_rejected' | 'patient.erased' | 'patient.merged'
   | 'doctor.activated' | 'doctor.deactivated' | 'doctor.photo_changed' | 'doctor.photo_removed'
   | ScheduleAction
   | 'holiday.added' | 'holiday.changed' | 'holiday.removed' | 'scheduling.rules_changed';

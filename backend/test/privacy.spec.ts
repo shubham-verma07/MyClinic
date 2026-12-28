@@ -24,7 +24,7 @@ beforeAll(async () => {
 afterAll(() => h.stop());
 
 const newPatient = async (extra: object = {}) =>
-  (await reception.post('/clinic/patients', { fullName: 'Ravi Kumar', phone: '98765 43210', ...extra })).body as { id: string };
+  (await reception.post('/clinic/patients', { fullName: 'Ravi Kumar', phone: '98765 43210', allowDuplicatePhone: true, ...extra })).body as { id: string };
 const consent = (id: string, extra: object = {}) => reception.post(`/clinic/patients/${id}/consents`, {
   purpose: 'APPOINTMENT_MESSAGES', action: 'GRANTED', method: 'IN_PERSON', givenBy: 'PATIENT', noticeId, ...extra,
 });
@@ -195,7 +195,7 @@ describe('retention job', () => {
   it('erases expired patients only where the clinic turned it on', async () => {
     const [on, off] = [await h.clinic(), await h.clinic()];
     const add = async (c: ClinicFixture, days: number) => {
-      const { id } = (await c.admin.post('/clinic/patients', { fullName: 'Old Patient', phone: '9876543210' })).body;
+      const { id } = (await c.admin.post('/clinic/patients', { fullName: 'Old Patient', phone: '9876543210', allowDuplicatePhone: true })).body;
       await age(id, days);
       return id as string;
     };

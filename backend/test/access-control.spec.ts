@@ -16,7 +16,8 @@ const PUBLIC = new Set([
 ]);
 const STAFF_READABLE = new Set([
   'get /clinic/profile', 'get /clinic/branches', 'get /clinic/staff', 'get /clinic/staff/{id}', 'get /clinic/dashboard',
-  'get /clinic/patients', 'get /clinic/patients/{id}', 'get /clinic/patients/{id}/consents', 'get /clinic/privacy/notices',
+  'get /clinic/patients', 'get /clinic/patients/search', 'get /clinic/patients/{id}',
+  'get /clinic/patients/{id}/appointments', 'get /clinic/patients/{id}/consents', 'get /clinic/privacy/notices',
   'get /doctors', 'get /doctors/me', 'get /doctors/{id}', 'get /doctors/{id}/photo', 'get /doctors/{id}/schedule', 'get /doctors/{id}/availability',
   'get /doctors/{id}/breaks', 'get /doctors/{id}/leaves', 'get /leaves', 'get /holidays', 'get /calendar/day', 'get /calendar/week',
   'get /calendar/month', 'get /scheduling-settings',
