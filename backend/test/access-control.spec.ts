@@ -1,6 +1,6 @@
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { Harness, type Client, type ClinicFixture } from './harness.js';
+import { Harness, uniqEmail, type Client, type ClinicFixture } from './harness.js';
 
 /** Walks every route the application really exposes, so a new route cannot dodge these checks. */
 let h: Harness;
@@ -69,6 +69,30 @@ it('describes every doctor and scheduling route in the API documentation', () =>
   for (const [path, methods] of described) for (const op of Object.values(methods)) expect((op as { summary?: string }).summary, path).toBeTruthy();
 });
 
+it('describes every appointment route and exposes all patient routes in the API documentation', () => {
+  const document = SwaggerModule.createDocument(h.app, new DocumentBuilder().build());
+  const appointments = Object.entries(document.paths).filter(([p]) => p.startsWith('/api/v1/appointments'));
+  expect(appointments.flatMap(([, methods]) => Object.values(methods)).length).toBe(17);
+  for (const [path, methods] of appointments) {
+    for (const op of Object.values(methods)) expect((op as { summary?: string }).summary, path).toBeTruthy();
+  }
+  const patients = Object.entries(document.paths).filter(([p]) => p.startsWith('/api/v1/clinic/patients'));
+  expect(patients.flatMap(([, methods]) => Object.values(methods)).length).toBe(12);
+});
+
+it('hides another doctor\'s appointment availability from a DOCTOR (404)', async () => {
+  const branch = await clinic.admin.post('/clinic/branches', { name: 'Availability Branch' });
+  expect(branch.status).toBe(201);
+  const otherDoc = await clinic.admin.post('/doctors', {
+    email: uniqEmail('other-doc'),
+    displayName: 'Other Doctor',
+    branchIds: [branch.body.id],
+  });
+  expect(otherDoc.status).toBe(201);
+  const res = await doctor.get(`/appointments/availability?doctorId=${otherDoc.body.doctor.id}&from=2030-01-07&to=2030-01-07`);
+  expect(res.status).toBe(404);
+});
+
 it('requires sign-in on everything that is not deliberately public', async () => {
   for (const r of routes.filter((r) => !PUBLIC.has(key(r)))) {
     expect((await h.client(clinic.id).call(r.method, concrete(r.path))).status, key(r)).toBe(401);
@@ -106,6 +130,25 @@ describe('role changes', () => {
     expect((await client.post('/clinic/branches', { name: 'Allowed now' })).status).toBe(201);
     await clinic.admin.patch(`/clinic/staff/${id}`, { roles: ['RECEPTIONIST'] });
     expect((await client.post('/clinic/branches', { name: 'Too late' })).status).toBe(403);
+  });
+
+  it('grants appointment approval routes only while approvesAppointments is enabled on a receptionist', async () => {
+    const { id, client } = await h.staff(clinic, ['RECEPTIONIST']);
+    const missing = '00000000-0000-4000-8000-000000000000';
+    const approvalPaths = [
+      `/appointments/${missing}/approve`,
+      `/appointments/${missing}/reject`,
+      `/appointments/${missing}/suggest-alternative`,
+      `/appointments/${missing}/approve-reschedule`,
+    ];
+    for (const path of approvalPaths) expect((await client.post(path, {})).status, `before ${path}`).toBe(403);
+    expect((await clinic.admin.patch(`/clinic/staff/${id}`, { approvesAppointments: true })).status).toBe(200);
+    for (const path of approvalPaths) expect([400, 404], `granted ${path}`).toContain((await client.post(path, {})).status);
+    // Merge and privacy remain forbidden even for an approving receptionist.
+    expect((await client.post(`/clinic/patients/${missing}/merge`, {})).status).toBe(403);
+    expect((await client.get(`/clinic/patients/${missing}/export`)).status).toBe(403);
+    expect((await clinic.admin.patch(`/clinic/staff/${id}`, { approvesAppointments: false })).status).toBe(200);
+    for (const path of approvalPaths) expect((await client.post(path, {})).status, `revoked ${path}`).toBe(403);
   });
 });
 

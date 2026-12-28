@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Proves that the isolation tests notice a missing database layer. On a throwaway in-memory
 # database it switches Row-Level Security off and then expects:
-#   test/rls.spec.ts               to FAIL (it tests the database alone)
-#   test/tenant-isolation.spec.ts  to PASS (the application layer holds by itself)
+#   test/rls.spec.ts                  to FAIL (it tests the database alone)
+#   test/tenant-isolation.spec.ts     to PASS (the application layer holds by itself)
+#   test/appointments-booking.spec.ts to PASS (likewise)
 #   the clinic checks in test/doctors.spec.ts and test/scheduling.spec.ts  to PASS, likewise
 # Failures of rls.spec.ts are expected here and nowhere else. See docs/PHASE-1-FINAL-SECURITY-REPORT.md.
 set -euo pipefail
@@ -25,5 +26,5 @@ run test/rls.spec.ts >/dev/null || { echo "FAIL: rls.spec.ts must pass before th
 
 if out=$(run test/rls.spec.ts 2>&1); then echo "FAIL: rls.spec.ts did not notice that RLS is off"; exit 1; fi
 grep -E '^ +×|Tests ' <<<"$out"
-{ run test/tenant-isolation.spec.ts && run test/doctors.spec.ts test/scheduling.spec.ts -t "other clinics|within their clinic|across clinics"; } >/dev/null || { echo "FAIL: the application layer does not hold by itself"; exit 1; }
+{ run test/tenant-isolation.spec.ts test/appointments-booking.spec.ts && run test/doctors.spec.ts test/scheduling.spec.ts -t "other clinics|within their clinic|across clinics"; } >/dev/null || { echo "FAIL: the application layer does not hold by itself"; exit 1; }
 echo "OK: rls.spec.ts fails without RLS; the application layer still isolates clinics."

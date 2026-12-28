@@ -424,13 +424,22 @@ describe('rules a clinic cannot change about itself', () => {
   });
 
   it('cannot change clinic code after an appointment exists, in tenant or platform scope', async () => {
-    await expect(as(inA, `UPDATE clinics SET code = 'NEWCODE1' WHERE id = $1`, [A])).rejects.toThrow(/clinic code cannot be changed/);
-    await expect(as({ scope: 'platform' }, `UPDATE clinics SET code = 'NEWCODE2' WHERE id = $1`, [A])).rejects.toThrow(/clinic code cannot be changed/);
+    await expect(as(inA, `UPDATE clinics SET code = 'NEWCODE1' WHERE id = $1`, [A])).rejects.toMatchObject({
+      code: '23001',
+      message: expect.stringMatching(/clinic code cannot be changed/),
+    });
+    await expect(as({ scope: 'platform' }, `UPDATE clinics SET code = 'NEWCODE2' WHERE id = $1`, [A])).rejects.toMatchObject({
+      code: '23001',
+      message: expect.stringMatching(/clinic code cannot be changed/),
+    });
+    // No-op update leaving code unchanged is still permitted.
+    expect((await as(inA, `UPDATE clinics SET code = code WHERE id = $1`, [A])).rowCount).toBe(1);
     const fresh = randomUUID();
     const code = `F${fresh.replaceAll('-', '').slice(0, 8).toUpperCase()}`;
     await owner.query('INSERT INTO clinics (id, name, slug, code) VALUES ($1, $2, $3, $4)', [fresh, 'No Appt', `no-appt-${fresh}`, code]);
     try {
       expect((await as({ scope: 'tenant', tenant: fresh, user: ids[A].user }, `UPDATE clinics SET code = 'UPDATED1' WHERE id = $1`, [fresh])).rowCount).toBe(1);
+      expect((await as({ scope: 'platform' }, `UPDATE clinics SET code = 'UPDATED2' WHERE id = $1`, [fresh])).rowCount).toBe(1);
     } finally {
       await owner.query('DELETE FROM clinics WHERE id = $1', [fresh]);
     }
