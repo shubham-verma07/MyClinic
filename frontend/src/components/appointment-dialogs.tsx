@@ -102,6 +102,7 @@ export function SlotPicker({
   selectedStartsAt,
   onSelect,
   refreshKey,
+  disabled,
 }: {
   clinicId: string
   timeZone: string
@@ -112,6 +113,7 @@ export function SlotPicker({
   selectedStartsAt: string | null
   onSelect: (slot: SlotSelection | null) => void
   refreshKey?: number
+  disabled?: boolean
 }) {
   const ready = Boolean(doctorId && branchId && date)
   const availability = useQuery({
@@ -192,10 +194,11 @@ export function SlotPicker({
             type="button"
             role="radio"
             aria-checked={active}
+            disabled={disabled}
             onClick={() => onSelect(active ? null : slot)}
             className={cn(
               'flex min-h-10 flex-col items-center justify-center rounded-lg border px-2 py-1.5 text-sm font-medium transition-colors outline-none',
-              'focus-visible:ring-3 focus-visible:ring-ring/50',
+              'focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50',
               active
                 ? 'border-primary bg-ok text-ok-foreground shadow-xs'
                 : 'border-border bg-card text-foreground hover:border-primary/60 hover:bg-accent',
@@ -483,7 +486,9 @@ function SlotProposalDialog({
   const activeBranches = (branches.data ?? []).filter((b) => b.isActive)
   const appointmentTypes = rules.data?.appointmentTypes ?? []
   const isAdmin = clinic.roles.includes('CLINIC_ADMIN')
-  const canShowDirect = mode === 'reschedule' && (isAdmin || (clinic.roles.includes('RECEPTIONIST') && clinic.can('appointment:approve')))
+  const canShowDirect = mode === 'reschedule' && (
+    isAdmin || (clinic.roles.includes('RECEPTIONIST') && !clinic.roles.includes('DOCTOR') && clinic.can('appointment:approve'))
+  )
 
   const [branchId, setBranchId] = useState('')
   const [date, setDate] = useState('')
@@ -521,10 +526,10 @@ function SlotProposalDialog({
   // Initialize `direct` once scheduling rules arrive without resetting any slot the user already selected.
   useEffect(() => {
     if (open && !directInitRef.current && rules.data) {
-      setDirect(isAdmin && rules.data.reschedulePolicy === 'DIRECT')
+      setDirect(canShowDirect && rules.data.reschedulePolicy === 'DIRECT')
       directInitRef.current = true
     }
-  }, [open, isAdmin, rules.data])
+  }, [open, canShowDirect, rules.data])
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
@@ -546,14 +551,16 @@ function SlotProposalDialog({
         ...(appointmentType !== 'DEFAULT' ? { appointmentType } : appointment.appointmentType ? { appointmentType: null } : {}),
         ...(mode === 'reschedule' && canShowDirect ? { direct } : {}),
       }
-      await api(path, { method: 'POST', clinicId: clinic.id, body })
+      const res = await api<Pick<AppointmentListItem, 'status'>>(path, { method: 'POST', clinicId: clinic.id, body })
       await invalidateAppointments(clinic.id)
       toast.success(
         mode === 'suggest'
           ? 'Alternative time suggested'
-          : direct
-            ? 'Appointment rescheduled'
-            : 'Reschedule requested',
+          : res.status === 'RESCHEDULE_REQUESTED'
+            ? 'Reschedule requested'
+            : res.status === 'PENDING_APPROVAL'
+              ? 'Appointment updated (still pending approval)'
+              : 'Appointment rescheduled',
       )
       onDone?.()
       onClose()

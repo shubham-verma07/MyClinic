@@ -30,7 +30,7 @@ export function ApprovalsPage() {
   const [doctorId, setDoctorId] = useState('')
   const [branchId, setBranchId] = useState('')
   const [page, setPage] = useState(1)
-  const [approvingId, setApprovingId] = useState<string | null>(null)
+  const [approvingIds, setApprovingIds] = useState<Set<string>>(() => new Set())
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({})
   const [rejectTarget, setRejectTarget] = useState<AppointmentListItem | null>(null)
   const [suggestTarget, setSuggestTarget] = useState<AppointmentListItem | null>(null)
@@ -61,12 +61,17 @@ export function ApprovalsPage() {
   const branchOptions = Object.fromEntries((branches.data ?? []).map((b) => [b.id, b.name]))
 
   async function quickApprove(item: AppointmentListItem) {
+    if (approvingIds.has(item.id)) return
     let key = idempotencyKeysRef.current.get(item.id)
     if (!key) {
       key = createIdempotencyKey()
       idempotencyKeysRef.current.set(item.id, key)
     }
-    setApprovingId(item.id)
+    setApprovingIds((prev) => {
+      const next = new Set(prev)
+      next.add(item.id)
+      return next
+    })
     setRowErrors((prev) => {
       const next = { ...prev }
       delete next[item.id]
@@ -90,7 +95,12 @@ export function ApprovalsPage() {
         await invalidateAppointments(clinic.id)
       }
     } finally {
-      setApprovingId(null)
+      setApprovingIds((prev) => {
+        if (!prev.has(item.id)) return prev
+        const next = new Set(prev)
+        next.delete(item.id)
+        return next
+      })
     }
   }
 
@@ -149,7 +159,7 @@ export function ApprovalsPage() {
                   const countdown = formatExpiryCountdown(item.approvalExpiresAt, nowMs)
                   const expired = countdown?.expired ?? false
                   const urgent = countdown?.urgent ?? false
-                  const isBusy = approvingId === item.id
+                  const isBusy = approvingIds.has(item.id)
                   const rowError = rowErrors[item.id]
 
                   return (

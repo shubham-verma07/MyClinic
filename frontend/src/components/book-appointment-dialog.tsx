@@ -51,7 +51,6 @@ export function BookAppointmentDialog({
 }) {
   const clinic = useClinic()
   const patientInputId = useId()
-  const patientListboxId = useId()
   const branchIdLabel = useId()
   const doctorIdLabel = useId()
   const dateId = useId()
@@ -83,6 +82,10 @@ export function BookAppointmentDialog({
 
   const idempotencyKeyRef = useRef<string>(createIdempotencyKey())
   const holdRef = useRef<AppointmentHold | null>(null)
+  const mountedRef = useRef(true)
+  const openRef = useRef(open)
+  const holdGenRef = useRef(0)
+  const holdReqIdRef = useRef(0)
 
   const nowMs = useNowTick(open && hold !== null)
   const holdCountdown = hold ? formatExpiryCountdown(hold.expiresAt, nowMs) : null
@@ -91,12 +94,24 @@ export function BookAppointmentDialog({
     void api(`/appointments/holds/${holdId}`, { method: 'DELETE', clinicId: clinic.id }).catch(() => {})
   }, [clinic.id])
 
+  const dropActiveHold = useCallback(() => {
+    holdGenRef.current += 1
+    if (holdRef.current) {
+      const id = holdRef.current.id
+      holdRef.current = null
+      setHold(null)
+      releaseHoldQuietly(id)
+    }
+  }, [releaseHoldQuietly])
+
   const resetIdempotency = () => {
     idempotencyKeyRef.current = createIdempotencyKey()
   }
 
   // Initialize state cleanly whenever the dialog opens; release any unconsumed hold on close/unmount.
   useEffect(() => {
+    openRef.current = open
+    holdGenRef.current += 1
     if (open) {
       setPatient(initialPatient ?? null)
       setSearchText('')
@@ -107,6 +122,7 @@ export function BookAppointmentDialog({
       setAppointmentType('DEFAULT')
       setSlot(null)
       setHold(null)
+      setHolding(false)
       setNotes('')
       setError(null)
       idempotencyKeyRef.current = createIdempotencyKey()
@@ -119,11 +135,16 @@ export function BookAppointmentDialog({
     }
   }, [open, initialPatient?.id, initialDoctorId, initialBranchId, initialDate, clinic.timezone, releaseHoldQuietly])
 
-  useEffect(() => () => {
-    if (holdRef.current) {
-      const staleHoldId = holdRef.current.id
-      holdRef.current = null
-      releaseHoldQuietly(staleHoldId)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      holdGenRef.current += 1
+      if (holdRef.current) {
+        const staleHoldId = holdRef.current.id
+        holdRef.current = null
+        releaseHoldQuietly(staleHoldId)
+      }
     }
   }, [releaseHoldQuietly])
 
@@ -141,19 +162,17 @@ export function BookAppointmentDialog({
   // If changing branch removes the currently selected doctor, clear doctor/slot/hold.
   useEffect(() => {
     if (open && branchId && doctorId && filteredDoctors.length > 0 && !filteredDoctors.some((d) => d.id === doctorId)) {
-      if (holdRef.current) {
-        releaseHoldQuietly(holdRef.current.id)
-        setHold(null)
-      }
+      dropActiveHold()
       setDoctorId('')
       setSlot(null)
       resetIdempotency()
     }
-  }, [open, branchId, doctorId, filteredDoctors, releaseHoldQuietly])
+  }, [open, branchId, doctorId, filteredDoctors, dropActiveHold])
 
   // If hold expires locally while dialog is open, clear it and prompt re-selection.
   useEffect(() => {
     if (hold && holdCountdown?.expired) {
+      holdGenRef.current += 1
       holdRef.current = null
       setHold(null)
       setError('Your 10-minute slot hold expired. Refresh availability or choose the slot again.')
@@ -179,17 +198,9 @@ export function BookAppointmentDialog({
     ),
   })
 
-  function dropActiveHold() {
-    if (holdRef.current) {
-      const id = holdRef.current.id
-      holdRef.current = null
-      setHold(null)
-      releaseHoldQuietly(id)
-    }
-  }
-
   function handleSlotSelect(next: SlotSelection | null) {
-    if (hold && (!next || next.startsAt !== hold.startsAt)) {
+    if (busy) return
+    if (!next || !hold || next.startsAt !== hold.startsAt) {
       dropActiveHold()
     }
     setSlot(next)
@@ -198,7 +209,9 @@ export function BookAppointmentDialog({
   }
 
   async function createCheckoutHold() {
-    if (!slot || !doctorId || !branchId) return
+    if (!slot || !doctorId || !branchId || busy) return
+    const gen = ++holdGenRef.current
+    const reqId = ++holdReqIdRef.current
     setHolding(true)
     setError(null)
     try {
@@ -212,35 +225,46 @@ export function BookAppointmentDialog({
           appointmentType: appointmentType === 'DEFAULT' ? null : appointmentType,
         },
       })
-      setHold(created)
+      if (!mountedRef.current || !openRef.current || gen !== holdGenRef.current) {
+        releaseHoldQuietly(created.id)
+        return
+      }
       holdRef.current = created
+      setHold(created)
       resetIdempotency()
       toast.success('Slot held for 10 minutes')
     } catch (err) {
+      if (!mountedRef.current || !openRef.current || gen !== holdGenRef.current) return
       setError(appointmentErrorMessage(err))
       if (err instanceof ApiError && (err.code === 'SLOT_TAKEN' || err.code === 'SLOT_CONFLICT')) {
         setSlot(null)
         setRefreshKey((k) => k + 1)
       }
     } finally {
-      setHolding(false)
+      if (mountedRef.current && reqId === holdReqIdRef.current) setHolding(false)
     }
   }
 
   async function releaseCheckoutHold() {
-    if (!hold) return
+    if (!hold || busy) return
     const id = hold.id
+    const gen = ++holdGenRef.current
+    const reqId = ++holdReqIdRef.current
     setHolding(true)
     try {
       await api(`/appointments/holds/${id}`, { method: 'DELETE', clinicId: clinic.id })
-      holdRef.current = null
+      if (holdRef.current?.id === id) {
+        holdRef.current = null
+      }
+      if (!mountedRef.current || !openRef.current || gen !== holdGenRef.current) return
       setHold(null)
       resetIdempotency()
       toast.info('Slot hold released')
     } catch (err) {
+      if (!mountedRef.current || !openRef.current || gen !== holdGenRef.current) return
       setError(appointmentErrorMessage(err))
     } finally {
-      setHolding(false)
+      if (mountedRef.current && reqId === holdReqIdRef.current) setHolding(false)
     }
   }
 
@@ -260,6 +284,8 @@ export function BookAppointmentDialog({
       setError('Choose a branch, doctor, date, and available time slot.')
       return
     }
+    // Invalidate any in-flight hold creation so it releases quietly instead of attaching after submit starts.
+    holdGenRef.current += 1
     setBusy(true)
     setError(null)
     try {
@@ -329,6 +355,7 @@ export function BookAppointmentDialog({
                   type="button"
                   size="sm"
                   variant="outline"
+                  disabled={busy}
                   onClick={() => { setPatient(null); setError(null); resetIdempotency() }}
                 >
                   <X aria-hidden />
@@ -342,10 +369,6 @@ export function BookAppointmentDialog({
                   <Input
                     id={patientInputId}
                     type="search"
-                    role="combobox"
-                    aria-expanded={canSearch}
-                    aria-controls={canSearch ? patientListboxId : undefined}
-                    aria-autocomplete="list"
                     autoComplete="off"
                     className="pl-9"
                     value={searchText}
@@ -357,44 +380,53 @@ export function BookAppointmentDialog({
                   <p className="text-xs text-muted-foreground">Enter the complete phone number to look it up.</p>
                 )}
                 {canSearch && (
-                  <div id={patientListboxId} className="max-h-48 overflow-y-auto rounded-lg border bg-card" role="listbox" aria-label="Matching patients">
-                    {patientResults.isPending ? (
-                      <div className="grid gap-2 p-3"><Skeleton className="h-6" /><Skeleton className="h-6" /></div>
-                    ) : patientResults.isError ? (
-                      <p role="alert" className="p-3 text-sm text-destructive">{patientResults.error.message}</p>
-                    ) : patientResults.data.items.length === 0 ? (
-                      <Empty>No active patient matches this search.</Empty>
-                    ) : (
-                      <ul className="divide-y">
-                        {patientResults.data.items.map((item) => (
-                          <li key={item.id}>
-                            <button
-                              type="button"
-                              role="option"
-                              aria-selected={false}
-                              disabled={!item.isActive}
-                              onClick={() => {
-                                setPatient({ id: item.id, fullName: item.fullName, phone: item.phone })
-                                setSearchText('')
-                                setError(null)
-                                resetIdempotency()
-                              }}
-                              className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-50"
-                            >
-                              <span className="min-w-0">
-                                <span className="block truncate font-medium">{item.fullName}</span>
-                                <span className="block text-xs text-muted-foreground tabular-nums">{item.phone ?? 'No phone'}</span>
-                              </span>
-                              <span className="flex shrink-0 items-center gap-1.5">
-                                {item.isMinor && <Chip tone="bg-secondary">Under 18</Chip>}
-                                {!item.isActive && <Chip tone="bg-muted text-muted-foreground">Inactive</Chip>}
-                              </span>
-                            </button>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
+                  <>
+                    <p className="sr-only" aria-live="polite">
+                      {patientResults.isPending
+                        ? 'Searching patients…'
+                        : patientResults.isError
+                          ? patientResults.error.message
+                          : patientResults.data.items.length === 0
+                            ? 'No matching patients found.'
+                            : `${patientResults.data.items.length} matching patient${patientResults.data.items.length === 1 ? '' : 's'} found.`}
+                    </p>
+                    <div className="max-h-48 overflow-y-auto rounded-lg border bg-card">
+                      {patientResults.isPending ? (
+                        <div className="grid gap-2 p-3"><Skeleton className="h-6" /><Skeleton className="h-6" /></div>
+                      ) : patientResults.isError ? (
+                        <p role="alert" className="p-3 text-sm text-destructive">{patientResults.error.message}</p>
+                      ) : patientResults.data.items.length === 0 ? (
+                        <Empty>No active patient matches this search.</Empty>
+                      ) : (
+                        <ul className="divide-y" aria-label="Matching patients">
+                          {patientResults.data.items.map((item) => (
+                            <li key={item.id}>
+                              <button
+                                type="button"
+                                disabled={!item.isActive}
+                                onClick={() => {
+                                  setPatient({ id: item.id, fullName: item.fullName, phone: item.phone })
+                                  setSearchText('')
+                                  setError(null)
+                                  resetIdempotency()
+                                }}
+                                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                <span className="min-w-0">
+                                  <span className="block truncate font-medium">{item.fullName}</span>
+                                  <span className="block text-xs text-muted-foreground tabular-nums">{item.phone ?? 'No phone'}</span>
+                                </span>
+                                <span className="flex shrink-0 items-center gap-1.5">
+                                  {item.isMinor && <Chip tone="bg-secondary">Under 18</Chip>}
+                                  {!item.isActive && <Chip tone="bg-muted text-muted-foreground">Inactive</Chip>}
+                                </span>
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  </>
                 )}
               </div>
             )}
@@ -404,6 +436,7 @@ export function BookAppointmentDialog({
             <div className="grid gap-1.5">
               <Label htmlFor={branchIdLabel}>Branch</Label>
               <Select
+                disabled={busy}
                 value={branchId}
                 onValueChange={(v) => {
                   dropActiveHold()
@@ -422,6 +455,7 @@ export function BookAppointmentDialog({
             <div className="grid gap-1.5">
               <Label htmlFor={doctorIdLabel}>Doctor</Label>
               <Select
+                disabled={busy}
                 value={doctorId}
                 onValueChange={(v) => {
                   dropActiveHold()
@@ -442,6 +476,7 @@ export function BookAppointmentDialog({
               <Input
                 id={dateId}
                 type="date"
+                disabled={busy}
                 min={todayIn(clinic.timezone)}
                 value={date}
                 onChange={(e) => {
@@ -456,6 +491,7 @@ export function BookAppointmentDialog({
             <div className="grid gap-1.5">
               <Label htmlFor={typeId}>Appointment type</Label>
               <Select
+                disabled={busy}
                 value={appointmentType}
                 onValueChange={(v) => {
                   dropActiveHold()
@@ -482,7 +518,7 @@ export function BookAppointmentDialog({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-sm font-medium">Available slots</span>
               {slot && !hold && (
-                <Button type="button" size="sm" variant="outline" disabled={holding} onClick={() => void createCheckoutHold()}>
+                <Button type="button" size="sm" variant="outline" disabled={holding || busy} onClick={() => void createCheckoutHold()}>
                   <Lock aria-hidden />
                   {holding ? 'Holding…' : 'Hold slot (10 min)'}
                 </Button>
@@ -490,7 +526,7 @@ export function BookAppointmentDialog({
               {hold && holdCountdown && (
                 <div className="flex flex-wrap items-center gap-2">
                   <ExpiryChip label={`Held · ${holdCountdown.label}`} expired={holdCountdown.expired} urgent={holdCountdown.urgent} />
-                  <Button type="button" size="sm" variant="ghost" disabled={holding} onClick={() => void releaseCheckoutHold()}>
+                  <Button type="button" size="sm" variant="ghost" disabled={holding || busy} onClick={() => void releaseCheckoutHold()}>
                     <LockOpen aria-hidden />
                     Release
                   </Button>
@@ -507,6 +543,7 @@ export function BookAppointmentDialog({
               selectedStartsAt={slot?.startsAt ?? null}
               onSelect={handleSlotSelect}
               refreshKey={refreshKey}
+              disabled={busy}
             />
             {slot && (
               <p className="text-sm text-muted-foreground tabular-nums">

@@ -5,7 +5,7 @@ import {
 } from 'lucide-react'
 import { AnimatePresence } from 'motion/react'
 import * as m from 'motion/react-m'
-import { useEffect, useId, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
 import {
@@ -185,15 +185,50 @@ export function Pager({ data, onPage }: { data: Page<unknown>; onPage: (page: nu
 }
 
 /** Search box that reports the text after typing pauses. */
-export function SearchBox({ label, onSearch }: { label: string; onSearch: (text: string) => void }) {
-  const [text, setText] = useState('')
+export function SearchBox({ label, value, onSearch }: { label: string; value?: string; onSearch: (text: string) => void }) {
+  const [text, setText] = useState(value ?? '')
+  const prevValueRef = useRef(value)
+  const lastReportedRef = useRef((value ?? '').trim())
+  const dirtyRef = useRef(false)
+
   useEffect(() => {
-    const timer = setTimeout(() => onSearch(text.trim()), 300)
+    if (value === prevValueRef.current) return
+    prevValueRef.current = value
+    const next = value ?? ''
+    if (next.trim() === lastReportedRef.current) return
+    setText(next)
+    lastReportedRef.current = next.trim()
+    dirtyRef.current = false
+  }, [value])
+
+  useEffect(() => {
+    if (!dirtyRef.current) return
+    const trimmed = text.trim()
+    if (trimmed === lastReportedRef.current) return
+    const timer = setTimeout(() => {
+      lastReportedRef.current = trimmed
+      dirtyRef.current = false
+      onSearch(trimmed)
+    }, 300)
     return () => clearTimeout(timer)
     // onSearch is a state setter wrapper; only the text should restart the timer
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [text])
-  return <Input type="search" aria-label={label} placeholder={label} maxLength={100} value={text} onChange={(e) => setText(e.target.value)} className="sm:w-72" />
+
+  return (
+    <Input
+      type="search"
+      aria-label={label}
+      placeholder={label}
+      maxLength={100}
+      value={text}
+      onChange={(e) => {
+        dirtyRef.current = true
+        setText(e.target.value)
+      }}
+      className="sm:w-72"
+    />
+  )
 }
 
 export function Filter({ label, all, options, value, onChange }: {
