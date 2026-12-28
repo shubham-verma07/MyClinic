@@ -43,26 +43,55 @@ DROP TYPE "AppointmentStatus";
 ALTER TYPE "AppointmentStatus_new" RENAME TO "AppointmentStatus";
 ALTER TABLE "appointments" ALTER COLUMN "status" SET DEFAULT 'PENDING_APPROVAL';
 
--- AlterTable: clinics (collision-safe code backfill from slug)
+-- AlterTable: clinics (globally collision-free code backfill from slug)
 ALTER TABLE "clinics" ADD COLUMN "code" VARCHAR(10);
 
-WITH ranked AS (
-  SELECT
-    id,
-    left(rpad(upper(regexp_replace(slug, '[^a-zA-Z0-9]', '', 'g')), 2, 'X'), 10) AS base,
-    ROW_NUMBER() OVER (
-      PARTITION BY left(rpad(upper(regexp_replace(slug, '[^a-zA-Z0-9]', '', 'g')), 2, 'X'), 10)
-      ORDER BY created_at, id
-    ) AS rn
-  FROM "clinics"
-)
-UPDATE "clinics" c
-SET "code" = CASE
-  WHEN r.rn = 1 THEN r.base
-  ELSE left(r.base, 8) || lpad((r.rn - 1)::text, 2, '0')
+DO $$
+DECLARE
+  r RECORD;
+  base TEXT;
+  candidate TEXT;
+  digits TEXT;
+  tmp INTEGER;
+  n INTEGER;
+BEGIN
+  CREATE TEMP TABLE _used_clinic_codes (code VARCHAR(10) PRIMARY KEY) ON COMMIT DROP;
+
+  FOR r IN
+    SELECT id, slug
+    FROM "clinics"
+    ORDER BY created_at, id
+  LOOP
+    base := regexp_replace(upper(r.slug), '[^A-Z0-9]', '', 'g');
+    IF length(base) < 2 THEN
+      base := rpad(base, 2, 'X');
+    END IF;
+    base := left(base, 10);
+    candidate := base;
+    n := 1;
+
+    WHILE EXISTS (SELECT 1 FROM _used_clinic_codes WHERE code = candidate) LOOP
+      digits := '';
+      tmp := n;
+      WHILE tmp > 0 LOOP
+        digits := substr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ', (tmp % 36) + 1, 1) || digits;
+        tmp := tmp / 36;
+      END LOOP;
+      IF length(digits) = 1 THEN
+        digits := '0' || digits;
+      END IF;
+      IF length(digits) > 10 THEN
+        RAISE EXCEPTION 'exhausted clinic code suffixes for slug %', r.slug;
+      END IF;
+      candidate := left(base, 10 - length(digits)) || digits;
+      n := n + 1;
+    END LOOP;
+
+    INSERT INTO _used_clinic_codes (code) VALUES (candidate);
+    UPDATE "clinics" SET "code" = candidate WHERE id = r.id;
+  END LOOP;
 END
-FROM ranked r
-WHERE c.id = r.id;
+$$;
 
 ALTER TABLE "clinics" ALTER COLUMN "code" SET NOT NULL;
 
@@ -322,6 +351,11 @@ ALTER TABLE "notification_jobs"
   ADD CONSTRAINT "notification_jobs_max_attempts_positive" CHECK (max_attempts >= 1);
 
 -- Immutability triggers -------------------------------------------------------
+
+-- Lets SECURITY DEFINER triggers owned by the migration role read appointments
+-- under FORCE ROW LEVEL SECURITY even if the owner lacks SUPERUSER/BYPASSRLS.
+CREATE POLICY appointments_owner_select ON public.appointments
+  FOR SELECT TO CURRENT_USER USING (true);
 
 -- SECURITY DEFINER lets this inspect public.appointments even when called from
 -- platform scope (where tenant_isolation hides appointment rows).
