@@ -434,30 +434,30 @@ async function processOutboxForClinic(
       }
 
       if (failure === null) {
-        await db.tenant({ tenantId, userId: '' }, (tx) =>
+        const updated = await db.tenant({ tenantId, userId: '' }, (tx) =>
           tx.notificationJob.updateMany({
-            where: { id: job.id, tenantId, status: 'PROCESSING' },
+            where: { id: job.id, tenantId, status: 'PROCESSING', lockedAt: now, attempts: job.attempts },
             data: { status: 'SENT', processedAt: now, lockedAt: null, lastError: null },
           }),
         );
-        sentEvents += 1;
+        if (updated.count === 1) sentEvents += 1;
       } else if (job.attempts >= job.maxAttempts) {
-        await db.tenant({ tenantId, userId: '' }, (tx) =>
+        const updated = await db.tenant({ tenantId, userId: '' }, (tx) =>
           tx.notificationJob.updateMany({
-            where: { id: job.id, tenantId, status: 'PROCESSING' },
+            where: { id: job.id, tenantId, status: 'PROCESSING', lockedAt: now, attempts: job.attempts },
             data: { status: 'DEAD', lockedAt: null, lastError: failure },
           }),
         );
-        deadEvents += 1;
+        if (updated.count === 1) deadEvents += 1;
       } else {
         const nextRunAt = new Date(now.getTime() + computeOutboxBackoffMs(job.attempts));
-        await db.tenant({ tenantId, userId: '' }, (tx) =>
+        const updated = await db.tenant({ tenantId, userId: '' }, (tx) =>
           tx.notificationJob.updateMany({
-            where: { id: job.id, tenantId, status: 'PROCESSING' },
+            where: { id: job.id, tenantId, status: 'PROCESSING', lockedAt: now, attempts: job.attempts },
             data: { status: 'FAILED', lockedAt: null, lastError: failure, runAt: nextRunAt },
           }),
         );
-        failedEvents += 1;
+        if (updated.count === 1) failedEvents += 1;
       }
     }
 

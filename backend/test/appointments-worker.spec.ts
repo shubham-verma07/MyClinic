@@ -545,4 +545,35 @@ describe('appointment expiry & outbox worker', () => {
     expect(delivered).not.toContain(retryId);
     expect(delivered).not.toContain(exhaustedStaleId);
   });
+
+  it('does not overwrite a reclaimed outbox lease when a stalled worker finishes late', async () => {
+    const f = await setupFixture(true);
+    const jobId = randomUUID();
+    const t0 = new Date('2030-02-01T10:00:00.000Z');
+    const tReclaim = new Date(t0.getTime() + 6 * 60_000);
+    await h.owner.query(
+      `INSERT INTO notification_jobs (id, tenant_id, channel, template, event_type, status, payload, dedupe_key, run_at, attempts, max_attempts)
+       VALUES ($1, $2, 'INTERNAL', 'appointment.created', 'appointment.created', 'PENDING', '{}'::jsonb, $3, $4, 0, 3)`,
+      [jobId, f.clinic.id, uniq('lease-fence'), t0],
+    );
+
+    const lateTick = await runAppointmentWorkerTick(db, audit, outbox, {
+      now: t0,
+      deliver: async (job) => {
+        if (job.id === jobId) {
+          // Simulate Worker B reclaiming the lease after 5m while Worker A is still running.
+          await h.owner.query(
+            `UPDATE notification_jobs SET status = 'PROCESSING', locked_at = $2, attempts = 2 WHERE id = $1`,
+            [jobId, tReclaim],
+          );
+        }
+      },
+    });
+    expect(lateTick.sentEvents).toBe(0);
+
+    const row = (await h.owner.query('SELECT status, locked_at, attempts FROM notification_jobs WHERE id = $1', [jobId])).rows[0];
+    expect(row.status).toBe('PROCESSING');
+    expect(new Date(row.locked_at).getTime()).toBe(tReclaim.getTime());
+    expect(row.attempts).toBe(2);
+  });
 });
