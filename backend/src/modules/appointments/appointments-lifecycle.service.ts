@@ -40,9 +40,19 @@ export class AppointmentsLifecycleService {
 
   async approve(ctx: ClinicContext, id: string, idempotencyKey?: string) {
     const cipher = await this.crypto.forTenant(ctx);
-    const { body } = await this.db.tenant(ctx, (tx) =>
-      this.idempotency.run<ApproveResult>(tx, ctx.tenantId, 'appointments.approve', idempotencyKey, { id }, async () => {
-        const access = await actorAccessOf(tx, ctx);
+    const { body } = await this.db.tenant(ctx, async (tx) => {
+      // Authorize before reading idempotency_records so unauthorized callers cannot replay or probe keys.
+      const access = await actorAccessOf(tx, ctx);
+      const initial = await tx.appointment.findFirst({
+        where: { AND: [{ id, tenantId: ctx.tenantId }, appointmentScopeWhere(access)] },
+        select: { id: true, doctorProfile: { select: { membershipId: true } } },
+      });
+      if (!initial) throw AppError.notFound('Appointment');
+      if (!canApprove(access, initial.doctorProfile.membershipId)) {
+        throw AppError.forbidden('APPROVAL_FORBIDDEN', 'You do not have permission to decide this appointment.');
+      }
+
+      return this.idempotency.run<ApproveResult>(tx, ctx.tenantId, 'appointments.approve', idempotencyKey, { id }, async () => {
         const row = await this.lockAndRead(tx, ctx, access, id);
         if (!canApprove(access, row.doctorProfile.membershipId)) {
           throw AppError.forbidden('APPROVAL_FORBIDDEN', 'You do not have permission to decide this appointment.');
@@ -125,8 +135,8 @@ export class AppointmentsLifecycleService {
         });
 
         return { statusCode: 200, body: formatListRow(updated, cipher, access) };
-      }),
-    );
+      });
+    });
 
     if ('expired' in body && body.expired) {
       throw AppError.conflict('APPOINTMENT_EXPIRED', 'This appointment approval window has expired.');

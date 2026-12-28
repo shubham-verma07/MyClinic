@@ -177,6 +177,27 @@ describe('POST /appointments/:id/approve', () => {
     expect(reused.status).toBe(409);
     expect(reused.body.error.code).toBe('IDEMPOTENCY_KEY_REUSED');
 
+    // Unauthorized actors cannot replay or probe another actor's Idempotency-Key
+    const otherDocReplay = await f.otherDoctor.client.call('post', `/appointments/${appt.id}/approve`, undefined, {
+      'Idempotency-Key': key,
+    });
+    expect(otherDocReplay.status).toBe(404);
+    const otherDocProbe = await f.otherDoctor.client.call('post', `/appointments/${otherAppt.id}/approve`, undefined, {
+      'Idempotency-Key': key,
+    });
+    expect(otherDocProbe.status).toBe(404);
+
+    const dualReplay = await f.dualRole.client.call('post', `/appointments/${appt.id}/approve`, undefined, {
+      'Idempotency-Key': key,
+    });
+    expect(dualReplay.status).toBe(403);
+    expect(dualReplay.body.error.code).toBe('APPROVAL_FORBIDDEN');
+    const dualProbe = await f.dualRole.client.call('post', `/appointments/${otherAppt.id}/approve`, undefined, {
+      'Idempotency-Key': key,
+    });
+    expect(dualProbe.status).toBe(403);
+    expect(dualProbe.body.error.code).toBe('APPROVAL_FORBIDDEN');
+
     // Status log, outbox, audit
     const { rows: logs } = await h.owner.query(
       `SELECT from_status, to_status, actor_type FROM appointment_status_logs WHERE tenant_id = $1 AND appointment_id = $2 ORDER BY created_at`,
