@@ -69,7 +69,7 @@ const decryptPhone = (patient: { id: string; phoneEncrypted: Uint8Array | null }
 
 const maskPhone = (phone: string | null): string | null => (phone ? `••••${phone.slice(-4)}` : null);
 
-async function resolveAppointmentType(
+export async function resolveAppointmentType(
   tx: Tx,
   tenantId: string,
   rawCode?: string | null,
@@ -113,7 +113,7 @@ export const listSelect = {
 
 export type ListRow = Prisma.AppointmentGetPayload<{ select: typeof listSelect }>;
 
-const rescheduleSelect = {
+export const rescheduleSelect = {
   id: true,
   status: true,
   previousStatus: true,

@@ -522,3 +522,530 @@ describe('POST /appointments/:id/complete & /no-show', () => {
     expect((await f.admin.post(`/appointments/${readyComplete.id}/reject`, { reason: 'Late' })).body.error.code).toBe('INVALID_TRANSITION');
   });
 });
+
+describe('POST /appointments/:id/reschedule-request', () => {
+  it('honors reschedulePolicy NONE, APPROVAL, and DIRECT for doctors/patients and lets staff bypass NONE', async () => {
+    const f = await setupFixture();
+    const appt = await bookPending(f, f.doctor.id, f.main, at(MON, '10:00'));
+    expect((await f.admin.post(`/appointments/${appt.id}/approve`)).status).toBe(200);
+
+    // NONE: doctor and asPatient are blocked; admin/receptionist may still propose or swap directly
+    expect((await f.admin.patch('/scheduling-settings', { reschedulePolicy: 'NONE' })).status).toBe(200);
+    const docBlocked = await f.doctor.client.post(`/appointments/${appt.id}/reschedule-request`, {
+      branchId: f.second,
+      startsAt: at(TUE, '14:00'),
+      reason: 'Need afternoon',
+    });
+    expect(docBlocked.status).toBe(403);
+    expect(docBlocked.body.error.code).toBe('RESCHEDULE_DISABLED');
+
+    const patBlocked = await f.admin.post(`/appointments/${appt.id}/reschedule-request`, {
+      branchId: f.second,
+      startsAt: at(TUE, '14:00'),
+      asPatient: true,
+    });
+    expect(patBlocked.status).toBe(403);
+    expect(patBlocked.body.error.code).toBe('RESCHEDULE_DISABLED');
+
+    // Admin with branch restriction check: branchReception cannot move to second branch
+    const branchBlocked = await f.branchReception.post(`/appointments/${appt.id}/reschedule-request`, {
+      branchId: f.second,
+      startsAt: at(TUE, '14:00'),
+    });
+    expect(branchBlocked.status).toBe(404);
+
+    // Admin default under NONE creates a PENDING proposal
+    const adminProposal = await f.admin.post(`/appointments/${appt.id}/reschedule-request`, {
+      branchId: f.second,
+      startsAt: at(TUE, '14:00'),
+      reason: 'Clinic move',
+    });
+    expect(adminProposal.status).toBe(200);
+    expect(adminProposal.body.status).toBe('RESCHEDULE_REQUESTED');
+    expect(adminProposal.body.rescheduleRequest.status).toBe('PENDING');
+    expect(adminProposal.body.rescheduleRequest.previousStatus).toBe('CONFIRMED');
+    expect((await f.admin.post(`/appointments/${appt.id}/reject`, { reason: 'Undo' })).status).toBe(200);
+
+    // APPROVAL: doctor creates PENDING request + RESCHEDULE hold; original slot stays untouched
+    expect((await f.admin.patch('/scheduling-settings', { reschedulePolicy: 'APPROVAL', approvalExpiryMinutes: 20 })).status).toBe(200);
+    const pendingResched = await f.doctor.client.post(`/appointments/${appt.id}/reschedule-request`, {
+      branchId: f.second,
+      startsAt: at(TUE, '14:00'),
+      reason: 'Doctor asked',
+      direct: true, // Doctor cannot force direct under APPROVAL
+    });
+    expect(pendingResched.status).toBe(200);
+    expect(pendingResched.body.status).toBe('RESCHEDULE_REQUESTED');
+    expect(pendingResched.body.branch.id).toBe(f.main);
+    expect(new Date(pendingResched.body.startsAt).toISOString()).toBe(at(MON, '10:00'));
+    expect(pendingResched.body.rescheduleRequest).toMatchObject({
+      status: 'PENDING',
+      previousStatus: 'CONFIRMED',
+      initiatedByRole: 'DOCTOR',
+    });
+
+    const { rows: holds } = await h.owner.query(
+      `SELECT kind, branch_id, starts_at, expires_at FROM appointment_holds WHERE tenant_id = $1 AND appointment_id = $2`,
+      [f.clinic.id, appt.id],
+    );
+    expect(holds).toHaveLength(1);
+    expect(holds[0].kind).toBe('RESCHEDULE');
+    expect(holds[0].branch_id).toBe(f.second);
+    expect(new Date(holds[0].starts_at).toISOString()).toBe(at(TUE, '14:00'));
+
+    const { rows: reqJobs } = await h.owner.query(
+      `SELECT event_type FROM notification_jobs WHERE tenant_id = $1 AND payload->>'appointmentId' = $2`,
+      [f.clinic.id, appt.id],
+    );
+    expect(reqJobs.map((j) => j.event_type)).toContain('appointment.reschedule_requested');
+
+    // Rejecting restores CONFIRMED cleanly
+    const restored = await f.admin.post(`/appointments/${appt.id}/reject`, { reason: 'Keep Monday' });
+    expect(restored.status).toBe(200);
+    expect(restored.body.status).toBe('CONFIRMED');
+    expect(new Date(restored.body.startsAt).toISOString()).toBe(at(MON, '10:00'));
+
+    // DIRECT: doctor swaps atomically, increments rescheduleCount, records APPROVED request + status log + outbox
+    expect((await f.admin.patch('/scheduling-settings', { reschedulePolicy: 'DIRECT' })).status).toBe(200);
+    const directRes = await f.doctor.client.post(`/appointments/${appt.id}/reschedule-request`, {
+      branchId: f.second,
+      startsAt: at(TUE, '14:30'),
+      reason: 'Swapping directly',
+    });
+    expect(directRes.status).toBe(200);
+    expect(directRes.body.status).toBe('CONFIRMED');
+    expect(directRes.body.branch.id).toBe(f.second);
+    expect(new Date(directRes.body.startsAt).toISOString()).toBe(at(TUE, '14:30'));
+    expect(directRes.body.rescheduleCount).toBe(1);
+    expect(directRes.body.rescheduleRequest.status).toBe('APPROVED');
+    expect(new Date(directRes.body.rescheduleRequest.previousStartsAt).toISOString()).toBe(at(MON, '10:00'));
+    expect(new Date(directRes.body.rescheduleRequest.proposedStartsAt).toISOString()).toBe(at(TUE, '14:30'));
+
+    const { rows: directJobs } = await h.owner.query(
+      `SELECT event_type FROM notification_jobs WHERE tenant_id = $1 AND payload->>'appointmentId' = $2`,
+      [f.clinic.id, appt.id],
+    );
+    expect(directJobs.map((j) => j.event_type)).toContain('appointment.rescheduled');
+
+    // Admin with direct:false still proposes even when policy is DIRECT
+    const forcedPending = await f.admin.post(`/appointments/${appt.id}/reschedule-request`, {
+      branchId: f.main,
+      startsAt: at(MON, '11:00'),
+      direct: false,
+    });
+    expect(forcedPending.status).toBe(200);
+    expect(forcedPending.body.status).toBe('RESCHEDULE_REQUESTED');
+    expect(forcedPending.body.rescheduleRequest.status).toBe('PENDING');
+  });
+
+  it('enforces maxReschedulesPerAppointment and preserves existing appointmentType duration when omitted', async () => {
+    const f = await setupFixture();
+    const settingsRes = await f.admin.patch('/scheduling-settings', {
+      reschedulePolicy: 'DIRECT',
+      maxReschedulesPerAppointment: 1,
+      appointmentTypes: [{ code: 'LONG', label: 'Long Visit', durationMinutes: 60 }],
+    });
+    expect(settingsRes.status).toBe(200);
+
+    const booked = await f.reception.post('/appointments', {
+      doctorId: f.doctor.id,
+      branchId: f.main,
+      patientId: f.patient.id,
+      startsAt: at(MON, '10:00'),
+      appointmentType: 'LONG',
+    });
+    expect(booked.status).toBe(201);
+    expect((await f.admin.post(`/appointments/${booked.body.id}/approve`)).status).toBe(200);
+
+    // Reschedule without appointmentType keeps 60-minute duration
+    const first = await f.doctor.client.post(`/appointments/${booked.body.id}/reschedule-request`, {
+      branchId: f.second,
+      startsAt: at(TUE, '14:00'),
+    });
+    expect(first.status).toBe(200);
+    expect(first.body.rescheduleCount).toBe(1);
+    expect(new Date(first.body.endsAt).getTime() - new Date(first.body.startsAt).getTime()).toBe(60 * 60_000);
+    expect(first.body.appointmentType).toBe('LONG');
+
+    // Second reschedule hits MAX_RESCHEDULES_REACHED
+    const second = await f.admin.post(`/appointments/${booked.body.id}/reschedule-request`, {
+      branchId: f.main,
+      startsAt: at(MON, '11:00'),
+    });
+    expect(second.status).toBe(409);
+    expect(second.body.error.code).toBe('MAX_RESCHEDULES_REACHED');
+  });
+
+  it('rejects unknown appointmentType, inactive/taken target slots, and invalid status transitions', async () => {
+    const f = await setupFixture();
+    const appt = await bookPending(f, f.doctor.id, f.main, at(MON, '10:00'));
+    const blocker = await bookPending(f, f.doctor.id, f.main, at(MON, '10:30'));
+
+    const unknownType = await f.admin.post(`/appointments/${appt.id}/reschedule-request`, {
+      branchId: f.main,
+      startsAt: at(MON, '11:00'),
+      appointmentType: 'NOPE',
+    });
+    expect(unknownType.status).toBe(400);
+
+    const taken = await f.admin.post(`/appointments/${appt.id}/reschedule-request`, {
+      branchId: f.main,
+      startsAt: at(MON, '10:30'),
+    });
+    expect(taken.status).toBe(409);
+    expect(taken.body.error.code).toBe('SLOT_TAKEN');
+
+    expect((await f.admin.post(`/appointments/${blocker.id}/reject`, { reason: 'Done' })).status).toBe(200);
+    const fromTerminal = await f.admin.post(`/appointments/${blocker.id}/reschedule-request`, {
+      branchId: f.main,
+      startsAt: at(MON, '11:00'),
+    });
+    expect(fromTerminal.status).toBe(409);
+    expect(fromTerminal.body.error.code).toBe('INVALID_TRANSITION');
+  });
+});
+
+describe('POST /appointments/:id/suggest-alternative & /approve-reschedule', () => {
+  it('suggests alternative from PENDING_APPROVAL (pausing approvalExpiresAt) and CONFIRMED, and restores properly on reject', async () => {
+    const f = await setupFixture();
+    expect((await f.admin.patch('/scheduling-settings', { approvalExpiryMinutes: 25 })).status).toBe(200);
+
+    const pending = await bookPending(f, f.doctor.id, f.main, at(MON, '10:00'));
+    const originalExpiry = pending.approvalExpiresAt;
+    const confirmed = await bookPending(f, f.doctor.id, f.main, at(MON, '10:30'));
+    expect((await f.admin.post(`/appointments/${confirmed.id}/approve`)).status).toBe(200);
+
+    // Pure receptionist and dual-role without approvesAppointments are blocked
+    expect((await f.reception.post(`/appointments/${pending.id}/suggest-alternative`, {
+      branchId: f.second,
+      startsAt: at(TUE, '14:00'),
+    })).status).toBe(403);
+    expect((await f.dualRole.client.post(`/appointments/${pending.id}/suggest-alternative`, {
+      branchId: f.second,
+      startsAt: at(TUE, '14:00'),
+    })).status).toBe(403);
+
+    // Suggest on PENDING_APPROVAL pauses approvalExpiresAt unchanged
+    const altPending = await f.doctor.client.post(`/appointments/${pending.id}/suggest-alternative`, {
+      branchId: f.second,
+      startsAt: at(TUE, '14:00'),
+      reason: 'Can do Tuesday',
+    });
+    expect(altPending.status).toBe(200);
+    expect(altPending.body.status).toBe('RESCHEDULE_REQUESTED');
+    expect(altPending.body.approvalExpiresAt).toBe(originalExpiry);
+    expect(altPending.body.rescheduleRequest.previousStatus).toBe('PENDING_APPROVAL');
+    expect(altPending.body.rescheduleRequest.expiresAt).toBeTruthy();
+
+    // Rejecting while original deadline is still in the future restores PENDING_APPROVAL
+    const backToPending = await f.approverReception.post(`/appointments/${pending.id}/reject`, {
+      reason: 'Patient prefers Monday',
+    });
+    expect(backToPending.status).toBe(200);
+    expect(backToPending.body.status).toBe('PENDING_APPROVAL');
+    expect(backToPending.body.approvalExpiresAt).toBe(originalExpiry);
+    expect(new Date(backToPending.body.startsAt).toISOString()).toBe(at(MON, '10:00'));
+
+    // Review Focus #1: suggest on CONFIRMED and reject restores CONFIRMED with original slot intact
+    const altConfirmed = await f.doctor.client.post(`/appointments/${confirmed.id}/suggest-alternative`, {
+      branchId: f.second,
+      startsAt: at(TUE, '14:30'),
+      reason: 'Shift later',
+    });
+    expect(altConfirmed.status).toBe(200);
+    expect(altConfirmed.body.status).toBe('RESCHEDULE_REQUESTED');
+    expect(altConfirmed.body.rescheduleRequest.previousStatus).toBe('CONFIRMED');
+
+    const backToConfirmed = await f.admin.post(`/appointments/${confirmed.id}/reject`, {
+      reason: 'Patient declined move',
+    });
+    expect(backToConfirmed.status).toBe(200);
+    expect(backToConfirmed.body.status).toBe('CONFIRMED');
+    expect(backToConfirmed.body.branch.id).toBe(f.main);
+    expect(new Date(backToConfirmed.body.startsAt).toISOString()).toBe(at(MON, '10:30'));
+    expect(backToConfirmed.body.rescheduleCount).toBe(0);
+  });
+
+  it('approves reschedule with auth-before-idempotency, swaps slot, preserves history, and increments rescheduleCount', async () => {
+    const f = await setupFixture();
+    const appt = await bookPending(f, f.doctor.id, f.main, at(MON, '10:00'));
+    const otherAppt = await bookPending(f, f.doctor.id, f.main, at(MON, '10:30'));
+    expect((await f.admin.post(`/appointments/${appt.id}/approve`)).status).toBe(200);
+
+    const suggested = await f.doctor.client.post(`/appointments/${appt.id}/suggest-alternative`, {
+      branchId: f.second,
+      startsAt: at(TUE, '14:00'),
+      reason: 'Clinic shift',
+    });
+    expect(suggested.status).toBe(200);
+
+    const key = `approve-resched-${randomUUID()}`;
+    const approved = await f.approverReception.call(
+      'post',
+      `/appointments/${appt.id}/approve-reschedule`,
+      { note: 'Accepted by patient' },
+      { 'Idempotency-Key': key },
+    );
+    expect(approved.status).toBe(200);
+    expect(approved.body).toMatchObject({
+      id: appt.id,
+      status: 'CONFIRMED',
+      rescheduleCount: 1,
+      approvalExpiresAt: null,
+      branch: { id: f.second },
+      patient: { id: f.patient.id, phone: '••••3210' },
+    });
+    expect(new Date(approved.body.startsAt).toISOString()).toBe(at(TUE, '14:00'));
+
+    // Idempotent replay returns same body without storing plaintext phone
+    const replay = await f.approverReception.call(
+      'post',
+      `/appointments/${appt.id}/approve-reschedule`,
+      { note: 'Accepted by patient' },
+      { 'Idempotency-Key': key },
+    );
+    expect(replay.status).toBe(200);
+    expect(replay.body.decidedAt).toBe(approved.body.decidedAt);
+
+    const { rows: idemRows } = await h.owner.query(
+      `SELECT response_body FROM idempotency_records WHERE tenant_id = $1 AND scope = 'appointments.approve_reschedule' AND idempotency_key = $2`,
+      [f.clinic.id, key],
+    );
+    expect(idemRows).toHaveLength(1);
+    expect(JSON.stringify(idemRows[0].response_body)).not.toContain('9876543210');
+
+    // Reusing key on another appointment fails with IDEMPOTENCY_KEY_REUSED
+    const reused = await f.approverReception.call(
+      'post',
+      `/appointments/${otherAppt.id}/approve-reschedule`,
+      { note: 'Accepted by patient' },
+      { 'Idempotency-Key': key },
+    );
+    expect(reused.status).toBe(409);
+    expect(reused.body.error.code).toBe('IDEMPOTENCY_KEY_REUSED');
+
+    // Auth-before-idempotency: unauthorized actors cannot replay or probe keys
+    const otherDocReplay = await f.otherDoctor.client.call(
+      'post',
+      `/appointments/${appt.id}/approve-reschedule`,
+      { note: 'Accepted by patient' },
+      { 'Idempotency-Key': key },
+    );
+    expect(otherDocReplay.status).toBe(404);
+    // dualRole is scoped to main branch; appt moved to second, so replay is scoped out (404)
+    const dualReplay = await f.dualRole.client.call(
+      'post',
+      `/appointments/${appt.id}/approve-reschedule`,
+      { note: 'Accepted by patient' },
+      { 'Idempotency-Key': key },
+    );
+    expect(dualReplay.status).toBe(404);
+    // otherAppt remains on main branch, so dualRole sees it and is denied by canApprove (403)
+    const dualProbe = await f.dualRole.client.call(
+      'post',
+      `/appointments/${otherAppt.id}/approve-reschedule`,
+      { note: 'Accepted by patient' },
+      { 'Idempotency-Key': key },
+    );
+    expect(dualProbe.status).toBe(403);
+    expect(dualProbe.body.error.code).toBe('APPROVAL_FORBIDDEN');
+
+    // Hold released, history preserved, outbox & audit written
+    const { rows: holds } = await h.owner.query(
+      `SELECT id FROM appointment_holds WHERE tenant_id = $1 AND appointment_id = $2`,
+      [f.clinic.id, appt.id],
+    );
+    expect(holds).toHaveLength(0);
+
+    const history = await f.admin.get(`/appointments/${appt.id}/history`);
+    expect(history.status).toBe(200);
+    expect(history.body.rescheduleRequests).toHaveLength(1);
+    expect(history.body.rescheduleRequests[0].status).toBe('APPROVED');
+    expect(new Date(history.body.rescheduleRequests[0].previousStartsAt).toISOString()).toBe(at(MON, '10:00'));
+    expect(new Date(history.body.rescheduleRequests[0].proposedStartsAt).toISOString()).toBe(at(TUE, '14:00'));
+    expect(history.body.statusLogs.at(-1).metadata).toMatchObject({
+      previousBranchId: f.main,
+      previousStartsAt: at(MON, '10:00'),
+      newBranchId: f.second,
+      newStartsAt: at(TUE, '14:00'),
+    });
+
+    const { rows: jobs } = await h.owner.query(
+      `SELECT event_type FROM notification_jobs WHERE tenant_id = $1 AND payload->>'appointmentId' = $2`,
+      [f.clinic.id, appt.id],
+    );
+    expect(jobs.map((j) => j.event_type)).toContain('appointment.rescheduled');
+  });
+
+  it('handles expired reschedule requests by restoring CONFIRMED or expiring lapsed PENDING_APPROVAL inline', async () => {
+    const f = await setupFixture();
+
+    // Case 1: previousStatus CONFIRMED -> restores CONFIRMED, request CANCELLED, returns 409 RESCHEDULE_EXPIRED
+    const confirmed = await bookPending(f, f.doctor.id, f.main, at(MON, '10:00'));
+    expect((await f.admin.post(`/appointments/${confirmed.id}/approve`)).status).toBe(200);
+    const sug1 = await f.doctor.client.post(`/appointments/${confirmed.id}/suggest-alternative`, {
+      branchId: f.second,
+      startsAt: at(TUE, '14:00'),
+    });
+    expect(sug1.status).toBe(200);
+    await h.owner.query(
+      `UPDATE appointment_reschedule_requests SET expires_at = now() - interval '1 minute' WHERE id = $1`,
+      [sug1.body.rescheduleRequest.id],
+    );
+
+    const exp1 = await f.admin.post(`/appointments/${confirmed.id}/approve-reschedule`);
+    expect(exp1.status).toBe(409);
+    expect(exp1.body.error.code).toBe('RESCHEDULE_EXPIRED');
+
+    const { rows: [cRow] } = await h.owner.query(`SELECT status, starts_at FROM appointments WHERE id = $1`, [confirmed.id]);
+    expect(cRow.status).toBe('CONFIRMED');
+    expect(new Date(cRow.starts_at).toISOString()).toBe(at(MON, '10:00'));
+    const { rows: [r1] } = await h.owner.query(
+      `SELECT status FROM appointment_reschedule_requests WHERE id = $1`,
+      [sug1.body.rescheduleRequest.id],
+    );
+    expect(r1.status).toBe('CANCELLED');
+    const { rows: holds1 } = await h.owner.query(`SELECT id FROM appointment_holds WHERE appointment_id = $1`, [confirmed.id]);
+    expect(holds1).toHaveLength(0);
+
+    // Case 2: previousStatus PENDING_APPROVAL whose approvalExpiresAt also lapsed -> EXPIRED inline
+    const pending = await bookPending(f, f.doctor.id, f.main, at(MON, '10:30'));
+    const sug2 = await f.doctor.client.post(`/appointments/${pending.id}/suggest-alternative`, {
+      branchId: f.second,
+      startsAt: at(TUE, '14:30'),
+    });
+    expect(sug2.status).toBe(200);
+    await h.owner.query(
+      `UPDATE appointment_reschedule_requests SET expires_at = now() - interval '1 minute' WHERE id = $1`,
+      [sug2.body.rescheduleRequest.id],
+    );
+    await h.owner.query(
+      `UPDATE appointments SET approval_expires_at = now() - interval '1 minute' WHERE id = $1`,
+      [pending.id],
+    );
+
+    const exp2 = await f.admin.post(`/appointments/${pending.id}/approve-reschedule`);
+    expect(exp2.status).toBe(409);
+    expect(exp2.body.error.code).toBe('RESCHEDULE_EXPIRED');
+
+    const { rows: [pRow] } = await h.owner.query(
+      `SELECT status, approval_expires_at FROM appointments WHERE id = $1`,
+      [pending.id],
+    );
+    expect(pRow.status).toBe('EXPIRED');
+    expect(pRow.approval_expires_at).toBeNull();
+    const { rows: expJobs } = await h.owner.query(
+      `SELECT event_type FROM notification_jobs WHERE tenant_id = $1 AND payload->>'appointmentId' = $2`,
+      [f.clinic.id, pending.id],
+    );
+    expect(expJobs.map((j) => j.event_type)).toContain('appointment.expired');
+  });
+
+  it('returns 409 SLOT_CONFLICT when leave overtakes the proposed reschedule slot before approval', async () => {
+    const f = await setupFixture();
+    const appt = await bookPending(f, f.doctor.id, f.main, at(MON, '10:00'));
+    const sug = await f.doctor.client.post(`/appointments/${appt.id}/suggest-alternative`, {
+      branchId: f.second,
+      startsAt: at(TUE, '14:00'),
+    });
+    expect(sug.status).toBe(200);
+
+    const leave = await f.admin.post(`/doctors/${f.doctor.id}/leaves`, {
+      duration: 'FULL_DAY',
+      category: 'PERSONAL',
+      startDate: TUE,
+      endDate: TUE,
+    });
+    expect(leave.status).toBe(201);
+
+    const res = await f.admin.post(`/appointments/${appt.id}/approve-reschedule`);
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('SLOT_CONFLICT');
+    expect(res.body.error.message.toLowerCase()).toContain('leave');
+  });
+});
+
+describe('POST /appointments/:id/cancel', () => {
+  it('validates reason and scope, enforces patientCancelCutoffMinutes, releases holds, records cancellation, never deletes row', async () => {
+    const f = await setupFixture();
+    expect((await f.admin.patch('/scheduling-settings', { patientCancelCutoffMinutes: 120 })).status).toBe(200);
+
+    const pending = await bookPending(f, f.doctor.id, f.main, at(MON, '10:00'));
+    const confirmed = await bookPending(f, f.doctor.id, f.second, at(TUE, '14:00'));
+    expect((await f.admin.post(`/appointments/${confirmed.id}/approve`)).status).toBe(200);
+    const sug = await f.doctor.client.post(`/appointments/${confirmed.id}/suggest-alternative`, {
+      branchId: f.main,
+      startsAt: at(MON, '11:00'),
+    });
+    expect(sug.status).toBe(200);
+
+    // Reason required & scope enforced
+    expect((await f.admin.post(`/appointments/${pending.id}/cancel`, {})).status).toBe(400);
+    expect((await f.admin.post(`/appointments/${pending.id}/cancel`, { reason: '   ' })).status).toBe(400);
+    expect((await f.otherDoctor.client.post(`/appointments/${pending.id}/cancel`, { reason: 'Nope' })).status).toBe(404);
+    expect((await f.branchReception.post(`/appointments/${confirmed.id}/cancel`, { reason: 'Nope' })).status).toBe(404);
+
+    // Move pending start time inside the 120-minute patient cancellation cutoff
+    await h.owner.query(
+      `UPDATE appointments SET starts_at = now() + interval '60 minutes', ends_at = now() + interval '90 minutes' WHERE id = $1`,
+      [pending.id],
+    );
+    const blocked = await f.reception.post(`/appointments/${pending.id}/cancel`, {
+      reason: 'Patient changed mind',
+      asPatient: true,
+    });
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.error.code).toBe('CANCEL_CUTOFF_PASSED');
+
+    // Staff cancellation bypasses patient cutoff
+    const pendingCancelled = await f.reception.post(`/appointments/${pending.id}/cancel`, {
+      reason: 'Clinic cancelled',
+    });
+    expect(pendingCancelled.status).toBe(200);
+    expect(pendingCancelled.body).toMatchObject({
+      id: pending.id,
+      status: 'CANCELLED',
+      approvalExpiresAt: null,
+      cancellationReason: 'Clinic cancelled',
+    });
+
+    // Cancelling RESCHEDULE_REQUESTED (as patient, far future > cutoff) releases hold and marks pending request CANCELLED
+    const reschedCancelled = await f.doctor.client.post(`/appointments/${confirmed.id}/cancel`, {
+      reason: 'Patient travelling',
+      asPatient: true,
+    });
+    expect(reschedCancelled.status).toBe(200);
+    expect(reschedCancelled.body.status).toBe('CANCELLED');
+    expect(reschedCancelled.body.cancelledAt).toBeTruthy();
+
+    const { rows: holds } = await h.owner.query(`SELECT id FROM appointment_holds WHERE appointment_id = $1`, [confirmed.id]);
+    expect(holds).toHaveLength(0);
+    const { rows: [reqRow] } = await h.owner.query(
+      `SELECT status FROM appointment_reschedule_requests WHERE id = $1`,
+      [sug.body.rescheduleRequest.id],
+    );
+    expect(reqRow.status).toBe('CANCELLED');
+
+    const { rows: [cancelRow] } = await h.owner.query(
+      `SELECT cancelled_by_role, reason FROM appointment_cancellations WHERE tenant_id = $1 AND appointment_id = $2`,
+      [f.clinic.id, confirmed.id],
+    );
+    expect(cancelRow).toEqual({ cancelled_by_role: 'PATIENT', reason: 'Patient travelling' });
+
+    const { rows: [stillThere] } = await h.owner.query(`SELECT id, status FROM appointments WHERE id = $1`, [confirmed.id]);
+    expect(stillThere).toEqual({ id: confirmed.id, status: 'CANCELLED' });
+
+    const { rows: jobs } = await h.owner.query(
+      `SELECT event_type, payload FROM notification_jobs WHERE tenant_id = $1 AND payload->>'appointmentId' = $2`,
+      [f.clinic.id, confirmed.id],
+    );
+    expect(jobs.map((j) => j.event_type)).toContain('appointment.cancelled');
+    expect(JSON.stringify(jobs)).not.toContain('9876543210');
+    expect(JSON.stringify(jobs)).not.toContain('Patient travelling');
+
+    // Terminal state refuses subsequent cancel
+    const again = await f.admin.post(`/appointments/${confirmed.id}/cancel`, { reason: 'Again' });
+    expect(again.status).toBe(409);
+    expect(again.body.error.code).toBe('INVALID_TRANSITION');
+  });
+});

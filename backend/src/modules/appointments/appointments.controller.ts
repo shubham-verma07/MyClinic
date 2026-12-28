@@ -6,8 +6,9 @@ import { CurrentClinic, RequirePermission } from '../../common/access.js';
 import type { ClinicContext } from '../../common/access.js';
 import { AppointmentsLifecycleService } from './appointments-lifecycle.service.js';
 import {
-  AppointmentAvailabilityQuery, AppointmentListQuery, AppointmentSummaryQuery, CreateAppointmentDto,
-  CreateHoldDto, PendingApprovalQuery, RejectAppointmentDto,
+  AppointmentAvailabilityQuery, AppointmentListQuery, AppointmentSummaryQuery, ApproveRescheduleDto,
+  CancelAppointmentDto, CreateAppointmentDto, CreateHoldDto, PendingApprovalQuery, RejectAppointmentDto,
+  RescheduleRequestDto, SuggestAlternativeDto,
 } from './appointments.dto.js';
 import { AppointmentsService } from './appointments.service.js';
 
@@ -126,5 +127,55 @@ export class AppointmentsController {
   @ApiOperation({ summary: 'Mark a started confirmed appointment as no-show' })
   noShow(@CurrentClinic() ctx: ClinicContext, @Id() id: string) {
     return this.lifecycle.noShow(ctx, id);
+  }
+
+  @Post(':id/reschedule-request')
+  @HttpCode(200)
+  @RequirePermission('appointment:read')
+  @ApiOperation({ summary: 'Request or directly perform a reschedule according to role and clinic policy' })
+  rescheduleRequest(
+    @CurrentClinic() ctx: ClinicContext,
+    @Id() id: string,
+    @Body() dto: RescheduleRequestDto,
+  ) {
+    return this.lifecycle.rescheduleRequest(ctx, id, dto);
+  }
+
+  @Post(':id/suggest-alternative')
+  @HttpCode(200)
+  @RequirePermission('appointment:approve')
+  @ApiOperation({ summary: 'Suggest an alternative slot for a pending or confirmed appointment' })
+  suggestAlternative(
+    @CurrentClinic() ctx: ClinicContext,
+    @Id() id: string,
+    @Body() dto: SuggestAlternativeDto,
+  ) {
+    return this.lifecycle.suggestAlternative(ctx, id, dto);
+  }
+
+  @Post(':id/approve-reschedule')
+  @HttpCode(200)
+  @RequirePermission('appointment:approve')
+  @ApiOperation({ summary: 'Approve a pending reschedule request and swap the appointment slot' })
+  @ApiHeader({ name: 'Idempotency-Key', required: false, description: 'Replay-protection key (max 128 chars)' })
+  approveReschedule(
+    @CurrentClinic() ctx: ClinicContext,
+    @Id() id: string,
+    @Body() dto?: ApproveRescheduleDto,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.lifecycle.approveReschedule(ctx, id, dto ?? {}, idempotencyKey);
+  }
+
+  @Post(':id/cancel')
+  @HttpCode(200)
+  @RequirePermission('appointment:read')
+  @ApiOperation({ summary: 'Cancel an appointment with a required reason (never deletes the row)' })
+  cancel(
+    @CurrentClinic() ctx: ClinicContext,
+    @Id() id: string,
+    @Body() dto: CancelAppointmentDto,
+  ) {
+    return this.lifecycle.cancel(ctx, id, dto);
   }
 }

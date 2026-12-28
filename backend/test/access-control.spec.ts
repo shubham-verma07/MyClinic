@@ -33,12 +33,15 @@ const DOCTOR_OWN = new Set([
   'post /doctors/{id}/leaves', 'patch /doctors/{id}/leaves/{leaveId}', 'delete /doctors/{id}/leaves/{leaveId}',
   'post /appointments/{id}/approve', 'post /appointments/{id}/reject',
   'post /appointments/{id}/complete', 'post /appointments/{id}/no-show',
+  'post /appointments/{id}/reschedule-request', 'post /appointments/{id}/suggest-alternative',
+  'post /appointments/{id}/approve-reschedule', 'post /appointments/{id}/cancel',
 ]);
 const RECEPTION_WRITABLE = new Set([
   'post /clinic/patients', 'patch /clinic/patients/{id}', 'post /clinic/patients/{id}/consents',
   'post /clinic/patients/{id}/erasure-requests',
   'post /appointments', 'post /appointments/holds', 'delete /appointments/holds/{id}',
   'post /appointments/{id}/complete', 'post /appointments/{id}/no-show',
+  'post /appointments/{id}/reschedule-request', 'post /appointments/{id}/cancel',
 ]);
 const key = (r: { method: string; path: string }) => `${r.method} ${r.path}`;
 const concrete = (path: string) => path.replace(/\{\w+\}/g, '00000000-0000-4000-8000-000000000000');

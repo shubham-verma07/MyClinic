@@ -10,16 +10,29 @@ import { OutboxService } from '../notifications/outbox.service.js';
 import { AvailabilityService } from '../scheduling/availability.service.js';
 import { conflictOf, planDay } from '../scheduling/engine.js';
 import { loadRules, lockDoctor, timezoneOf } from '../scheduling/rules.js';
+import { settingsOf, type SchedulingRules } from '../scheduling/settings.js';
 import { localDay } from '../scheduling/time.js';
 import {
-  actorAccessOf, appointmentScopeWhere, canApprove, canManage, type AppointmentActorAccess,
+  actorAccessOf, appointmentScopeWhere, assertBranchAllowed, canApprove, canManage, type AppointmentActorAccess,
 } from './appointment-visibility.js';
-import type { RejectAppointmentDto } from './appointments.dto.js';
+import type {
+  ApproveRescheduleDto, CancelAppointmentDto, RejectAppointmentDto, RescheduleRequestDto, SuggestAlternativeDto,
+} from './appointments.dto.js';
 import { APPOINTMENT_TRANSITIONS } from './appointments.port.js';
-import { formatListRow, listSelect, type ListRow } from './appointments.service.js';
+import {
+  formatListRow, listSelect, rescheduleSelect, resolveAppointmentType, rethrowSlotError, type ListRow,
+} from './appointments.service.js';
 import { IdempotencyService } from './idempotency.service.js';
 
 type ApproveResult = { expired: true } | ReturnType<typeof formatListRow>;
+type ApproveRescheduleResult = { rescheduleExpired: true } | ReturnType<typeof formatListRow>;
+
+function actorRoleOf(access: AppointmentActorAccess, asPatient?: boolean): string {
+  if (asPatient) return 'PATIENT';
+  if (access.roles.includes('CLINIC_ADMIN')) return 'CLINIC_ADMIN';
+  if (access.roles.includes('RECEPTIONIST')) return 'RECEPTIONIST';
+  return 'DOCTOR';
+}
 
 function assertTransition(from: AppointmentStatus, to: AppointmentStatus): void {
   if (!APPOINTMENT_TRANSITIONS[from].includes(to)) {
@@ -311,6 +324,674 @@ export class AppointmentsLifecycleService {
     return this.markOutcome(ctx, id, 'NO_SHOW');
   }
 
+  async rescheduleRequest(ctx: ClinicContext, id: string, dto: RescheduleRequestDto) {
+    const cipher = await this.crypto.forTenant(ctx);
+    return this.db.tenant(ctx, async (tx) => {
+      const access = await actorAccessOf(tx, ctx);
+      const row = await this.lockAndRead(tx, ctx, access, id);
+      if (row.status !== 'PENDING_APPROVAL' && row.status !== 'CONFIRMED') {
+        throw AppError.conflict('INVALID_TRANSITION', `Cannot reschedule an appointment in status ${row.status}.`);
+      }
+
+      const { settings, appointmentType, durationMinutes } = await this.resolveTargetBranchAndDuration(
+        tx,
+        ctx.tenantId,
+        access,
+        row,
+        dto.branchId,
+        dto.appointmentType,
+      );
+
+      if (row.rescheduleCount >= settings.maxReschedulesPerAppointment) {
+        throw AppError.conflict(
+          'MAX_RESCHEDULES_REACHED',
+          `This appointment has already reached the maximum of ${settings.maxReschedulesPerAppointment} reschedule(s).`,
+        );
+      }
+
+      const isPrivileged = !dto.asPatient && (
+        access.roles.includes('CLINIC_ADMIN') || access.roles.includes('RECEPTIONIST')
+      );
+      if (!isPrivileged && settings.reschedulePolicy === 'NONE') {
+        throw AppError.forbidden('RESCHEDULE_DISABLED', 'Rescheduling is disabled by clinic policy.');
+      }
+
+      const applyDirectly = isPrivileged
+        ? (dto.direct === true || (dto.direct === undefined && settings.reschedulePolicy === 'DIRECT'))
+        : settings.reschedulePolicy === 'DIRECT';
+
+      const initiatedByRole = actorRoleOf(access, dto.asPatient);
+      if (!applyDirectly) {
+        return this.createPendingReschedule(tx, ctx, cipher, access, row, settings, {
+          branchId: dto.branchId,
+          startsAt: new Date(dto.startsAt),
+          durationMinutes,
+          reason: dto.reason ?? null,
+          initiatedByRole,
+          action: 'reschedule_requested',
+        });
+      }
+
+      const now = new Date();
+      await tx.appointmentHold.deleteMany({
+        where: { tenantId: ctx.tenantId, doctorProfileId: row.doctorProfile.id, expiresAt: { lte: now } },
+      });
+
+      const slot = await this.availabilityService.assertFree(tx, ctx.tenantId, {
+        doctorId: row.doctorProfile.id,
+        branchId: dto.branchId,
+        startsAt: new Date(dto.startsAt),
+        durationMinutes,
+        excludeAppointmentId: row.id,
+      });
+
+      // Remove any open holds belonging to this appointment before moving it so no orphan hold remains.
+      await tx.appointmentHold.deleteMany({
+        where: { tenantId: ctx.tenantId, appointmentId: row.id },
+      });
+
+      const rescheduleRequest = await tx.appointmentRescheduleRequest.create({
+        data: {
+          tenantId: ctx.tenantId,
+          appointmentId: row.id,
+          status: 'APPROVED',
+          previousStatus: row.status,
+          initiatedByRole,
+          requestedBy: ctx.membershipId,
+          previousBranchId: row.branch.id,
+          previousStartsAt: row.startsAt,
+          previousEndsAt: row.endsAt,
+          proposedBranchId: slot.branchId,
+          proposedStartsAt: slot.startsAt,
+          proposedEndsAt: slot.endsAt,
+          holdId: null,
+          reason: dto.reason ?? null,
+          decidedBy: ctx.membershipId,
+          decidedAt: now,
+          decisionNote: null,
+          expiresAt: null,
+        },
+        select: rescheduleSelect,
+      });
+
+      const updated = await tx.appointment
+        .update({
+          where: { id: row.id },
+          data: {
+            branchId: slot.branchId,
+            startsAt: slot.startsAt,
+            endsAt: slot.endsAt,
+            ...(dto.appointmentType !== undefined ? { appointmentType } : {}),
+            status: 'CONFIRMED',
+            rescheduleCount: { increment: 1 },
+            approvalExpiresAt: null,
+            decidedBy: ctx.membershipId,
+            decidedAt: now,
+          },
+          select: listSelect,
+        })
+        .catch(rethrowSlotError);
+
+      const statusLog = await tx.appointmentStatusLog.create({
+        data: {
+          tenantId: ctx.tenantId,
+          appointmentId: row.id,
+          fromStatus: row.status,
+          toStatus: 'CONFIRMED',
+          actorType: 'USER',
+          actorId: ctx.userId,
+          actorName: ctx.name,
+          reason: dto.reason ?? null,
+          metadata: {
+            action: 'rescheduled',
+            rescheduleRequestId: rescheduleRequest.id,
+            direct: true,
+            previousBranchId: row.branch.id,
+            previousStartsAt: row.startsAt.toISOString(),
+            previousEndsAt: row.endsAt.toISOString(),
+            newBranchId: slot.branchId,
+            newStartsAt: slot.startsAt.toISOString(),
+            newEndsAt: slot.endsAt.toISOString(),
+          },
+        },
+      });
+      await this.outbox.enqueueAppointmentEvent(tx, {
+        tenantId: ctx.tenantId,
+        appointmentId: row.id,
+        statusLogId: statusLog.id,
+        eventType: 'appointment.rescheduled',
+        metadata: {
+          branchId: updated.branch.id,
+          doctorProfileId: updated.doctorProfile.id,
+          appointmentNumber: updated.appointmentNumber,
+          status: 'CONFIRMED',
+          fromStatus: row.status,
+          rescheduleRequestId: rescheduleRequest.id,
+        },
+      });
+      await this.audit.record(tx, ctx, {
+        action: 'appointment.rescheduled',
+        entityType: 'appointment',
+        entityId: row.id,
+        tenantId: ctx.tenantId,
+        metadata: {
+          appointmentNumber: updated.appointmentNumber,
+          fromStatus: row.status,
+          toStatus: 'CONFIRMED',
+          rescheduleRequestId: rescheduleRequest.id,
+          direct: true,
+        },
+      });
+
+      return { ...formatListRow(updated, cipher, access), rescheduleRequest };
+    });
+  }
+
+  async suggestAlternative(ctx: ClinicContext, id: string, dto: SuggestAlternativeDto) {
+    const cipher = await this.crypto.forTenant(ctx);
+    return this.db.tenant(ctx, async (tx) => {
+      const access = await actorAccessOf(tx, ctx);
+      const row = await this.lockAndRead(tx, ctx, access, id);
+      if (!canApprove(access, row.doctorProfile.membershipId)) {
+        throw AppError.forbidden('APPROVAL_FORBIDDEN', 'You do not have permission to suggest an alternative for this appointment.');
+      }
+      if (row.status !== 'PENDING_APPROVAL' && row.status !== 'CONFIRMED') {
+        throw AppError.conflict('INVALID_TRANSITION', `Cannot suggest an alternative for an appointment in status ${row.status}.`);
+      }
+
+      const { settings, durationMinutes } = await this.resolveTargetBranchAndDuration(
+        tx,
+        ctx.tenantId,
+        access,
+        row,
+        dto.branchId,
+        dto.appointmentType,
+      );
+
+      return this.createPendingReschedule(tx, ctx, cipher, access, row, settings, {
+        branchId: dto.branchId,
+        startsAt: new Date(dto.startsAt),
+        durationMinutes,
+        reason: dto.reason ?? null,
+        initiatedByRole: actorRoleOf(access),
+        action: 'alternative_suggested',
+      });
+    });
+  }
+
+  async approveReschedule(ctx: ClinicContext, id: string, dto: ApproveRescheduleDto, idempotencyKey?: string) {
+    const cipher = await this.crypto.forTenant(ctx);
+    const note = dto.note ?? null;
+    const { body } = await this.db.tenant(ctx, async (tx) => {
+      // Authorize before reading idempotency_records so unauthorized callers cannot replay or probe keys.
+      const access = await actorAccessOf(tx, ctx);
+      const initial = await tx.appointment.findFirst({
+        where: { AND: [{ id, tenantId: ctx.tenantId }, appointmentScopeWhere(access)] },
+        select: { id: true, doctorProfile: { select: { membershipId: true } } },
+      });
+      if (!initial) throw AppError.notFound('Appointment');
+      if (!canApprove(access, initial.doctorProfile.membershipId)) {
+        throw AppError.forbidden('APPROVAL_FORBIDDEN', 'You do not have permission to decide this appointment.');
+      }
+
+      return this.idempotency.run<ApproveRescheduleResult>(
+        tx,
+        ctx.tenantId,
+        'appointments.approve_reschedule',
+        idempotencyKey,
+        { id, note },
+        async () => {
+          const row = await this.lockAndRead(tx, ctx, access, id);
+          if (!canApprove(access, row.doctorProfile.membershipId)) {
+            throw AppError.forbidden('APPROVAL_FORBIDDEN', 'You do not have permission to decide this appointment.');
+          }
+          if (row.status !== 'RESCHEDULE_REQUESTED') {
+            throw AppError.conflict('INVALID_TRANSITION', `Cannot approve a reschedule for an appointment in status ${row.status}.`);
+          }
+
+          const req = await tx.appointmentRescheduleRequest.findFirst({
+            where: { tenantId: ctx.tenantId, appointmentId: row.id, status: 'PENDING' },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          });
+          if (!req) {
+            throw AppError.conflict('RESCHEDULE_REQUEST_MISSING', 'No pending reschedule request found for this appointment.');
+          }
+
+          const now = new Date();
+          if (req.expiresAt && req.expiresAt <= now) {
+            await tx.appointmentRescheduleRequest.update({
+              where: { id: req.id },
+              data: {
+                status: 'CANCELLED',
+                decidedBy: null,
+                decidedAt: now,
+                decisionNote: 'Reschedule request expired before approval.',
+              },
+            });
+            if (req.holdId) {
+              await this.availabilityService.releaseHold(tx, ctx.tenantId, req.holdId);
+            }
+            if (req.previousStatus !== 'CONFIRMED' && req.previousStatus !== 'PENDING_APPROVAL') {
+              throw AppError.conflict(
+                'INVALID_TRANSITION',
+                `Cannot restore appointment to invalid previous status ${req.previousStatus}.`,
+              );
+            }
+            if (req.previousStatus === 'PENDING_APPROVAL' && row.approvalExpiresAt && row.approvalExpiresAt <= now) {
+              await this.expireInline(
+                tx,
+                ctx,
+                row,
+                'Approval window expired while reschedule request expired.',
+                { rescheduleRequestId: req.id, previousStatus: req.previousStatus, action: 'reschedule_expired' },
+              );
+            } else {
+              assertTransition(row.status, req.previousStatus);
+              await tx.appointment.update({
+                where: { id: row.id },
+                data: { status: req.previousStatus },
+              });
+              await tx.appointmentStatusLog.create({
+                data: {
+                  tenantId: ctx.tenantId,
+                  appointmentId: row.id,
+                  fromStatus: row.status,
+                  toStatus: req.previousStatus,
+                  actorType: 'SYSTEM',
+                  actorId: null,
+                  actorName: null,
+                  reason: 'Reschedule request expired before approval.',
+                  metadata: { rescheduleRequestId: req.id, action: 'reschedule_expired' },
+                },
+              });
+              await this.audit.record(tx, null, {
+                action: 'appointment.reschedule_expired',
+                entityType: 'appointment',
+                entityId: row.id,
+                tenantId: ctx.tenantId,
+                metadata: {
+                  appointmentNumber: row.appointmentNumber,
+                  fromStatus: row.status,
+                  toStatus: req.previousStatus,
+                  rescheduleRequestId: req.id,
+                },
+              });
+            }
+            // Return instead of throwing so the inline expiry/restoration commits.
+            return { statusCode: 409, body: { rescheduleExpired: true as const } };
+          }
+
+          if (req.holdId) {
+            await this.availabilityService.releaseHold(tx, ctx.tenantId, req.holdId);
+          }
+          await tx.appointmentHold.deleteMany({
+            where: { tenantId: ctx.tenantId, doctorProfileId: row.doctorProfile.id, expiresAt: { lte: now } },
+          });
+
+          const durationMinutes = Math.round((req.proposedEndsAt.getTime() - req.proposedStartsAt.getTime()) / 60_000);
+          try {
+            await this.availabilityService.assertFree(tx, ctx.tenantId, {
+              doctorId: row.doctorProfile.id,
+              branchId: req.proposedBranchId,
+              startsAt: req.proposedStartsAt,
+              durationMinutes,
+              excludeAppointmentId: row.id,
+              excludeHoldId: req.holdId ?? undefined,
+            });
+          } catch (e) {
+            if (e instanceof AppError && e.code === 'SLOT_TAKEN') {
+              const conflict = await this.describeSlotConflict(tx, ctx.tenantId, row, {
+                branchId: req.proposedBranchId,
+                startsAt: req.proposedStartsAt,
+                endsAt: req.proposedEndsAt,
+              });
+              throw AppError.conflict('SLOT_CONFLICT', conflict.message, { reason: conflict.reason });
+            }
+            throw e;
+          }
+
+          assertTransition(row.status, 'CONFIRMED');
+          await tx.appointmentRescheduleRequest.update({
+            where: { id: req.id },
+            data: {
+              status: 'APPROVED',
+              decidedBy: ctx.membershipId,
+              decidedAt: now,
+              decisionNote: note,
+            },
+          });
+
+          const updated = await tx.appointment
+            .update({
+              where: { id: row.id },
+              data: {
+                branchId: req.proposedBranchId,
+                startsAt: req.proposedStartsAt,
+                endsAt: req.proposedEndsAt,
+                status: 'CONFIRMED',
+                rescheduleCount: { increment: 1 },
+                approvalExpiresAt: null,
+                decidedBy: ctx.membershipId,
+                decidedAt: now,
+              },
+              select: listSelect,
+            })
+            .catch(rethrowSlotError);
+
+          const statusLog = await tx.appointmentStatusLog.create({
+            data: {
+              tenantId: ctx.tenantId,
+              appointmentId: row.id,
+              fromStatus: row.status,
+              toStatus: 'CONFIRMED',
+              actorType: 'USER',
+              actorId: ctx.userId,
+              actorName: ctx.name,
+              reason: note,
+              metadata: {
+                rescheduleRequestId: req.id,
+                previousBranchId: req.previousBranchId,
+                previousStartsAt: req.previousStartsAt.toISOString(),
+                previousEndsAt: req.previousEndsAt.toISOString(),
+                newBranchId: req.proposedBranchId,
+                newStartsAt: req.proposedStartsAt.toISOString(),
+                newEndsAt: req.proposedEndsAt.toISOString(),
+              },
+            },
+          });
+          await this.outbox.enqueueAppointmentEvent(tx, {
+            tenantId: ctx.tenantId,
+            appointmentId: row.id,
+            statusLogId: statusLog.id,
+            eventType: 'appointment.rescheduled',
+            metadata: {
+              branchId: updated.branch.id,
+              doctorProfileId: updated.doctorProfile.id,
+              appointmentNumber: updated.appointmentNumber,
+              status: 'CONFIRMED',
+              fromStatus: row.status,
+              rescheduleRequestId: req.id,
+            },
+          });
+          await this.audit.record(tx, ctx, {
+            action: 'appointment.rescheduled',
+            entityType: 'appointment',
+            entityId: row.id,
+            tenantId: ctx.tenantId,
+            metadata: {
+              appointmentNumber: updated.appointmentNumber,
+              fromStatus: row.status,
+              toStatus: 'CONFIRMED',
+              rescheduleRequestId: req.id,
+            },
+          });
+
+          return { statusCode: 200, body: formatListRow(updated, cipher, access) };
+        },
+      );
+    });
+
+    if ('rescheduleExpired' in body && body.rescheduleExpired) {
+      throw AppError.conflict('RESCHEDULE_EXPIRED', 'This reschedule request has expired.');
+    }
+    return body;
+  }
+
+  async cancel(ctx: ClinicContext, id: string, dto: CancelAppointmentDto) {
+    const cipher = await this.crypto.forTenant(ctx);
+    return this.db.tenant(ctx, async (tx) => {
+      const access = await actorAccessOf(tx, ctx);
+      const row = await this.lockAndRead(tx, ctx, access, id);
+      if (row.status !== 'PENDING_APPROVAL' && row.status !== 'CONFIRMED' && row.status !== 'RESCHEDULE_REQUESTED') {
+        throw AppError.conflict('INVALID_TRANSITION', `Cannot cancel an appointment in status ${row.status}.`);
+      }
+      assertTransition(row.status, 'CANCELLED');
+
+      const now = new Date();
+      if (dto.asPatient === true) {
+        const settings = await settingsOf(tx, ctx.tenantId);
+        if (row.startsAt.getTime() - now.getTime() < settings.patientCancelCutoffMinutes * 60_000) {
+          throw AppError.conflict(
+            'CANCEL_CUTOFF_PASSED',
+            `Appointments cannot be cancelled within ${settings.patientCancelCutoffMinutes} minute(s) of start time.`,
+          );
+        }
+      }
+
+      const cancelledByRole = actorRoleOf(access, dto.asPatient);
+      await tx.appointmentHold.deleteMany({
+        where: { tenantId: ctx.tenantId, appointmentId: row.id },
+      });
+      await tx.appointmentRescheduleRequest.updateMany({
+        where: { tenantId: ctx.tenantId, appointmentId: row.id, status: 'PENDING' },
+        data: {
+          status: 'CANCELLED',
+          decidedBy: ctx.membershipId,
+          decidedAt: now,
+          decisionNote: dto.reason,
+        },
+      });
+
+      const updated = await tx.appointment.update({
+        where: { id: row.id },
+        data: {
+          status: 'CANCELLED',
+          cancelledBy: ctx.membershipId,
+          cancelledAt: now,
+          cancellationReason: dto.reason,
+          approvalExpiresAt: null,
+        },
+        select: listSelect,
+      });
+      await tx.appointmentCancellation.create({
+        data: {
+          tenantId: ctx.tenantId,
+          appointmentId: row.id,
+          cancelledByRole,
+          cancelledBy: ctx.membershipId,
+          reason: dto.reason,
+        },
+      });
+
+      const statusLog = await tx.appointmentStatusLog.create({
+        data: {
+          tenantId: ctx.tenantId,
+          appointmentId: row.id,
+          fromStatus: row.status,
+          toStatus: 'CANCELLED',
+          actorType: 'USER',
+          actorId: ctx.userId,
+          actorName: ctx.name,
+          reason: dto.reason,
+          metadata: { cancelledByRole },
+        },
+      });
+      await this.outbox.enqueueAppointmentEvent(tx, {
+        tenantId: ctx.tenantId,
+        appointmentId: row.id,
+        statusLogId: statusLog.id,
+        eventType: 'appointment.cancelled',
+        metadata: {
+          branchId: updated.branch.id,
+          doctorProfileId: updated.doctorProfile.id,
+          appointmentNumber: updated.appointmentNumber,
+          status: 'CANCELLED',
+          fromStatus: row.status,
+          cancelledByRole,
+        },
+      });
+      await this.audit.record(tx, ctx, {
+        action: 'appointment.cancelled',
+        entityType: 'appointment',
+        entityId: row.id,
+        tenantId: ctx.tenantId,
+        metadata: {
+          appointmentNumber: updated.appointmentNumber,
+          fromStatus: row.status,
+          toStatus: 'CANCELLED',
+          cancelledByRole,
+        },
+      });
+
+      return formatListRow(updated, cipher, access);
+    });
+  }
+
+  private async resolveTargetBranchAndDuration(
+    tx: Tx,
+    tenantId: string,
+    access: AppointmentActorAccess,
+    row: ListRow,
+    branchId: string,
+    rawAppointmentType?: string | null,
+  ): Promise<{ settings: SchedulingRules; appointmentType: string | null; durationMinutes: number | undefined }> {
+    assertBranchAllowed(access, branchId);
+    const branch = await tx.branch.findFirst({
+      where: { id: branchId, tenantId },
+      select: { id: true, isActive: true },
+    });
+    if (!branch) throw AppError.notFound('Branch');
+    if (!branch.isActive) throw AppError.conflict('BRANCH_INACTIVE', 'This branch is inactive.');
+
+    if (rawAppointmentType === undefined) {
+      return {
+        settings: await settingsOf(tx, tenantId),
+        appointmentType: row.appointmentType,
+        durationMinutes: Math.round((row.endsAt.getTime() - row.startsAt.getTime()) / 60_000),
+      };
+    }
+    return resolveAppointmentType(tx, tenantId, rawAppointmentType);
+  }
+
+  private async createPendingReschedule(
+    tx: Tx,
+    ctx: ClinicContext,
+    cipher: Awaited<ReturnType<CryptoService['forTenant']>>,
+    access: AppointmentActorAccess,
+    row: ListRow,
+    settings: SchedulingRules,
+    input: {
+      branchId: string;
+      startsAt: Date;
+      durationMinutes: number | undefined;
+      reason: string | null;
+      initiatedByRole: string;
+      action: 'reschedule_requested' | 'alternative_suggested';
+    },
+  ) {
+    assertTransition(row.status, 'RESCHEDULE_REQUESTED');
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + settings.approvalExpiryMinutes * 60_000);
+
+    await tx.appointmentHold.deleteMany({
+      where: { tenantId: ctx.tenantId, doctorProfileId: row.doctorProfile.id, expiresAt: { lte: now } },
+    });
+
+    const slot = await this.availabilityService.assertFree(tx, ctx.tenantId, {
+      doctorId: row.doctorProfile.id,
+      branchId: input.branchId,
+      startsAt: input.startsAt,
+      durationMinutes: input.durationMinutes,
+      excludeAppointmentId: row.id,
+    });
+
+    const hold = await tx.appointmentHold
+      .create({
+        data: {
+          tenantId: ctx.tenantId,
+          doctorProfileId: row.doctorProfile.id,
+          branchId: slot.branchId,
+          appointmentId: row.id,
+          kind: 'RESCHEDULE',
+          startsAt: slot.startsAt,
+          endsAt: slot.endsAt,
+          expiresAt,
+        },
+        select: { id: true },
+      })
+      .catch(rethrowSlotError);
+
+    const rescheduleRequest = await tx.appointmentRescheduleRequest.create({
+      data: {
+        tenantId: ctx.tenantId,
+        appointmentId: row.id,
+        status: 'PENDING',
+        previousStatus: row.status,
+        initiatedByRole: input.initiatedByRole,
+        requestedBy: ctx.membershipId,
+        previousBranchId: row.branch.id,
+        previousStartsAt: row.startsAt,
+        previousEndsAt: row.endsAt,
+        proposedBranchId: slot.branchId,
+        proposedStartsAt: slot.startsAt,
+        proposedEndsAt: slot.endsAt,
+        holdId: hold.id,
+        reason: input.reason,
+        expiresAt,
+      },
+      select: rescheduleSelect,
+    });
+
+    // Preserve approvalExpiresAt paused so reject / expired approve-reschedule knows if PENDING_APPROVAL lapsed.
+    const updated = await tx.appointment.update({
+      where: { id: row.id },
+      data: { status: 'RESCHEDULE_REQUESTED' },
+      select: listSelect,
+    });
+
+    const statusLog = await tx.appointmentStatusLog.create({
+      data: {
+        tenantId: ctx.tenantId,
+        appointmentId: row.id,
+        fromStatus: row.status,
+        toStatus: 'RESCHEDULE_REQUESTED',
+        actorType: 'USER',
+        actorId: ctx.userId,
+        actorName: ctx.name,
+        reason: input.reason,
+        metadata: {
+          action: input.action,
+          rescheduleRequestId: rescheduleRequest.id,
+          previousBranchId: row.branch.id,
+          previousStartsAt: row.startsAt.toISOString(),
+          previousEndsAt: row.endsAt.toISOString(),
+          proposedBranchId: slot.branchId,
+          proposedStartsAt: slot.startsAt.toISOString(),
+          proposedEndsAt: slot.endsAt.toISOString(),
+        },
+      },
+    });
+    await this.outbox.enqueueAppointmentEvent(tx, {
+      tenantId: ctx.tenantId,
+      appointmentId: row.id,
+      statusLogId: statusLog.id,
+      eventType: 'appointment.reschedule_requested',
+      metadata: {
+        branchId: updated.branch.id,
+        doctorProfileId: updated.doctorProfile.id,
+        appointmentNumber: updated.appointmentNumber,
+        status: 'RESCHEDULE_REQUESTED',
+        fromStatus: row.status,
+        rescheduleRequestId: rescheduleRequest.id,
+      },
+    });
+    await this.audit.record(tx, ctx, {
+      action: 'appointment.reschedule_requested',
+      entityType: 'appointment',
+      entityId: row.id,
+      tenantId: ctx.tenantId,
+      metadata: {
+        appointmentNumber: updated.appointmentNumber,
+        fromStatus: row.status,
+        toStatus: 'RESCHEDULE_REQUESTED',
+        rescheduleRequestId: rescheduleRequest.id,
+        action: input.action,
+      },
+    });
+
+    return { ...formatListRow(updated, cipher, access), rescheduleRequest };
+  }
+
   private async markOutcome(ctx: ClinicContext, id: string, outcome: 'COMPLETED' | 'NO_SHOW') {
     const cipher = await this.crypto.forTenant(ctx);
     return this.db.tenant(ctx, async (tx) => {
@@ -470,13 +1151,17 @@ export class AppointmentsLifecycleService {
     tx: Tx,
     tenantId: string,
     row: ListRow,
+    target?: { branchId: string; startsAt: Date; endsAt: Date },
   ): Promise<{ reason: string; message: string }> {
-    const day = localDay(row.startsAt, await timezoneOf(tx, tenantId));
+    const startsAt = target?.startsAt ?? row.startsAt;
+    const endsAt = target?.endsAt ?? row.endsAt;
+    const branchId = target?.branchId ?? row.branch.id;
+    const day = localDay(startsAt, await timezoneOf(tx, tenantId));
     const rules = (
       await loadRules(tx, tenantId, [row.doctorProfile.id], day, day, { appointmentId: row.id })
     ).get(row.doctorProfile.id);
     const code = rules
-      ? conflictOf(rules, planDay(rules, day), { start: row.startsAt, end: row.endsAt, branchId: row.branch.id })
+      ? conflictOf(rules, planDay(rules, day), { start: startsAt, end: endsAt, branchId })
       : null;
     switch (code) {
       case 'INACTIVE':

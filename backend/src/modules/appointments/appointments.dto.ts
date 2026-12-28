@@ -2,7 +2,7 @@ import { applyDecorators } from '@nestjs/common';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
-  IsEnum, IsIn, IsInt, IsISO8601, IsOptional, IsString, IsUUID, Length, Matches, Max, MaxLength, Min,
+  IsBoolean, IsEnum, IsIn, IsInt, IsISO8601, IsOptional, IsString, IsUUID, Length, Matches, Max, MaxLength, Min,
 } from 'class-validator';
 import { PageQuery } from '../../common/pagination.js';
 import { IfPresent, NullableText } from '../../common/validators.js';
@@ -146,4 +146,44 @@ export class RejectAppointmentDto {
   @ApiProperty({ maxLength: 500 })
   @Transform(trim) @IsString() @Length(1, 500)
   reason!: string;
+}
+
+export class SuggestAlternativeDto {
+  @ApiProperty({ format: 'uuid' })
+  @IsUUID()
+  branchId!: string;
+
+  @IsInstant()
+  startsAt!: string;
+
+  @NullableText(60)
+  appointmentType?: string | null;
+
+  @NullableText(500)
+  reason?: string | null;
+}
+
+export class RescheduleRequestDto extends SuggestAlternativeDto {
+  @ApiPropertyOptional({ description: 'Evaluate patient-facing reschedule policy and limits' })
+  @IfPresent() @IsBoolean()
+  asPatient?: boolean;
+
+  @ApiPropertyOptional({ description: 'For admins/receptionists: true to swap immediately, false to propose a pending request' })
+  @IfPresent() @IsBoolean()
+  direct?: boolean;
+}
+
+export class ApproveRescheduleDto {
+  @NullableText(500)
+  note?: string | null;
+}
+
+export class CancelAppointmentDto {
+  @ApiProperty({ maxLength: 500 })
+  @Transform(trim) @IsString() @Length(1, 500)
+  reason!: string;
+
+  @ApiPropertyOptional({ description: 'Enforce patientCancelCutoffMinutes' })
+  @IfPresent() @IsBoolean()
+  asPatient?: boolean;
 }

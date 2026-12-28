@@ -21,8 +21,8 @@ export type AuditAction =
 
 export type AppointmentAction =
   | 'appointment.created' | 'appointment.approved' | 'appointment.rejected'
-  | 'appointment.reschedule_requested' | 'appointment.rescheduled' | 'appointment.cancelled'
-  | 'appointment.expired' | 'appointment.completed' | 'appointment.no_show';
+  | 'appointment.reschedule_requested' | 'appointment.rescheduled' | 'appointment.reschedule_expired'
+  | 'appointment.cancelled' | 'appointment.expired' | 'appointment.completed' | 'appointment.no_show';
 
 /** Also kept, with details, in the schedule history of the doctor. */
 export type ScheduleAction =
