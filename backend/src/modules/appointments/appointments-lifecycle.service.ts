@@ -326,7 +326,7 @@ export class AppointmentsLifecycleService {
 
   async rescheduleRequest(ctx: ClinicContext, id: string, dto: RescheduleRequestDto) {
     const cipher = await this.crypto.forTenant(ctx);
-    return this.db.tenant(ctx, async (tx) => {
+    const result = await this.db.tenant(ctx, async (tx) => {
       const access = await actorAccessOf(tx, ctx);
       const row = await this.lockAndRead(tx, ctx, access, id);
       if (row.status !== 'PENDING_APPROVAL' && row.status !== 'CONFIRMED') {
@@ -350,10 +350,20 @@ export class AppointmentsLifecycleService {
       }
 
       const isPrivileged = !dto.asPatient && (
-        access.roles.includes('CLINIC_ADMIN') || access.roles.includes('RECEPTIONIST')
+        access.roles.includes('CLINIC_ADMIN')
+        || (access.roles.includes('RECEPTIONIST') && access.approvesAppointments)
       );
       if (!isPrivileged && settings.reschedulePolicy === 'NONE') {
         throw AppError.forbidden('RESCHEDULE_DISABLED', 'Rescheduling is disabled by clinic policy.');
+      }
+
+      const now = new Date();
+      if (row.status === 'PENDING_APPROVAL' && row.approvalExpiresAt && row.approvalExpiresAt <= now) {
+        await this.expireInline(tx, ctx, row, 'Approval window expired before rescheduling.', {
+          trigger: 'reschedule_request',
+        });
+        // Return instead of throwing so the inline EXPIRED transition commits.
+        return { expired: true as const };
       }
 
       const applyDirectly = isPrivileged
@@ -372,7 +382,6 @@ export class AppointmentsLifecycleService {
         });
       }
 
-      const now = new Date();
       await tx.appointmentHold.deleteMany({
         where: { tenantId: ctx.tenantId, doctorProfileId: row.doctorProfile.id, expiresAt: { lte: now } },
       });
@@ -389,6 +398,13 @@ export class AppointmentsLifecycleService {
       await tx.appointmentHold.deleteMany({
         where: { tenantId: ctx.tenantId, appointmentId: row.id },
       });
+
+      const confirmsPending = row.status === 'PENDING_APPROVAL'
+        && !dto.asPatient
+        && canApprove(access, row.doctorProfile.membershipId);
+      const nextStatus: AppointmentStatus = row.status === 'CONFIRMED' || confirmsPending
+        ? 'CONFIRMED'
+        : 'PENDING_APPROVAL';
 
       const rescheduleRequest = await tx.appointmentRescheduleRequest.create({
         data: {
@@ -422,11 +438,15 @@ export class AppointmentsLifecycleService {
             startsAt: slot.startsAt,
             endsAt: slot.endsAt,
             ...(dto.appointmentType !== undefined ? { appointmentType } : {}),
-            status: 'CONFIRMED',
+            status: nextStatus,
             rescheduleCount: { increment: 1 },
-            approvalExpiresAt: null,
-            decidedBy: ctx.membershipId,
-            decidedAt: now,
+            ...(confirmsPending
+              ? {
+                  approvalExpiresAt: null,
+                  decidedBy: ctx.membershipId,
+                  decidedAt: now,
+                }
+              : {}),
           },
           select: listSelect,
         })
@@ -437,7 +457,7 @@ export class AppointmentsLifecycleService {
           tenantId: ctx.tenantId,
           appointmentId: row.id,
           fromStatus: row.status,
-          toStatus: 'CONFIRMED',
+          toStatus: nextStatus,
           actorType: 'USER',
           actorId: ctx.userId,
           actorName: ctx.name,
@@ -464,7 +484,7 @@ export class AppointmentsLifecycleService {
           branchId: updated.branch.id,
           doctorProfileId: updated.doctorProfile.id,
           appointmentNumber: updated.appointmentNumber,
-          status: 'CONFIRMED',
+          status: nextStatus,
           fromStatus: row.status,
           rescheduleRequestId: rescheduleRequest.id,
         },
@@ -477,7 +497,7 @@ export class AppointmentsLifecycleService {
         metadata: {
           appointmentNumber: updated.appointmentNumber,
           fromStatus: row.status,
-          toStatus: 'CONFIRMED',
+          toStatus: nextStatus,
           rescheduleRequestId: rescheduleRequest.id,
           direct: true,
         },
@@ -485,6 +505,11 @@ export class AppointmentsLifecycleService {
 
       return { ...formatListRow(updated, cipher, access), rescheduleRequest };
     });
+
+    if ('expired' in result && result.expired) {
+      throw AppError.conflict('APPOINTMENT_EXPIRED', 'This appointment approval window has expired.');
+    }
+    return result;
   }
 
   async suggestAlternative(ctx: ClinicContext, id: string, dto: SuggestAlternativeDto) {
@@ -556,6 +581,8 @@ export class AppointmentsLifecycleService {
           if (!req) {
             throw AppError.conflict('RESCHEDULE_REQUEST_MISSING', 'No pending reschedule request found for this appointment.');
           }
+
+          assertBranchAllowed(access, req.proposedBranchId);
 
           const now = new Date();
           if (req.expiresAt && req.expiresAt <= now) {

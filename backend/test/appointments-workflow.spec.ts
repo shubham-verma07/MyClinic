@@ -703,6 +703,185 @@ describe('POST /appointments/:id/reschedule-request', () => {
     expect(fromTerminal.status).toBe(409);
     expect(fromTerminal.body.error.code).toBe('INVALID_TRANSITION');
   });
+
+  it('prevents non-approvers from bypassing reschedulePolicy or auto-confirming PENDING_APPROVAL (and expires lapsed ones)', async () => {
+    const f = await setupFixture();
+    const confirmed = await bookPending(f, f.doctor.id, f.main, at(MON, '10:00'));
+    expect((await f.admin.post(`/appointments/${confirmed.id}/approve`)).status).toBe(200);
+    const pending = await bookPending(f, f.doctor.id, f.main, at(MON, '10:30'));
+    const pendingExpiry = pending.approvalExpiresAt;
+    const expired = await bookPending(f, f.doctor.id, f.main, at(MON, '11:00'));
+    await h.owner.query(
+      `UPDATE appointments SET approval_expires_at = now() - interval '1 minute' WHERE id = $1`,
+      [expired.id],
+    );
+
+    // 1. NONE: plain receptionist, dual-role (other doctor), and asPatient are blocked; approver receptionist bypasses
+    expect((await f.admin.patch('/scheduling-settings', { reschedulePolicy: 'NONE' })).status).toBe(200);
+    for (const [client, extra] of [
+      [f.reception, {}],
+      [f.dualRole.client, {}],
+      [f.admin, { asPatient: true }],
+    ] as const) {
+      const rConf = await client.post(`/appointments/${confirmed.id}/reschedule-request`, {
+        branchId: f.main,
+        startsAt: at(MON, '11:30'),
+        direct: true,
+        ...extra,
+      });
+      expect(rConf.status).toBe(403);
+      expect(rConf.body.error.code).toBe('RESCHEDULE_DISABLED');
+
+      const rPend = await client.post(`/appointments/${pending.id}/reschedule-request`, {
+        branchId: f.main,
+        startsAt: at(MON, '11:30'),
+        direct: true,
+        ...extra,
+      });
+      expect(rPend.status).toBe(403);
+      expect(rPend.body.error.code).toBe('RESCHEDULE_DISABLED');
+
+      // Expired appointment must stay untouched when caller lacks permission under NONE
+      const rExp = await client.post(`/appointments/${expired.id}/reschedule-request`, {
+        branchId: f.main,
+        startsAt: at(MON, '11:30'),
+        direct: true,
+        ...extra,
+      });
+      expect(rExp.status).toBe(403);
+      expect(rExp.body.error.code).toBe('RESCHEDULE_DISABLED');
+    }
+
+    const { rows: [stillPendingAfterNone] } = await h.owner.query(
+      `SELECT status FROM appointments WHERE id = $1`,
+      [expired.id],
+    );
+    expect(stillPendingAfterNone.status).toBe('PENDING_APPROVAL');
+
+    // Approver receptionist bypasses NONE and can propose or swap directly
+    const apprProposal = await f.approverReception.post(`/appointments/${confirmed.id}/reschedule-request`, {
+      branchId: f.main,
+      startsAt: at(MON, '11:30'),
+    });
+    expect(apprProposal.status).toBe(200);
+    expect(apprProposal.body.status).toBe('RESCHEDULE_REQUESTED');
+    expect((await f.approverReception.post(`/appointments/${confirmed.id}/reject`, { reason: 'Undo' })).status).toBe(200);
+
+    // 2. APPROVAL: plain receptionist, dual-role (other doctor), and asPatient cannot force direct:true
+    expect((await f.admin.patch('/scheduling-settings', { reschedulePolicy: 'APPROVAL' })).status).toBe(200);
+    for (const [client, extra] of [
+      [f.reception, {}],
+      [f.dualRole.client, {}],
+      [f.admin, { asPatient: true }],
+    ] as const) {
+      const rConf = await client.post(`/appointments/${confirmed.id}/reschedule-request`, {
+        branchId: f.main,
+        startsAt: at(MON, '11:30'),
+        direct: true,
+        ...extra,
+      });
+      expect(rConf.status).toBe(200);
+      expect(rConf.body.status).toBe('RESCHEDULE_REQUESTED');
+      expect(rConf.body.rescheduleRequest.status).toBe('PENDING');
+      expect((await f.admin.post(`/appointments/${confirmed.id}/reject`, { reason: 'Undo' })).status).toBe(200);
+
+      const rPend = await client.post(`/appointments/${pending.id}/reschedule-request`, {
+        branchId: f.main,
+        startsAt: at(MON, '11:30'),
+        direct: true,
+        ...extra,
+      });
+      expect(rPend.status).toBe(200);
+      expect(rPend.body.status).toBe('RESCHEDULE_REQUESTED');
+      expect(rPend.body.rescheduleRequest.status).toBe('PENDING');
+      expect(rPend.body.rescheduleRequest.previousStatus).toBe('PENDING_APPROVAL');
+      expect((await f.admin.post(`/appointments/${pending.id}/reject`, { reason: 'Undo' })).status).toBe(200);
+    }
+
+    // Proposing on an expired PENDING_APPROVAL under APPROVAL expires it inline
+    const expProposal = await f.reception.post(`/appointments/${expired.id}/reschedule-request`, {
+      branchId: f.main,
+      startsAt: at(MON, '11:30'),
+    });
+    expect(expProposal.status).toBe(409);
+    expect(expProposal.body.error.code).toBe('APPOINTMENT_EXPIRED');
+    const { rows: [expiredAfterProp] } = await h.owner.query(
+      `SELECT status, approval_expires_at FROM appointments WHERE id = $1`,
+      [expired.id],
+    );
+    expect(expiredAfterProp.status).toBe('EXPIRED');
+    expect(expiredAfterProp.approval_expires_at).toBeNull();
+
+    // 3. DIRECT: non-approvers can swap slots but PENDING_APPROVAL must stay PENDING_APPROVAL with approval metadata preserved
+    expect((await f.admin.patch('/scheduling-settings', { reschedulePolicy: 'DIRECT', maxReschedulesPerAppointment: 10 })).status).toBe(200);
+    const swapSlots = [at(MON, '11:30'), at(MON, '12:00'), at(MON, '12:30')];
+    const actors = [
+      [f.reception, {}],
+      [f.dualRole.client, {}],
+      [f.admin, { asPatient: true }],
+    ] as const;
+    for (let i = 0; i < actors.length; i += 1) {
+      const [client, extra] = actors[i];
+      const target = swapSlots[i];
+      const rPend = await client.post(`/appointments/${pending.id}/reschedule-request`, {
+        branchId: f.main,
+        startsAt: target,
+        ...extra,
+      });
+      expect(rPend.status).toBe(200);
+      expect(rPend.body.status).toBe('PENDING_APPROVAL');
+      expect(new Date(rPend.body.startsAt).toISOString()).toBe(target);
+      expect(rPend.body.approvalExpiresAt).toBe(pendingExpiry);
+      expect(rPend.body.decidedBy).toBeNull();
+      expect(rPend.body.decidedAt).toBeNull();
+
+      const { rows: logs } = await h.owner.query(
+        `SELECT from_status, to_status FROM appointment_status_logs WHERE tenant_id = $1 AND appointment_id = $2 ORDER BY created_at DESC, id DESC LIMIT 1`,
+        [f.clinic.id, pending.id],
+      );
+      expect(logs[0]).toEqual({ from_status: 'PENDING_APPROVAL', to_status: 'PENDING_APPROVAL' });
+    }
+
+    // CONFIRMED stays CONFIRMED on direct swap by non-approvers
+    const confSwap = await f.reception.post(`/appointments/${confirmed.id}/reschedule-request`, {
+      branchId: f.main,
+      startsAt: at(MON, '10:30'),
+    });
+    expect(confSwap.status).toBe(200);
+    expect(confSwap.body.status).toBe('CONFIRMED');
+    expect(new Date(confSwap.body.startsAt).toISOString()).toBe(at(MON, '10:30'));
+
+    // Direct swap on an expired PENDING_APPROVAL expires it inline even under DIRECT
+    const expiredDirect = await bookPending(f, f.doctor.id, f.main, at(MON, '11:00'));
+    await h.owner.query(
+      `UPDATE appointments SET approval_expires_at = now() - interval '1 minute' WHERE id = $1`,
+      [expiredDirect.id],
+    );
+    const expDirectRes = await f.admin.post(`/appointments/${expiredDirect.id}/reschedule-request`, {
+      branchId: f.main,
+      startsAt: at(MON, '11:30'),
+      asPatient: true,
+    });
+    expect(expDirectRes.status).toBe(409);
+    expect(expDirectRes.body.error.code).toBe('APPOINTMENT_EXPIRED');
+    const { rows: [expDirectRow] } = await h.owner.query(
+      `SELECT status, approval_expires_at FROM appointments WHERE id = $1`,
+      [expiredDirect.id],
+    );
+    expect(expDirectRow.status).toBe('EXPIRED');
+    expect(expDirectRow.approval_expires_at).toBeNull();
+
+    // Approver receptionist direct-swapping PENDING_APPROVAL DOES transition it to CONFIRMED
+    const apprConfirm = await f.approverReception.post(`/appointments/${pending.id}/reschedule-request`, {
+      branchId: f.main,
+      startsAt: at(MON, '11:30'),
+    });
+    expect(apprConfirm.status).toBe(200);
+    expect(apprConfirm.body.status).toBe('CONFIRMED');
+    expect(apprConfirm.body.approvalExpiresAt).toBeNull();
+    expect(apprConfirm.body.decidedBy).toBeTruthy();
+    expect(apprConfirm.body.decidedAt).toBeTruthy();
+  });
 });
 
 describe('POST /appointments/:id/suggest-alternative & /approve-reschedule', () => {
@@ -962,6 +1141,57 @@ describe('POST /appointments/:id/suggest-alternative & /approve-reschedule', () 
     expect(res.status).toBe(409);
     expect(res.body.error.code).toBe('SLOT_CONFLICT');
     expect(res.body.error.message.toLowerCase()).toContain('leave');
+  });
+
+  it('blocks a branch-scoped approver receptionist from approving a reschedule into an unassigned branch', async () => {
+    const f = await setupFixture();
+    const brApprRes = await f.admin.post('/clinic/staff', {
+      email: uniqEmail('brappr'),
+      displayName: 'Main Approver',
+      roles: ['RECEPTIONIST'],
+      branchIds: [f.main],
+    });
+    expect(brApprRes.status).toBe(201);
+    const brApprGrant = await f.admin.patch(`/clinic/staff/${brApprRes.body.staff.id}`, {
+      approvesAppointments: true,
+    });
+    expect(brApprGrant.status).toBe(200);
+    const branchApprover = await h.accept(brApprRes.body.invitation, f.clinic.id);
+
+    const appt = await bookPending(f, f.doctor.id, f.main, at(MON, '10:00'));
+    const sug = await f.doctor.client.post(`/appointments/${appt.id}/suggest-alternative`, {
+      branchId: f.second,
+      startsAt: at(TUE, '14:00'),
+      reason: 'Move to second branch',
+    });
+    expect(sug.status).toBe(200);
+
+    // Appointment is at main (visible to branchApprover), but proposedBranchId is second (not allowed)
+    const denied = await branchApprover.post(`/appointments/${appt.id}/approve-reschedule`);
+    expect(denied.status).toBe(404);
+
+    // Appointment remains RESCHEDULE_REQUESTED with its hold and PENDING reschedule request intact
+    const { rows: [apptRow] } = await h.owner.query(
+      `SELECT status, branch_id FROM appointments WHERE id = $1`,
+      [appt.id],
+    );
+    expect(apptRow).toEqual({ status: 'RESCHEDULE_REQUESTED', branch_id: f.main });
+    const { rows: [reqRow] } = await h.owner.query(
+      `SELECT status FROM appointment_reschedule_requests WHERE id = $1`,
+      [sug.body.rescheduleRequest.id],
+    );
+    expect(reqRow.status).toBe('PENDING');
+    const { rows: holds } = await h.owner.query(
+      `SELECT id FROM appointment_holds WHERE appointment_id = $1`,
+      [appt.id],
+    );
+    expect(holds).toHaveLength(1);
+
+    // Unscoped approver can still approve the move to second branch
+    const ok = await f.approverReception.post(`/appointments/${appt.id}/approve-reschedule`);
+    expect(ok.status).toBe(200);
+    expect(ok.body.status).toBe('CONFIRMED');
+    expect(ok.body.branch.id).toBe(f.second);
   });
 });
 
