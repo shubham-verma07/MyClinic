@@ -32,7 +32,7 @@ const APPOINTMENT_TONES: Record<CalendarAppointment['status'], string> = {
   CONFIRMED: 'bg-primary',
   COMPLETED: 'bg-muted-foreground',
   NO_SHOW: 'bg-destructive',
-  CANCELLED: 'bg-away',
+  CANCELLED: 'border border-dashed border-muted-foreground bg-card',
   REJECTED: 'bg-destructive',
   EXPIRED: 'bg-away',
 }

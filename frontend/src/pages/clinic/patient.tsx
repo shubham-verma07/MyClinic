@@ -157,7 +157,7 @@ export function PatientPage() {
                     })}
                   </dl>
                 </Section>
-                <PatientAppointments patientId={p.id} />
+                <PatientAppointments key={p.id} patientId={p.id} />
                 {clinic.can('privacy:manage') && <AccessLog patientId={p.id} />}
               </div>
               <Dialog open={editing} onOpenChange={setEditing}>
