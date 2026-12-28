@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { CalendarDays, CalendarPlus, Check, ChevronRight, Plane, UserPlus } from 'lucide-react'
+import { CalendarDays, CalendarPlus, Check, ChevronRight, Clock3, Plane, UserPlus } from 'lucide-react'
 import { AnimatePresence } from 'motion/react'
 import * as m from 'motion/react-m'
 import { useState, type ReactNode } from 'react'
@@ -13,6 +13,7 @@ import { NoticeList } from '@/components/notices'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { api } from '@/lib/api'
+import { appointmentSummaryQuery } from '@/lib/appointments'
 import { clinicDashboardQuery, useClinicNotices, type ClinicDashboard } from '@/lib/dashboard'
 import { listItem } from '@/lib/motion'
 import { addDays, describeMoment, doctorNamesQuery, formatDay, minutesOf, momentAt, useClock, useRights, type Moment } from '@/lib/schedule'
@@ -27,7 +28,14 @@ export function ClinicOverview() {
   const now = useClock(clinic.timezone)
   const seesAll = clinic.can('doctor:read-all')
   const manages = clinic.can('staff:manage')
+  const canReadAppointments = clinic.can('appointment:read')
+  const canApproveAppointments = clinic.can('appointment:approve')
   const dashboard = useQuery(clinicDashboardQuery(clinic.id))
+  const appointmentSummary = useQuery({
+    ...appointmentSummaryQuery(clinic.id),
+    enabled: canReadAppointments,
+    refetchInterval: 60_000,
+  })
   const calendar = useQuery({
     queryKey: ['clinic', clinic.id, 'calendar', 'today', now.today], refetchInterval: 60_000,
     queryFn: () => api<Calendar>(`/calendar/day?date=${now.today}&pageSize=50`, { clinicId: clinic.id }),
@@ -50,8 +58,18 @@ export function ClinicOverview() {
   const isNew = dashboard.data && manages && (dashboard.data.activeBranches === 0 || dashboard.data.doctors === 0 || !dashboard.data.profileComplete)
 
   const booked = calendar.data && calendar.data.doctors.total <= calendar.data.doctors.items.length ? calendar.data.doctors.items.flatMap((d) => d.days[0].appointments) : undefined
+  const pendingApprovalCount = appointmentSummary.data
+    ? (appointmentSummary.data.approvablePendingApproval ?? appointmentSummary.data.pendingApproval)
+    : 0
   const figures: Figure[] = [
-    ...(booked ? [
+    ...(appointmentSummary.data ? [
+      { label: 'Appointments today', value: appointmentSummary.data.today, note: booked ? describeStatuses(booked) : undefined, to: `${base}/appointments` },
+      ...(canApproveAppointments || pendingApprovalCount > 0 ? [{
+        label: 'Pending approvals',
+        value: pendingApprovalCount,
+        to: canApproveAppointments ? `${base}/approvals` : `${base}/appointments?status=PENDING_APPROVAL`,
+      }] : []),
+    ] : booked ? [
       { label: 'Appointments today', value: booked.length, note: describeStatuses(booked), to: `${base}/calendar?view=day` },
       { label: 'Still to come today', value: booked.filter((a) => !['NO_SHOW', 'COMPLETED', 'CANCELLED', 'REJECTED', 'EXPIRED'].includes(a.status) && minutesOf(a.start) >= now.minute).length },
     ] : []),
@@ -68,6 +86,24 @@ export function ClinicOverview() {
       ><QuickActions base={base} /></Welcome>
       {dashboard.isError && <Loaded query={dashboard}>{() => null}</Loaded>}
       <div className="grid grid-cols-[minmax(0,1fr)] gap-10">
+        {canReadAppointments && pendingApprovalCount > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/20 bg-pending/60 px-5 py-3.5 text-pending-foreground">
+            <div className="flex items-center gap-3">
+              <Clock3 aria-hidden className="size-5 shrink-0" />
+              <p className="font-medium">
+                {pendingApprovalCount === 1
+                  ? '1 appointment is waiting for approval.'
+                  : `${pendingApprovalCount} appointments are waiting for approval.`}
+              </p>
+            </div>
+            <Button asChild size="sm">
+              <Link to={canApproveAppointments ? `${base}/approvals` : `${base}/appointments?status=PENDING_APPROVAL`}>
+                {canApproveAppointments ? 'Review approvals' : 'View pending'}
+                <ChevronRight aria-hidden />
+              </Link>
+            </Button>
+          </div>
+        )}
         {isNew && <Setup dashboard={dashboard.data} base={base} />}
         {/* Without doctors there is no day to show: only the setup steps */}
         {!(isNew && dashboard.data.doctors === 0) && <>
