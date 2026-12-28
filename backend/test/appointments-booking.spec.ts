@@ -696,6 +696,7 @@ describe('read APIs: list masking, detail decryption + VIEW log, summary, pendin
       today: 0,
       total: 2,
       pendingApproval: 2,
+      approvablePendingApproval: 0,
       confirmed: 0,
       cancelled: 0,
       completed: 0,

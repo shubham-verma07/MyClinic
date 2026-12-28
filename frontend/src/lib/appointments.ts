@@ -179,7 +179,7 @@ export function getAllowedAppointmentActions(
     case 'RESCHEDULE_REQUESTED': {
       const actions: AppointmentAction[] = []
       if (approver) actions.push('approveReschedule', 'reject')
-      actions.push('reschedule', 'cancel')
+      actions.push('cancel')
       return actions
     }
     case 'REJECTED':
@@ -227,7 +227,7 @@ export function usePendingApprovalsCount(clinicId: string, enabled: boolean): nu
     enabled,
     refetchInterval: 60_000,
   })
-  return data?.pendingApproval ?? 0
+  return data?.approvablePendingApproval ?? data?.pendingApproval ?? 0
 }
 
 export async function invalidateAppointments(clinicId: string): Promise<void> {

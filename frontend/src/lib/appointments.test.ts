@@ -180,9 +180,9 @@ describe('getAllowedAppointmentActions', () => {
   it('handles RESCHEDULE_REQUESTED based on approval right', () => {
     const recNoApprove = { roles: ['RECEPTIONIST'] as const, approvesAppointments: false, appointmentDoctorMembershipId: 'm-2' }
     const recApprove = { roles: ['RECEPTIONIST'] as const, approvesAppointments: true, appointmentDoctorMembershipId: 'm-2' }
-    expect(getAllowedAppointmentActions({ status: 'RESCHEDULE_REQUESTED' }, recNoApprove, now)).toEqual(['reschedule', 'cancel'])
+    expect(getAllowedAppointmentActions({ status: 'RESCHEDULE_REQUESTED' }, recNoApprove, now)).toEqual(['cancel'])
     expect(getAllowedAppointmentActions({ status: 'RESCHEDULE_REQUESTED' }, recApprove, now))
-      .toEqual(['approveReschedule', 'reject', 'reschedule', 'cancel'])
+      .toEqual(['approveReschedule', 'reject', 'cancel'])
   })
 })
 

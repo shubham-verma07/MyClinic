@@ -530,10 +530,27 @@ export class AppointmentsService {
         where: { AND: [baseWhere, { status: { in: OCCUPYING }, endsAt: { gt: now } }] },
       });
 
+      const pendingApproval = counts.get('PENDING_APPROVAL') ?? 0;
+      const isFullApprover = access.roles.includes('CLINIC_ADMIN')
+        || (access.roles.includes('RECEPTIONIST') && access.approvesAppointments);
+      const approvablePendingApproval = isFullApprover
+        ? pendingApproval
+        : access.roles.includes('DOCTOR')
+          ? await tx.appointment.count({
+            where: {
+              AND: [
+                baseWhere,
+                { status: 'PENDING_APPROVAL', doctorProfile: { membershipId: access.membershipId } },
+              ],
+            },
+          })
+          : 0;
+
       return {
         today,
         total,
-        pendingApproval: counts.get('PENDING_APPROVAL') ?? 0,
+        pendingApproval,
+        approvablePendingApproval,
         confirmed: counts.get('CONFIRMED') ?? 0,
         cancelled: counts.get('CANCELLED') ?? 0,
         completed: counts.get('COMPLETED') ?? 0,

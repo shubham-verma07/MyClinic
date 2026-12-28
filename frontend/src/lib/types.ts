@@ -420,6 +420,7 @@ export interface AppointmentSummary {
   today: number
   total: number
   pendingApproval: number
+  approvablePendingApproval?: number
   confirmed: number
   cancelled: number
   completed: number
