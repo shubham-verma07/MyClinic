@@ -2,7 +2,7 @@ import { applyDecorators } from '@nestjs/common';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
-  IsEnum, IsInt, IsISO8601, IsOptional, IsString, IsUUID, Length, Matches, Max, MaxLength, Min,
+  IsEnum, IsIn, IsInt, IsISO8601, IsOptional, IsString, IsUUID, Length, Matches, Max, MaxLength, Min,
 } from 'class-validator';
 import { PageQuery } from '../../common/pagination.js';
 import { IfPresent, NullableText } from '../../common/validators.js';
@@ -60,6 +60,9 @@ export class CreateHoldDto {
   appointmentType?: string | null;
 }
 
+export const STAFF_APPOINTMENT_SOURCES = ['ADMIN', 'RECEPTIONIST', 'INTERNAL_API'] as const;
+export type StaffAppointmentSource = (typeof STAFF_APPOINTMENT_SOURCES)[number];
+
 export class CreateAppointmentDto {
   @ApiProperty({ format: 'uuid' })
   @IsUUID()
@@ -86,9 +89,9 @@ export class CreateAppointmentDto {
   @IfPresent() @IsUUID()
   holdId?: string;
 
-  @ApiPropertyOptional({ enum: AppointmentSource })
-  @IfPresent() @IsEnum(AppointmentSource)
-  source?: AppointmentSource;
+  @ApiPropertyOptional({ enum: STAFF_APPOINTMENT_SOURCES })
+  @IfPresent() @IsIn(STAFF_APPOINTMENT_SOURCES)
+  source?: StaffAppointmentSource;
 }
 
 export class AppointmentListQuery extends PageQuery {

@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { ClinicContext } from '../src/common/access.js';
+import { permissionsFor } from '../src/common/permissions.js';
+import { AppointmentsService } from '../src/modules/appointments/appointments.service.js';
 import { localDay } from '../src/modules/scheduling/time.js';
 import { Harness, uniqEmail, type Client, type ClinicFixture } from './harness.js';
 
@@ -28,6 +31,23 @@ interface Fixture {
 }
 
 const at = (date: string, time: string) => new Date(`${date}T${time}:00+05:30`).toISOString();
+
+async function clinicContextFor(clinicId: string, membershipId: string): Promise<ClinicContext> {
+  const { rows: [row] } = await h.owner.query(
+    `SELECT m.user_id, m.display_name, m.roles::text[] AS roles, m.manages_schedules, m.approves_appointments, u.is_super_admin
+     FROM memberships m JOIN users u ON u.id = m.user_id
+     WHERE m.tenant_id = $1 AND m.id = $2`,
+    [clinicId, membershipId],
+  );
+  return {
+    tenantId: clinicId,
+    membershipId,
+    userId: row.user_id,
+    name: row.display_name,
+    isPlatform: row.is_super_admin,
+    permissions: permissionsFor(row.roles, row.manages_schedules, row.approves_appointments),
+  };
+}
 
 async function setupFixture(): Promise<Fixture> {
   const clinic = await h.clinic();
@@ -249,7 +269,7 @@ describe('booking, validation, duration precedence & numbering', () => {
     expect(res.body.appointmentNumber).toBe(`${f.code}-20300107-000001`);
   });
 
-  it('respects requireApprovalForStaff and requireApprovalForExternal policies', async () => {
+  it('respects requireApprovalForStaff and requireApprovalForExternal policies and blocks staff source spoofing', async () => {
     const f = await setupFixture();
     await f.admin.patch('/scheduling-settings', {
       requireApprovalForStaff: false,
@@ -272,16 +292,69 @@ describe('booking, validation, duration precedence & numbering', () => {
     );
     expect(staffJobs.map((j) => j.event_type)).toEqual(['appointment.approved', 'appointment.created']);
 
-    const extBook = await f.reception.post('/appointments', {
+    // HTTP staff cannot spoof external sources (WHATSAPP/ONLINE)
+    const spoofed = await f.reception.post('/appointments', {
       doctorId: f.doctor.id,
       branchId: f.main,
       patientId: f.patient.id,
       startsAt: at(MON, '10:30'),
       source: 'WHATSAPP',
     });
-    expect(extBook.status).toBe(201);
-    expect(extBook.body.status).toBe('PENDING_APPROVAL');
-    expect(extBook.body.approvalExpiresAt).toBeTruthy();
+    expect(spoofed.status).toBe(400);
+
+    const { rows: [adminMembership] } = await h.owner.query(
+      `SELECT id FROM memberships WHERE tenant_id = $1 AND 'CLINIC_ADMIN' = ANY(roles) LIMIT 1`,
+      [f.clinic.id],
+    );
+    const adminCtx = await clinicContextFor(f.clinic.id, adminMembership.id);
+    const appointmentsService = h.app.get(AppointmentsService);
+
+    // Internal service path honors requireApprovalForExternal: true -> PENDING_APPROVAL
+    const extPending = await appointmentsService.createWithScope(
+      adminCtx,
+      {
+        doctorId: f.doctor.id,
+        branchId: f.main,
+        patientId: f.patient.id,
+        startsAt: at(MON, '10:30'),
+        source: 'WHATSAPP',
+      },
+      { allowExternalSource: true },
+    );
+    expect(extPending.status).toBe('PENDING_APPROVAL');
+    expect(extPending.approvalExpiresAt).toBeTruthy();
+
+    // Flip policies: staff requires approval, external does not
+    await f.admin.patch('/scheduling-settings', {
+      requireApprovalForStaff: true,
+      requireApprovalForExternal: false,
+    });
+
+    // Staff booking (even with INTERNAL_API) stays PENDING_APPROVAL
+    const staffPending = await f.reception.post('/appointments', {
+      doctorId: f.doctor.id,
+      branchId: f.main,
+      patientId: f.patient.id,
+      startsAt: at(MON, '11:30'),
+      source: 'INTERNAL_API',
+    });
+    expect(staffPending.status).toBe(201);
+    expect(staffPending.body.status).toBe('PENDING_APPROVAL');
+
+    // Internal service path with WHATSAPP honors requireApprovalForExternal: false -> CONFIRMED
+    const extConfirmed = await appointmentsService.createWithScope(
+      adminCtx,
+      {
+        doctorId: f.doctor.id,
+        branchId: f.main,
+        patientId: f.patient.id,
+        startsAt: at(MON, '12:00'),
+        source: 'WHATSAPP',
+      },
+      { allowExternalSource: true },
+    );
+    expect(extConfirmed.status).toBe('CONFIRMED');
+    expect(extConfirmed.approvalExpiresAt).toBeNull();
   });
 
   it('applies duration precedence: appointment_type -> doctor_schedule -> doctor_profile', async () => {
@@ -531,15 +604,23 @@ describe('read APIs: list masking, detail decryption + VIEW log, summary, pendin
       patientId: f.patient.id,
       startsAt: at(MON, '10:00'),
     });
-    const a2 = await f.reception.post('/appointments', {
-      doctorId: f.doctor.id,
-      branchId: f.second,
-      patientId: f.patient.id,
-      startsAt: at(TUE, '14:00'),
-      source: 'WHATSAPP',
-    });
+    const { rows: [adminMembership] } = await h.owner.query(
+      `SELECT id FROM memberships WHERE tenant_id = $1 AND 'CLINIC_ADMIN' = ANY(roles) LIMIT 1`,
+      [f.clinic.id],
+    );
+    const a2Body = await h.app.get(AppointmentsService).createWithScope(
+      await clinicContextFor(f.clinic.id, adminMembership.id),
+      {
+        doctorId: f.doctor.id,
+        branchId: f.second,
+        patientId: f.patient.id,
+        startsAt: at(TUE, '14:00'),
+        source: 'WHATSAPP',
+      },
+      { allowExternalSource: true },
+    );
     expect(a1.status).toBe(201);
-    expect(a2.status).toBe(201);
+    const a2 = { body: a2Body };
 
     // Make a2 expire sooner than a1 so pending-approval orders a2 first
     await h.owner.query(`UPDATE appointments SET approval_expires_at = now() + interval '5 minutes' WHERE id = $1`, [a2.body.id]);
@@ -593,11 +674,20 @@ describe('read APIs: list masking, detail decryption + VIEW log, summary, pendin
     // Other doctor cannot view Dr. Rao's appointment
     expect((await f.otherDoctor.client.get(`/appointments/${a1.body.id}`)).status).toBe(404);
 
-    // pending-approval orders soonest approvalExpiresAt first (a2 before a1)
+    // pending-approval orders soonest approvalExpiresAt first (a2 before a1) and logs LIST access
+    const { rows: [listBefore] } = await h.owner.query(
+      `SELECT count(*)::int AS c FROM patient_access_logs WHERE tenant_id = $1 AND patient_id = $2 AND action = 'LIST'`,
+      [f.clinic.id, f.patient.id],
+    );
     const pending = await f.reception.get('/appointments/pending-approval');
     expect(pending.status).toBe(200);
     expect(pending.body.items.map((x: { id: string }) => x.id)).toEqual([a2.body.id, a1.body.id]);
     expect(pending.body.items[0].patient.phone).toBe('••••3210');
+    const { rows: [listAfter] } = await h.owner.query(
+      `SELECT count(*)::int AS c FROM patient_access_logs WHERE tenant_id = $1 AND patient_id = $2 AND action = 'LIST'`,
+      [f.clinic.id, f.patient.id],
+    );
+    expect(listAfter.c).toBe(listBefore.c + 1);
 
     // Summary counts
     const summary = await f.reception.get('/appointments/summary');

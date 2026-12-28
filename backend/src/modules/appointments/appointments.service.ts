@@ -16,15 +16,26 @@ import { settingsOf, type SchedulingRules } from '../scheduling/settings.js';
 import { addDays, localDay, toInstant } from '../scheduling/time.js';
 import { chooseBranches, findDoctor, visibilityOf } from '../scheduling/visibility.js';
 import { actorAccessOf, appointmentScopeWhere, assertBranchAllowed, canApprove } from './appointment-visibility.js';
-import type {
-  AppointmentAvailabilityQuery, AppointmentListQuery, AppointmentSummaryQuery, CreateAppointmentDto,
-  CreateHoldDto, PendingApprovalQuery,
+import {
+  STAFF_APPOINTMENT_SOURCES,
+  type AppointmentAvailabilityQuery, type AppointmentListQuery, type AppointmentSummaryQuery,
+  type CreateAppointmentDto, type CreateHoldDto, type PendingApprovalQuery,
 } from './appointments.dto.js';
 import { IdempotencyService } from './idempotency.service.js';
 import { NumberingService } from './numbering.service.js';
 
 const PHONE = 'patients.phone_encrypted';
-const STAFF_SOURCES: readonly AppointmentSource[] = ['ADMIN', 'RECEPTIONIST'];
+const EXTERNAL_SOURCES: readonly AppointmentSource[] = ['WHATSAPP', 'ONLINE'];
+
+export type CreateAppointmentInput = Omit<CreateAppointmentDto, 'source'> & {
+  source?: AppointmentSource;
+};
+
+export interface CreateAppointmentOptions {
+  idempotencyKey?: string;
+  /** True only for trusted internal/Phase 4 callers (e.g. WhatsApp/online booking flows). */
+  allowExternalSource?: boolean;
+}
 
 interface DriverCause {
   originalCode?: string;
@@ -207,6 +218,31 @@ export class AppointmentsService {
   }
 
   async create(ctx: ClinicContext, dto: CreateAppointmentDto, idempotencyKey?: string) {
+    if (dto.source !== undefined && !STAFF_APPOINTMENT_SOURCES.includes(dto.source)) {
+      throw AppError.badRequest(
+        'EXTERNAL_SOURCE_FORBIDDEN',
+        'External appointment sources cannot be specified by staff booking requests.',
+      );
+    }
+    return this.createWithScope(ctx, dto, { idempotencyKey, allowExternalSource: false });
+  }
+
+  /**
+   * Reusable booking path shared by HTTP staff bookings and trusted internal/Phase 4 integrations.
+   * Staff calls (`allowExternalSource: false`) always enforce `requireApprovalForStaff`.
+   */
+  async createWithScope(
+    ctx: ClinicContext,
+    dto: CreateAppointmentInput,
+    options: CreateAppointmentOptions = {},
+  ) {
+    const { idempotencyKey, allowExternalSource = false } = options;
+    if (!allowExternalSource && dto.source !== undefined && EXTERNAL_SOURCES.includes(dto.source)) {
+      throw AppError.badRequest(
+        'EXTERNAL_SOURCE_FORBIDDEN',
+        'External appointment sources cannot be specified by staff booking requests.',
+      );
+    }
     const cipher = await this.crypto.forTenant(ctx);
     const { body } = await this.db.tenant(ctx, (tx) =>
       this.idempotency.run(tx, ctx.tenantId, 'appointments.create', idempotencyKey, dto, async () => {
@@ -286,9 +322,10 @@ export class AppointmentsService {
 
         const source: AppointmentSource = dto.source
           ?? (access.roles.includes('CLINIC_ADMIN') ? 'ADMIN' : 'RECEPTIONIST');
-        const needsApproval = STAFF_SOURCES.includes(source)
-          ? settings.requireApprovalForStaff
-          : settings.requireApprovalForExternal;
+        const usesExternalPolicy = allowExternalSource && EXTERNAL_SOURCES.includes(source);
+        const needsApproval = usesExternalPolicy
+          ? settings.requireApprovalForExternal
+          : settings.requireApprovalForStaff;
         const status: AppointmentStatus = needsApproval ? 'PENDING_APPROVAL' : 'CONFIRMED';
         const approvalExpiresAt = needsApproval
           ? new Date(now.getTime() + settings.approvalExpiryMinutes * 60_000)
@@ -455,19 +492,7 @@ export class AppointmentsService {
         select: listSelect,
       });
 
-      const patientIds = [...new Set(rows.map((r) => r.patient.id))];
-      if (patientIds.length > 0) {
-        await tx.patientAccessLog.createMany({
-          data: patientIds.map((patientId) => ({
-            tenantId: ctx.tenantId,
-            patientId,
-            membershipId: ctx.membershipId,
-            action: 'LIST',
-            ip: ctx.ip,
-            requestId: ctx.requestId,
-          })),
-        });
-      }
+      await logPatientAccessList(tx, ctx, rows);
 
       return toPage(rows.map((r) => formatListRow(r, cipher, access)), total, q);
     });
@@ -537,6 +562,8 @@ export class AppointmentsService {
         ...toSkipTake(q),
         select: listSelect,
       });
+
+      await logPatientAccessList(tx, ctx, rows);
 
       return toPage(rows.map((r) => formatListRow(r, cipher, access)), total, q);
     });
@@ -654,6 +681,25 @@ export class AppointmentsService {
       };
     });
   }
+}
+
+async function logPatientAccessList(
+  tx: Tx,
+  ctx: ClinicContext,
+  rows: readonly { patient: { id: string } }[],
+): Promise<void> {
+  const patientIds = [...new Set(rows.map((r) => r.patient.id))];
+  if (patientIds.length === 0) return;
+  await tx.patientAccessLog.createMany({
+    data: patientIds.map((patientId) => ({
+      tenantId: ctx.tenantId,
+      patientId,
+      membershipId: ctx.membershipId,
+      action: 'LIST',
+      ip: ctx.ip,
+      requestId: ctx.requestId,
+    })),
+  });
 }
 
 function formatListRow(
