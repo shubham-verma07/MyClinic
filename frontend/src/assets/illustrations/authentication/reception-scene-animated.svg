@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+<title id="title">DocDin clinic reception</title><desc id="desc">Human-centered clinic reception illustration with subtle breathing, blinking, waving and floating accent animations.</desc>
+<style>
+:root{--teal:#0F4C5C;--mint:#E0F2F1;--coral:#E36414}
+.teal{fill:var(--teal)}.mint{fill:var(--mint)}.coral{fill:var(--coral)}
+.line{fill:none;stroke:var(--teal);stroke-width:12;stroke-linecap:round;stroke-linejoin:round}
+.fine{fill:none;stroke:var(--teal);stroke-width:7;stroke-linecap:round;stroke-linejoin:round}
+.accent{fill:none;stroke:var(--coral);stroke-width:10;stroke-linecap:round;stroke-linejoin:round}
+
+.breathe{transform-box:fill-box;transform-origin:50% 100%;animation:breathe 3.8s ease-in-out infinite}
+.wave{transform-box:fill-box;transform-origin:15% 85%;animation:wave 3.4s ease-in-out infinite}
+.blink{animation:blink 5s ease-in-out infinite;transform-origin:center}
+.float{animation:float 4s ease-in-out infinite}
+@keyframes breathe{0%,100%{transform:translateY(0)}50%{transform:translateY(-4px)}}
+@keyframes wave{0%,70%,100%{transform:rotate(0)}78%{transform:rotate(-10deg)}86%{transform:rotate(6deg)}93%{transform:rotate(-3deg)}}
+@keyframes blink{0%,46%,49%,100%{transform:scaleY(1)}47.5%{transform:scaleY(.12)}}
+@keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-9px)}}
+
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+<g id="backdrop"><path class="mint" d="M70 110C70 72 101 42 139 42H373C411 42 442 73 442 111V390C442 428 411 458 373 458H139C101 458 70 428 70 390Z"/></g>
+<g id="window"><path d="M105 104C105 91 116 80 129 80H235C248 80 259 91 259 104V221H105Z" fill="none" stroke="#0F4C5C" stroke-width="10" stroke-linejoin="round"/><path class="fine" d="M182 84V217M110 153H254"/><circle class="coral" cx="231" cy="111" r="27"/><path class="mint" d="M122 194C139 171 160 171 177 194V216H122Z"/></g>
+<g id="clinic-sign"><path class="teal" d="M301 91C301 79 311 69 323 69H408C420 69 430 79 430 91V147H301Z"/><path d="M365 84V130M343 107H387" stroke="#E0F2F1" stroke-width="13" stroke-linecap="round"/></g>
+<g id="reception-counter"><path class="teal" d="M76 321C76 306 88 294 103 294H414C429 294 441 306 441 321V366H76Z"/><path class="mint" d="M95 316H421V350H95Z"/><path class="fine" d="M95 350H421M121 366V392M397 366V392"/></g>
+<g id="receptionist" class="breathe"><path class="teal" d="M132 319C137 269 154 240 185 232C218 240 235 269 239 319Z"/><path class="mint" d="M166 246L185 265L204 246L218 319H151Z"/><path class="coral" d="M155 180C155 148 168 128 190 128C214 128 227 148 227 180V192C227 218 210 236 190 236C170 236 155 218 155 192Z"/><path class="teal" d="M149 181C145 150 160 119 191 116C221 114 239 137 235 168C226 158 217 151 202 148C184 162 169 168 149 168Z"/><path class="fine blink" d="M174 180H184M202 180H212"/><path class="accent" d="M186 211C192 217 199 217 205 211"/></g>
+<g id="patient"><path class="coral" d="M305 319C309 275 323 251 350 246C378 251 392 275 396 319Z"/><path class="mint" d="M335 257L350 274L366 257L378 319H322Z"/><path class="teal" d="M321 198C321 172 333 154 352 154C374 154 385 173 385 198V210C385 233 371 247 353 247C334 247 321 232 321 210Z"/><path class="coral" d="M315 190C315 159 333 141 357 141C378 141 393 157 392 183C382 172 370 168 356 168C343 180 331 184 315 190Z"/><path class="fine" d="M338 204H345M361 204H368"/></g>
+<g id="receptionist-wave" class="wave"><path d="M216 267C236 258 247 246 252 226" fill="none" stroke="#0F4C5C" stroke-width="19" stroke-linecap="round"/><path class="coral" d="M242 226C237 218 240 207 247 203C253 200 260 204 262 211L267 225C269 233 264 241 256 243C249 245 244 237 242 226Z"/></g>
+<g id="floating-medical-cross" class="float"><path class="accent" d="M280 113V137M268 125H292"/></g>
+</svg>

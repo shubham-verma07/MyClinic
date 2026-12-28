@@ -42,15 +42,15 @@ export function ClinicDetailPage() {
 
   return (
     <>
-      <Link to="/platform/clinics" className="mb-3 inline-block text-primary underline-offset-4 hover:underline">Back to clinics</Link>
+      <Link to="/platform/clinics" className="mb-3 inline-block font-medium text-primary underline underline-offset-4 md:hidden">Back to clinics</Link>
       <Loaded query={clinic}>
         {(c) => (
           <div className="grid gap-6">
             <div>
-              <PageHeader title={c.name}>
+              <PageHeader title={c.name} art="clinic">
                 {c.status === 'ACTIVE' ? (
                   <ConfirmButton
-                    key="suspend" destructive label="Suspend clinic" confirm="Suspend clinic" done="Clinic suspended" title={`Suspend ${c.name}?`}
+                    key="suspend" destructive label="Pause clinic" confirm="Pause clinic" done="Clinic paused" title={`Pause ${c.name}?`}
                     description="Its staff lose access immediately. Nothing is deleted, and you can reactivate it at any time."
                     action={() => setStatus('suspend')}
                   />
@@ -61,10 +61,10 @@ export function ClinicDetailPage() {
                   />
                 )}
               </PageHeader>
-              <p className="-mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
+              <p className="-mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
                 <Status value={c.status} />
                 <span>{c.slug}</span>
-                <span>{c.branchCount} {c.branchCount === 1 ? 'branch' : 'branches'}, {c.staffCount} active staff, registered {formatDate(c.createdAt)}</span>
+                <span>{c.branchCount} {c.branchCount === 1 ? 'branch' : 'branches'}, {c.staffCount} active staff, added {formatDate(c.createdAt)}</span>
               </p>
             </div>
             <Panel title="Admins" action={<Button variant="outline" onClick={() => setInviting(true)}>Invite admin</Button>}>

@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ApiProperty } from '@nestjs/swagger';
+import { BRAND } from '../../common/brand.js';
 import type { ActionTokenPurpose } from '../../generated/prisma/enums.js';
 import type { IssuedLink } from '../identity/identity.service.js';
 import { MAIL_TRANSPORT, type MailMessage, type MailTransport } from './mail.transport.js';
@@ -16,11 +17,11 @@ const EVENTS: Record<SecurityEvent, string> = {
 
 const LINKS: Record<ActionTokenPurpose, (clinic?: string) => { subject: string; intro: string }> = {
   INVITATION: (clinic) => ({
-    subject: `Invitation to join ${clinic ?? 'a clinic'}`,
-    intro: `You are invited to join ${clinic ?? 'a clinic'}. Open this link to accept:`,
+    subject: `Invitation to join ${clinic ?? 'a clinic'} on ${BRAND.name}`,
+    intro: `You are invited to join ${clinic ?? 'a clinic'} on ${BRAND.name}. Open this link to accept:`,
   }),
-  PASSWORD_RESET: () => ({ subject: 'Reset your password', intro: 'Open this link to choose a new password:' }),
-  EMAIL_VERIFICATION: () => ({ subject: 'Confirm your email address', intro: 'Open this link to confirm your email address:' }),
+  PASSWORD_RESET: () => ({ subject: `Reset your ${BRAND.name} password`, intro: `Open this link to choose a new password for ${BRAND.name}:` }),
+  EMAIL_VERIFICATION: () => ({ subject: `Confirm your email address for ${BRAND.name}`, intro: `Open this link to confirm your email address for ${BRAND.name}:` }),
 };
 
 /** What an API response may say about a link. The link itself appears only while e-mail is off. */
@@ -57,14 +58,14 @@ export class Mailer {
   notify(email: string, event: SecurityEvent): void {
     if (!this.enabled) return;
     void this.send({
-      to: email, subject: 'Security notice for your account',
+      to: email, subject: `Security notice for your ${BRAND.name} account`,
       text: `${EVENTS[event]}\n\nTime: ${new Date().toUTCString()}\n\nIf this was not you, change your password and contact your clinic admin.\n`,
     }, event);
   }
 
   private async send(message: MailMessage, kind: string): Promise<boolean> {
     try {
-      await this.transport!.send(message);
+      await this.transport!.send({ ...message, text: `${message.text}\n${BRAND.name}\n${BRAND.tagline}\n` });
       return true;
     } catch (err) {
       // Codes only: the message holds a link, and server replies often repeat the address.

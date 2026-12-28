@@ -39,6 +39,12 @@ describe('Super Admin', () => {
 });
 
 describe('two-step sign-in', () => {
+  it('names the product in the authenticator app', async () => {
+    const { admin, adminEmail } = await h.clinic();
+    const { body } = await admin.post('/auth/mfa/setup', { password: PASSWORD });
+    expect(body.uri).toBe(`otpauth://totp/DocDin:${encodeURIComponent(adminEmail)}?secret=${body.secret}&issuer=DocDin`);
+  });
+
   it('gives no session after the password alone', async () => {
     const clinic = await h.clinic();
     await clinic.admin.enableMfa();

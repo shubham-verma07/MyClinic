@@ -62,7 +62,7 @@ services:
       <<: *owner-env
       SUPER_ADMIN_EMAIL: ${SUPER_ADMIN_EMAIL:-}
       SUPER_ADMIN_PASSWORD: ${SUPER_ADMIN_PASSWORD:-}
-      SUPER_ADMIN_NAME: ${SUPER_ADMIN_NAME:-Super Admin}
+      SUPER_ADMIN_NAME: ${SUPER_ADMIN_NAME:-DocDin Admin}
     networks: [data]
     depends_on: { migrate: { condition: service_completed_successfully } }
 

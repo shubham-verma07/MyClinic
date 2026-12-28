@@ -10,7 +10,7 @@ export type AccessRule =
   | { kind: 'public' }
   | { kind: 'authenticated' }
   | { kind: 'super-admin' }
-  | { kind: 'clinic'; permission: Permission };
+  | { kind: 'clinic'; anyOf: Permission[] };
 
 export const ACCESS_RULE = 'access-rule';
 
@@ -20,9 +20,10 @@ export const Authenticated = () =>
   applyDecorators(SetMetadata(ACCESS_RULE, { kind: 'authenticated' } satisfies AccessRule), ApiBearerAuth());
 export const SuperAdminOnly = () =>
   applyDecorators(SetMetadata(ACCESS_RULE, { kind: 'super-admin' } satisfies AccessRule), ApiBearerAuth());
-export const RequirePermission = (permission: Permission) =>
+/** Several permissions: one of them is enough, and the service decides what each may do. */
+export const RequirePermission = (...anyOf: Permission[]) =>
   applyDecorators(
-    SetMetadata(ACCESS_RULE, { kind: 'clinic', permission } satisfies AccessRule),
+    SetMetadata(ACCESS_RULE, { kind: 'clinic', anyOf } satisfies AccessRule),
     ApiBearerAuth(),
     ApiHeader({ name: 'X-Clinic-Id', required: true, description: 'Clinic to act in. Checked against your memberships.' }),
   );
@@ -35,6 +36,7 @@ export interface PrincipalMembership {
   clinicStatus: ClinicStatus;
   timezone: string;
   roles: ClinicRole[];
+  managesSchedules: boolean;
 }
 
 export interface Principal {
@@ -64,6 +66,7 @@ export interface Actor {
 export interface ClinicContext extends Actor {
   tenantId: string;
   membershipId: string;
+  permissions: Permission[];
 }
 
 export interface AppRequest extends Request {

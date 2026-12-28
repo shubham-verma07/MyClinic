@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { acceptInvitation, newClinic, PASSWORD, ROOT, signIn, takeLink } from './helpers'
+import { acceptInvitation, menu, newClinic, PASSWORD, ROOT, signIn, takeLink } from './helpers'
 
 test('a clinic goes from registration to a working team', async ({ page: root, browser }) => {
   await signIn(root, ROOT)
@@ -21,7 +21,7 @@ test('a clinic goes from registration to a working team', async ({ page: root, b
   })
 
   await test.step('admin adds, edits, closes and reopens a branch', async () => {
-    await admin.getByRole('link', { name: 'Branches' }).click()
+    await menu(admin, 'Branches').click()
     for (const branch of ['Baner', 'Kothrud']) {
       await admin.getByRole('button', { name: 'Add branch' }).click()
       await admin.getByLabel('Branch name').fill(branch)
@@ -49,7 +49,7 @@ test('a clinic goes from registration to a working team', async ({ page: root, b
 
   let doctorLink = ''
   await test.step('admin invites a doctor', async () => {
-    await admin.getByRole('link', { name: 'Staff' }).click()
+    await menu(admin, 'Staff').click()
     await admin.getByRole('button', { name: 'Invite staff' }).click()
     const dialog = admin.getByRole('dialog')
     await dialog.getByLabel('Email').fill(`doc-${Date.now()}@e2e.example`)
@@ -69,15 +69,17 @@ test('a clinic goes from registration to a working team', async ({ page: root, b
 
   const doctor = await acceptInvitation(browser, doctorLink)
   await test.step('doctor sees the clinic but cannot manage it', async () => {
-    await expect(doctor.getByRole('heading', { name: 'Overview' })).toBeVisible()
-    await expect(doctor.getByRole('link', { name: 'Activity' })).toHaveCount(0)
+    await expect(doctor.getByRole('heading', { name: 'Today' })).toBeVisible()
+    await expect(doctor.getByRole('link', { name: 'Activity history' })).toHaveCount(0)
     await doctor.getByRole('link', { name: 'Staff' }).click()
     await expect(doctor.getByRole('heading', { name: 'Dr. Farah Khan' })).toBeVisible()
     await expect(doctor.getByRole('main').getByRole('button', { name: /Invite|Edit|Remove/ })).toHaveCount(0)
+    await menu(doctor, 'Settings').click()
+    await expect(doctor.getByRole('main').getByRole('link')).toHaveCount(2)
     await doctor.getByRole('link', { name: 'Clinic profile' }).click()
     await expect(doctor.getByLabel('Clinic name')).toBeDisabled()
     await doctor.goto(`${new URL(doctor.url()).pathname.replace('/profile', '/activity')}`)
-    await expect(doctor.getByRole('heading', { name: 'Overview' })).toBeVisible()
+    await expect(doctor.getByRole('heading', { name: 'Today' })).toBeVisible()
   })
 
   await test.step('a role change reaches the doctor', async () => {
@@ -103,24 +105,24 @@ test('a clinic goes from registration to a working team', async ({ page: root, b
   })
 
   await test.step('activity tells the story', async () => {
-    await admin.getByRole('link', { name: 'Activity', exact: true }).click()
+    await admin.getByRole('link', { name: 'Activity history' }).click()
     await expect(admin.getByText('Meera Joshi removed access for Dr. Farah Khan')).toBeVisible()
-    await expect(admin.getByText('Platform team registered the clinic')).toBeVisible()
+    await expect(admin.getByText('DocDin Admin added the clinic')).toBeVisible()
   })
 
   await test.step('suspension blocks the clinic until it is lifted', async () => {
     await root.getByLabel('Search by name or city').fill(name)
     await root.getByRole('link', { name }).click()
-    await root.getByRole('button', { name: 'Suspend clinic' }).click()
-    await root.getByRole('alertdialog').getByRole('button', { name: 'Suspend clinic' }).click()
-    await expect(root.getByText('Clinic suspended')).toBeVisible()
+    await root.getByRole('button', { name: 'Pause clinic' }).click()
+    await root.getByRole('alertdialog').getByRole('button', { name: 'Pause clinic' }).click()
+    await expect(root.getByText('Clinic paused')).toBeVisible()
     await admin.reload()
-    await expect(admin.getByRole('heading', { name: `${name} is suspended` })).toBeVisible()
+    await expect(admin.getByRole('heading', { name: `${name} is paused` })).toBeVisible()
     await root.getByRole('button', { name: 'Reactivate clinic' }).click()
     await root.getByRole('alertdialog').getByRole('button', { name: 'Reactivate clinic' }).click()
-    await expect(root.getByRole('button', { name: 'Suspend clinic' })).toBeVisible()
+    await expect(root.getByRole('button', { name: 'Pause clinic' })).toBeVisible()
     await admin.reload()
-    await expect(admin.getByRole('heading', { name: 'Activity' })).toBeVisible()
+    await expect(admin.getByRole('heading', { name: 'Activity history' })).toBeVisible()
   })
 })
 
@@ -132,7 +134,7 @@ test('Super Admin edits a clinic, adds an admin and resets a password', async ({
 
   await root.getByLabel('City').fill('Nashik')
   await root.getByRole('button', { name: 'Save changes' }).click()
-  await expect(root.getByText('Platform team changed').or(root.getByText('changed the clinic profile (city)'))).toBeVisible()
+  await expect(root.getByText('DocDin Admin changed').or(root.getByText('changed the clinic profile (city)'))).toBeVisible()
 
   await root.getByRole('button', { name: 'Invite admin' }).click()
   await root.getByRole('dialog').getByLabel('Name').fill('Second Admin')

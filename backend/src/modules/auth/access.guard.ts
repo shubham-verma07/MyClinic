@@ -44,7 +44,7 @@ export class AccessGuard implements CanActivate {
     if (rule.kind === 'super-admin' && !principal.mfaVerified && this.config.get('SUPER_ADMIN_MFA', { infer: true }) === 'required') {
       throw AppError.forbidden('MFA_REQUIRED', 'Turn on two-step sign-in in your account first.');
     }
-    if (rule.kind === 'clinic') req.clinicContext = this.enterClinic(req, principal, rule.permission);
+    if (rule.kind === 'clinic') req.clinicContext = this.enterClinic(req, principal, rule.anyOf);
     return true;
   }
 
@@ -63,7 +63,7 @@ export class AccessGuard implements CanActivate {
   }
 
   /** The header only selects among the caller's own memberships; it grants nothing. */
-  private enterClinic(req: AppRequest, principal: Principal, permission: Permission): ClinicContext {
+  private enterClinic(req: AppRequest, principal: Principal, anyOf: Permission[]): ClinicContext {
     const clinicId = req.headers[CLINIC_HEADER];
     if (typeof clinicId !== 'string' || !isUUID(clinicId)) {
       throw AppError.badRequest('CLINIC_REQUIRED', 'Choose a clinic first.');
@@ -74,9 +74,10 @@ export class AccessGuard implements CanActivate {
     if (membership.clinicStatus !== 'ACTIVE') {
       throw AppError.forbidden('CLINIC_SUSPENDED', 'This clinic is suspended. Contact support.');
     }
-    if (!permissionsFor(membership.roles).includes(permission)) {
+    const permissions = permissionsFor(membership.roles, membership.managesSchedules);
+    if (!anyOf.some((p) => permissions.includes(p))) {
       throw AppError.forbidden('FORBIDDEN', 'You do not have permission to do this.');
     }
-    return { ...toActor(req), tenantId: membership.tenantId, membershipId: membership.membershipId };
+    return { ...toActor(req), tenantId: membership.tenantId, membershipId: membership.membershipId, permissions };
   }
 }

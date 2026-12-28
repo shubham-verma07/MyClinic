@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
+import { BRAND } from '../common/brand.js';
 import { PasswordService } from '../modules/identity/password.service.js';
 
 /**
@@ -22,7 +23,7 @@ try {
   const { rows } = await client.query<{ id: string }>(
     `INSERT INTO users (id, email, full_name, is_super_admin) VALUES ($1, $2, $3, true)
      ON CONFLICT (email) DO NOTHING RETURNING id`,
-    [randomUUID(), email, process.env.SUPER_ADMIN_NAME?.trim() || 'Super Admin'],
+    [randomUUID(), email, process.env.SUPER_ADMIN_NAME?.trim() || BRAND.admin],
   );
   if (rows.length === 0) {
     console.log(`An account for ${email} already exists. Nothing changed.`);

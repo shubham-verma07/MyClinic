@@ -1,24 +1,42 @@
+import { lazy, Suspense } from 'react'
 import { Link, Navigate, Route, Routes } from 'react-router'
 import { Button } from '@/components/ui/button'
-import { ClinicShell, DoorPage, PlatformShell, RequirePermission, RequireSession } from '@/components/shell'
+import { ClinicShell, ErrorPage, PlatformShell, RequirePermission, RequireSession } from '@/components/shell'
 import { homePath, useSession } from '@/lib/session'
-import { AccountPage, ClinicChooser } from '@/pages/account'
-import { ClinicActivity, PlatformActivity } from '@/pages/activity'
-import { BranchesPage } from '@/pages/clinic/branches'
-import { ClinicOverview } from '@/pages/clinic/overview'
-import { ClinicProfilePage } from '@/pages/clinic/profile'
-import { StaffPage } from '@/pages/clinic/staff'
 import { LoginPage } from '@/pages/login'
-import { ForgotPasswordPage, InvitationPage, ResetPasswordPage, VerifyEmailPage } from '@/pages/one-time-links'
-import { ClinicDetailPage } from '@/pages/platform/clinic-detail'
-import { ClinicsPage } from '@/pages/platform/clinics'
-import { PlatformOverview } from '@/pages/platform/overview'
+
+// Only the sign-in page comes with the first load, the rest when somebody opens it
+const ClinicActivity = lazy(() => import('@/pages/activity').then((p) => ({ default: p.ClinicActivity })))
+const PlatformActivity = lazy(() => import('@/pages/activity').then((p) => ({ default: p.PlatformActivity })))
+const BranchesPage = lazy(() => import('@/pages/clinic/branches').then((p) => ({ default: p.BranchesPage })))
+const CalendarPage = lazy(() => import('@/pages/clinic/calendar').then((p) => ({ default: p.CalendarPage })))
+const DoctorPage = lazy(() => import('@/pages/clinic/doctor').then((p) => ({ default: p.DoctorPage })))
+const MyDoctorPage = lazy(() => import('@/pages/clinic/doctor').then((p) => ({ default: p.MyDoctorPage })))
+const DoctorsPage = lazy(() => import('@/pages/clinic/doctors').then((p) => ({ default: p.DoctorsPage })))
+const HolidaysPage = lazy(() => import('@/pages/clinic/holidays').then((p) => ({ default: p.HolidaysPage })))
+const HoursPage = lazy(() => import('@/pages/clinic/hours').then((p) => ({ default: p.HoursPage })))
+const LeavePage = lazy(() => import('@/pages/clinic/leave').then((p) => ({ default: p.LeavePage })))
+const ClinicOverview = lazy(() => import('@/pages/clinic/overview').then((p) => ({ default: p.ClinicOverview })))
+const ClinicProfilePage = lazy(() => import('@/pages/clinic/profile').then((p) => ({ default: p.ClinicProfilePage })))
+const PatientPage = lazy(() => import('@/pages/clinic/patient').then((p) => ({ default: p.PatientPage })))
+const PatientsPage = lazy(() => import('@/pages/clinic/patients').then((p) => ({ default: p.PatientsPage })))
+const SettingsPage = lazy(() => import('@/pages/clinic/settings').then((p) => ({ default: p.SettingsPage })))
+const StaffPage = lazy(() => import('@/pages/clinic/staff').then((p) => ({ default: p.StaffPage })))
+const ClinicDetailPage = lazy(() => import('@/pages/platform/clinic-detail').then((p) => ({ default: p.ClinicDetailPage })))
+const ClinicsPage = lazy(() => import('@/pages/platform/clinics').then((p) => ({ default: p.ClinicsPage })))
+const PlatformOverview = lazy(() => import('@/pages/platform/overview').then((p) => ({ default: p.PlatformOverview })))
+const AccountPage = lazy(() => import('@/pages/account').then((p) => ({ default: p.AccountPage })))
+const ClinicChooser = lazy(() => import('@/pages/account').then((p) => ({ default: p.ClinicChooser })))
+const ForgotPasswordPage = lazy(() => import('@/pages/one-time-links').then((p) => ({ default: p.ForgotPasswordPage })))
+const InvitationPage = lazy(() => import('@/pages/one-time-links').then((p) => ({ default: p.InvitationPage })))
+const ResetPasswordPage = lazy(() => import('@/pages/one-time-links').then((p) => ({ default: p.ResetPasswordPage })))
+const VerifyEmailPage = lazy(() => import('@/pages/one-time-links').then((p) => ({ default: p.VerifyEmailPage })))
 
 const Home = () => <Navigate to={homePath(useSession())} replace />
 
 export function App() {
   return (
-    <Routes>
+    <Suspense fallback={<div className="min-h-svh" role="status" aria-label="Loading" />}><Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route path="/invite" element={<InvitationPage />} />
       <Route path="/reset-password" element={<ResetPasswordPage />} />
@@ -36,15 +54,27 @@ export function App() {
         </Route>
         <Route path="/c/:clinicId" element={<ClinicShell />}>
           <Route index element={<ClinicOverview />} />
+          <Route path="calendar" element={<CalendarPage />} />
+          <Route path="me" element={<MyDoctorPage />} />
+          <Route element={<RequirePermission permission="doctor:read-all" />}><Route path="doctors" element={<DoctorsPage />} /></Route>
+          <Route path="doctors/:doctorId" element={<DoctorPage />} />
+          <Route path="doctors/:doctorId/hours" element={<HoursPage />} />
+          <Route path="leave" element={<LeavePage />} />
+          <Route path="holidays" element={<HolidaysPage />} />
           <Route path="branches" element={<BranchesPage />} />
           <Route path="staff" element={<StaffPage />} />
+          <Route element={<RequirePermission permission="patient:read" />}>
+            <Route path="patients" element={<PatientsPage />} />
+            <Route path="patients/:patientId" element={<PatientPage />} />
+          </Route>
+          <Route path="settings" element={<SettingsPage />} />
           <Route path="profile" element={<ClinicProfilePage />} />
           <Route element={<RequirePermission permission="audit:read" />}><Route path="activity" element={<ClinicActivity />} /></Route>
         </Route>
       </Route>
       <Route path="*" element={
-        <DoorPage title="This page does not exist"><Button asChild><Link to="/">Go to the start page</Link></Button></DoorPage>
+        <main><ErrorPage title="This page does not exist"><Button asChild className="mt-2"><Link to="/">Go to the start page</Link></Button></ErrorPage></main>
       } />
-    </Routes>
+    </Routes></Suspense>
   )
 }

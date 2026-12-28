@@ -1,6 +1,7 @@
 import { Controller, Get, Query } from '@nestjs/common';
 import { ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
 import { IsOptional, IsString, IsUUID, Matches } from 'class-validator';
+import { BRAND } from '../../common/brand.js';
 import { CurrentActor, CurrentClinic, RequirePermission, SuperAdminOnly } from '../../common/access.js';
 import type { Actor, ClinicContext } from '../../common/access.js';
 import { PageQuery, toPage, toSkipTake } from '../../common/pagination.js';
@@ -34,7 +35,7 @@ export class AuditController {
       // Clinics learn that the platform acted, not which operator or from where.
       const items = rows.map(({ id, action, actorType, actorName, entityType, entityId, metadata, createdAt }) => ({
         id, action, actorType, entityType, entityId, metadata, createdAt,
-        actorName: actorType === 'PLATFORM' ? 'Platform team' : actorName,
+        actorName: actorType === 'PLATFORM' ? BRAND.admin : actorName,
       }));
       return toPage(items, total, q);
     });

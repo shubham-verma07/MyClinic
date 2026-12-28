@@ -1,0 +1,162 @@
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Type } from 'class-transformer';
+import {
+  ArrayMaxSize, IsArray, IsBoolean, IsEnum, IsIn, IsInt, IsOptional, IsUUID, Max, Min, ValidateNested,
+} from 'class-validator';
+import { PageQuery } from '../../common/pagination.js';
+import { IfPresent, NullableText, PatchText, RequiredText } from '../../common/validators.js';
+import { BreakKind, DoctorSelfService, LeaveCategory, LeaveDuration, RequestStatus } from '../../generated/prisma/enums.js';
+import { IsDay, IsTime, OptionalDay, OptionalTime } from './time.js';
+
+const Weekday = () => ApiProperty({ minimum: 1, maximum: 7, description: '1 = Monday, 7 = Sunday' });
+
+export class BreakDto {
+  @IsTime() start!: string;
+  @IsTime() end!: string;
+  @ApiProperty({ enum: BreakKind }) @IsEnum(BreakKind) kind!: BreakKind;
+  @NullableText(80) label?: string | null;
+}
+
+export class DaySessionDto {
+  @ApiProperty({ format: 'uuid' }) @IsUUID() branchId!: string;
+  @IsTime() start!: string;
+  @IsTime() end!: string;
+
+  @ApiPropertyOptional({ type: [BreakDto] })
+  @IfPresent() @IsArray() @ArrayMaxSize(12) @ValidateNested({ each: true }) @Type(() => BreakDto)
+  breaks?: BreakDto[];
+}
+
+export class WeekSessionDto extends DaySessionDto {
+  @Weekday() @IsInt() @Min(1) @Max(7) weekday!: number;
+}
+
+const OwnSize = (min: number, max: number) => (target: object, key: string) => {
+  ApiPropertyOptional({ minimum: min, maximum: max, nullable: true, type: Number, description: "Omit or null: the doctor's own value" })(target, key);
+  IsOptional()(target, key); IsInt()(target, key); Min(min)(target, key); Max(max)(target, key);
+};
+
+export class PutScheduleDto {
+  @ApiProperty({ type: [WeekSessionDto], description: 'The whole week. Weekdays without an entry are days off.' })
+  @IsArray() @ArrayMaxSize(56) @ValidateNested({ each: true }) @Type(() => WeekSessionDto)
+  sessions!: WeekSessionDto[];
+
+  /** First day of these hours. Default: today. */
+  @OptionalDay() effectiveFrom?: string;
+  /** Last day. Without it they apply until further notice. */
+  @OptionalDay() effectiveTo?: string;
+
+  @OwnSize(5, 240) consultationMinutes?: number | null;
+  @OwnSize(0, 120) bufferMinutes?: number | null;
+  @OwnSize(5, 480) slotIntervalMinutes?: number | null;
+  @NullableText(500) note?: string | null;
+}
+
+export class CreateOverrideDto {
+  @IsDay() date!: string;
+
+  @ApiProperty({ type: [DaySessionDto], description: 'Hours on this date. Empty: a day off.' })
+  @IsArray() @ArrayMaxSize(8) @ValidateNested({ each: true }) @Type(() => DaySessionDto)
+  sessions!: DaySessionDto[];
+
+  @NullableText(500) note?: string | null;
+}
+
+export class CreateBreakDto extends BreakDto {
+  @Weekday() @IsInt() @Min(1) @Max(7) weekday!: number;
+}
+
+export class UpdateBreakDto {
+  @OptionalTime() start?: string;
+  @OptionalTime() end?: string;
+  @ApiPropertyOptional({ enum: BreakKind }) @IfPresent() @IsEnum(BreakKind) kind?: BreakKind;
+  @NullableText(80) label?: string | null;
+}
+
+export class DecisionDto {
+  @NullableText(500) note?: string | null;
+}
+
+export const HALVES = ['FIRST', 'SECOND'] as const;
+
+export class UpdateLeaveDto {
+  @ApiPropertyOptional({ enum: LeaveDuration }) @IfPresent() @IsEnum(LeaveDuration) duration?: LeaveDuration;
+  @ApiPropertyOptional({ enum: LeaveCategory }) @IfPresent() @IsEnum(LeaveCategory) category?: LeaveCategory;
+  @OptionalDay() startDate?: string;
+  /** Full days only. Default: the start date. */
+  @OptionalDay() endDate?: string;
+  @ApiPropertyOptional({ enum: HALVES, description: 'For HALF_DAY' }) @IfPresent() @IsIn(HALVES) half?: (typeof HALVES)[number];
+  /** For CUSTOM */
+  @OptionalTime() start?: string;
+  /** For CUSTOM */
+  @OptionalTime() end?: string;
+  @NullableText(500) note?: string | null;
+}
+
+export class CreateLeaveDto extends UpdateLeaveDto {
+  @ApiProperty({ enum: LeaveDuration }) @IsEnum(LeaveDuration) declare duration: LeaveDuration;
+  @ApiProperty({ enum: LeaveCategory }) @IsEnum(LeaveCategory) declare category: LeaveCategory;
+  @IsDay() declare startDate: string;
+}
+
+export class LeaveQuery extends PageQuery {
+  @ApiPropertyOptional({ enum: RequestStatus }) @IsOptional() @IsEnum(RequestStatus) status?: RequestStatus;
+  /** Leaves that touch the range */
+  @OptionalDay() from?: string;
+  @OptionalDay() to?: string;
+}
+
+export class ClinicLeaveQuery extends LeaveQuery {
+  @ApiPropertyOptional() @IsOptional() @IsUUID() doctorId?: string;
+}
+
+export class CreateHolidayDto {
+  @RequiredText(2, 120) name!: string;
+  @IsDay() date!: string;
+  @ApiPropertyOptional({ format: 'uuid', nullable: true, type: String, description: 'null: the whole clinic' }) @IsOptional() @IsUUID() branchId?: string | null;
+  @ApiPropertyOptional({ description: 'Repeats every year on the same date' }) @IfPresent() @IsBoolean() isAnnual?: boolean;
+  @NullableText(500) description?: string | null;
+}
+
+export class UpdateHolidayDto {
+  @PatchText(2, 120) name?: string;
+  @OptionalDay() date?: string;
+  @ApiPropertyOptional({ format: 'uuid', nullable: true, type: String }) @IsOptional() @IsUUID() branchId?: string | null;
+  @ApiPropertyOptional() @IfPresent() @IsBoolean() isAnnual?: boolean;
+  @ApiPropertyOptional({ description: 'false: the day is a normal working day again' }) @IfPresent() @IsBoolean() isActive?: boolean;
+  @NullableText(500) description?: string | null;
+}
+
+export class HolidayQuery extends PageQuery {
+  @ApiPropertyOptional({ minimum: 2000, maximum: 2099 }) @IsOptional() @Type(() => Number) @IsInt() @Min(2000) @Max(2099) year?: number;
+  /** Holidays of this branch and of the whole clinic */
+  @ApiPropertyOptional() @IsOptional() @IsUUID() branchId?: string;
+}
+
+export class AvailabilityQuery {
+  /** Default: today */
+  @OptionalDay() from?: string;
+  /** Default: six days after `from`. At most 31 days in all. */
+  @OptionalDay() to?: string;
+  @ApiPropertyOptional() @IsOptional() @IsUUID() branchId?: string;
+  @ApiPropertyOptional({ minimum: 5, maximum: 240, description: 'Minutes, if not the usual consultation' })
+  @IsOptional() @Type(() => Number) @IsInt() @Min(5) @Max(240)
+  duration?: number;
+}
+
+export class CalendarQuery extends PageQuery {
+  /** Any day of the period. Default: today */
+  @OptionalDay() date?: string;
+  @ApiPropertyOptional() @IsOptional() @IsUUID() doctorId?: string;
+  @ApiPropertyOptional() @IsOptional() @IsUUID() branchId?: string;
+}
+
+export class SettingsDto {
+  @ApiPropertyOptional({ enum: DoctorSelfService, description: 'What doctors may do with their own leave' })
+  @IfPresent() @IsEnum(DoctorSelfService) doctorLeave?: DoctorSelfService;
+  @ApiPropertyOptional({ enum: DoctorSelfService, description: 'What doctors may do with their own hours' })
+  @IfPresent() @IsEnum(DoctorSelfService) doctorSchedule?: DoctorSelfService;
+  /** Where a half day of leave begins or ends */
+  @OptionalTime() halfDayTime?: string;
+  @ApiPropertyOptional() @IfPresent() @IsBoolean() allowDuplicateRegistration?: boolean;
+}

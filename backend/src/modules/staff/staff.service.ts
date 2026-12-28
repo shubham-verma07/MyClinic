@@ -10,13 +10,19 @@ import { IdentityService } from '../identity/identity.service.js';
 import { PrincipalService } from '../identity/principal.service.js';
 import { Mailer } from '../mail/mailer.service.js';
 import { MembershipInviter } from './membership-inviter.js';
-import type { DoctorProfileDto, InviteStaffDto, StaffQuery, UpdateStaffDto } from './staff.dto.js';
+import { saveDoctorProfile, setBranches } from './member-details.js';
+import type { InviteStaffDto, StaffQuery, UpdateStaffDto } from './staff.dto.js';
 
 const staffSelect = {
-  id: true, displayName: true, phone: true, roles: true, status: true, joinedAt: true, createdAt: true,
+  id: true, displayName: true, phone: true, roles: true, managesSchedules: true, status: true, joinedAt: true, createdAt: true,
   user: { select: { email: true } },
   branches: { select: { branch: { select: { id: true, name: true } } } },
-  doctorProfile: { select: { id: true, specialization: true, registrationNumber: true, consultationMinutes: true } },
+  doctorProfile: {
+    select: {
+      id: true, specialization: true, qualification: true, registrationNumber: true, description: true, consultationMinutes: true,
+      bufferMinutes: true, slotIntervalMinutes: true, isActive: true,
+    },
+  },
 } satisfies Prisma.MembershipSelect;
 
 type StaffRow = Prisma.MembershipGetPayload<{ select: typeof staffSelect }>;
@@ -72,9 +78,10 @@ export class StaffService {
     const { staff, invitation, clinicName } = await this.db.tenant(ctx, async (tx) => {
       const { membershipId, invitation } = await this.inviter.invite(tx, ctx, {
         tenantId: ctx.tenantId, email: dto.email, displayName: dto.displayName, phone: dto.phone, roles: dto.roles,
+        managesSchedules: dto.managesSchedules,
       });
-      if (dto.branchIds) await this.setBranches(tx, ctx, membershipId, dto.branchIds);
-      if (dto.roles.includes('DOCTOR')) await this.saveDoctorProfile(tx, ctx, membershipId, dto.doctorProfile);
+      if (dto.branchIds) await setBranches(tx, ctx.tenantId, membershipId, dto.branchIds);
+      if (dto.roles.includes('DOCTOR')) await saveDoctorProfile(tx, ctx.tenantId, membershipId, dto.doctorProfile);
       return { staff: await this.read(tx, ctx, membershipId), invitation, clinicName: await this.clinicName(tx, ctx) };
     });
     return { staff, invitation: await this.mailer.deliver(invitation, clinicName) };
@@ -88,10 +95,10 @@ export class StaffService {
       }
       await tx.membership.update({
         where: { id, tenantId: ctx.tenantId },
-        data: { displayName: dto.displayName, phone: dto.phone, roles: dto.roles },
+        data: { displayName: dto.displayName, phone: dto.phone, roles: dto.roles, managesSchedules: dto.managesSchedules },
       });
-      if (dto.branchIds) await this.setBranches(tx, ctx, id, dto.branchIds);
-      if ((dto.roles ?? before.roles).includes('DOCTOR')) await this.saveDoctorProfile(tx, ctx, id, dto.doctorProfile);
+      if (dto.branchIds) await setBranches(tx, ctx.tenantId, id, dto.branchIds);
+      if ((dto.roles ?? before.roles).includes('DOCTOR')) await saveDoctorProfile(tx, ctx.tenantId, id, dto.doctorProfile);
       await this.audit.record(tx, ctx, {
         action: 'staff.updated', entityType: 'membership', entityId: id, tenantId: ctx.tenantId,
         metadata: {
@@ -180,26 +187,6 @@ export class StaffService {
     if (others === 0) {
       throw AppError.conflict('LAST_ADMIN', 'A clinic needs at least one active admin. Make someone else an admin first.');
     }
-  }
-
-  private async setBranches(tx: Tx, ctx: ClinicContext, membershipId: string, branchIds: string[]): Promise<void> {
-    const { tenantId } = ctx;
-    const known = await tx.branch.count({ where: { tenantId, id: { in: branchIds } } });
-    if (known !== branchIds.length) throw AppError.badRequest('UNKNOWN_BRANCH', 'One of the selected branches does not exist.');
-    await tx.membershipBranch.deleteMany({ where: { tenantId, membershipId } });
-    await tx.membershipBranch.createMany({ data: branchIds.map((branchId) => ({ tenantId, membershipId, branchId })) });
-  }
-
-  private async saveDoctorProfile(tx: Tx, ctx: ClinicContext, membershipId: string, dto: DoctorProfileDto = {}) {
-    const { tenantId } = ctx;
-    const data = {
-      specialization: dto.specialization, registrationNumber: dto.registrationNumber, consultationMinutes: dto.consultationMinutes,
-    };
-    await tx.doctorProfile.upsert({
-      where: { tenantId_membershipId: { tenantId, membershipId } },
-      create: { tenantId, membershipId, ...data },
-      update: data,
-    });
   }
 }
 

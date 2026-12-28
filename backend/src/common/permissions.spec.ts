@@ -9,6 +9,11 @@ describe('permissionsFor', () => {
       expect(permissionsFor([role]).filter((p) => p.endsWith(':manage') || p.endsWith(':update') || p === 'audit:read')).toEqual(allowed);
     }
   });
+  it('lets receptionists change schedules only when the clinic says so, and doctors never by that flag', () => {
+    expect(permissionsFor(['RECEPTIONIST'], true)).toContain('schedule:manage');
+    expect(permissionsFor(['RECEPTIONIST'], true)).not.toContain('schedule:approve');
+    expect(permissionsFor(['DOCTOR'], true)).not.toContain('schedule:manage');
+  });
   it('merges several roles without duplicates', () => {
     expect(permissionsFor(['DOCTOR', 'CLINIC_ADMIN'])).toEqual(permissionsFor(['CLINIC_ADMIN']));
   });

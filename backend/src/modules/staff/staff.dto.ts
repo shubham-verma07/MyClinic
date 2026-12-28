@@ -1,7 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
-  ArrayMaxSize, ArrayNotEmpty, ArrayUnique, IsArray, IsEmail, IsEnum, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength,
+  ArrayMaxSize, ArrayNotEmpty, ArrayUnique, IsArray, IsBoolean, IsEmail, IsEnum, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength,
   Min, ValidateNested,
 } from 'class-validator';
 import { PageQuery } from '../../common/pagination.js';
@@ -12,11 +12,21 @@ const Roles = () => ApiProperty({ enum: ClinicRole, isArray: true });
 
 export class DoctorProfileDto {
   @NullableText(120) specialization?: string | null;
+  @NullableText(200) qualification?: string | null;
   @NullableText(60) registrationNumber?: string | null;
+  @NullableText(2000) description?: string | null;
 
   @ApiPropertyOptional({ minimum: 5, maximum: 240, default: 15 })
   @IfPresent() @IsInt() @Min(5) @Max(240)
   consultationMinutes?: number;
+
+  @ApiPropertyOptional({ minimum: 0, maximum: 120, default: 0, description: 'Kept free after each appointment' })
+  @IfPresent() @IsInt() @Min(0) @Max(120)
+  bufferMinutes?: number;
+
+  @ApiPropertyOptional({ minimum: 5, maximum: 480, nullable: true, type: Number, description: 'From one slot start to the next. null: consultation plus buffer' })
+  @IsOptional() @IsInt() @Min(5) @Max(480)
+  slotIntervalMinutes?: number | null;
 }
 
 export class InviteStaffDto {
@@ -37,6 +47,10 @@ export class InviteStaffDto {
   @ApiPropertyOptional({ type: DoctorProfileDto, description: 'Used only with the DOCTOR role' })
   @IfPresent() @ValidateNested() @Type(() => DoctorProfileDto)
   doctorProfile?: DoctorProfileDto;
+
+  @ApiPropertyOptional({ description: 'Lets a receptionist change doctors\' schedules, breaks and leave' })
+  @IfPresent() @IsBoolean()
+  managesSchedules?: boolean;
 }
 
 export class UpdateStaffDto {
@@ -54,6 +68,10 @@ export class UpdateStaffDto {
   @ApiPropertyOptional({ type: DoctorProfileDto })
   @IfPresent() @ValidateNested() @Type(() => DoctorProfileDto)
   doctorProfile?: DoctorProfileDto;
+
+  @ApiPropertyOptional({ description: 'Lets a receptionist change doctors\' schedules, breaks and leave' })
+  @IfPresent() @IsBoolean()
+  managesSchedules?: boolean;
 }
 
 export class StaffQuery extends PageQuery {

@@ -2,6 +2,14 @@ import { expect, test } from '@playwright/test'
 import { demo, enterRecoveryCode, expectAccessible, ROOT, signIn } from './helpers'
 
 test.describe('signing in', () => {
+  test('shows the product name and tagline', async ({ page }) => {
+    await page.goto('/login')
+    await expect(page).toHaveTitle('Sign in | DocDin')
+    await expect(page.getByRole('main').getByRole('img', { name: 'DocDin' })).toBeVisible()
+    await expect(page.getByText('Doctor ka poora din, ek jagah.')).toBeVisible()
+    await expect(page.locator('meta[name=description]')).toHaveAttribute('content', 'Doctor ka poora din, ek jagah.')
+  })
+
   test('explains a wrong password and keeps the email', async ({ page }) => {
     await page.goto('/login')
     await page.getByRole('button', { name: 'Sign in' }).click()
@@ -13,6 +21,17 @@ test.describe('signing in', () => {
     await expect(page.getByLabel('Email')).toHaveValue('nobody@e2e.example')
   })
 
+  test('the narrow menu keeps its icon in view and opens again', async ({ page }) => {
+    await signIn(page, demo('asha@sunrise.example'))
+    await page.getByRole('button', { name: 'Narrow menu' }).click()
+    const menu = page.getByRole('complementary')
+    await expect(menu.getByText('DocDin')).toBeAttached()
+    await menu.getByRole('link', { name: 'Calendar' }).click()
+    await expect(page).toHaveURL(/calendar/)
+    await page.getByRole('button', { name: 'Widen menu' }).click()
+    await expect(menu.getByRole('img', { name: 'DocDin' })).toBeVisible()
+  })
+
   test('returns to the requested page, survives a reload, and signs out', async ({ page, context }) => {
     await page.goto('/platform/activity')
     await expect(page).toHaveURL(/login/)
@@ -22,7 +41,7 @@ test.describe('signing in', () => {
     await enterRecoveryCode(page)
     await expect(page).toHaveURL(/platform\/activity/)
     await page.reload()
-    await expect(page.getByRole('heading', { name: 'Activity' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Activity history' })).toBeVisible()
 
     // Tokens stay out of reach of scripts
     expect(await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }) + document.cookie)).toBe('{}')
@@ -54,7 +73,7 @@ test('a doctor at two clinics switches between them and sees each one alone', as
   await expect(page.getByRole('heading', { name: 'Imran Sheikh' })).toBeVisible()
   await expect(page.getByText('Neha Patil')).toHaveCount(0)
 
-  await page.getByRole('button', { name: 'Dr. Vikram Rao' }).click()
+  await page.getByRole('banner').getByRole('button', { name: 'Dr. Vikram Rao' }).click()
   await page.getByRole('menuitem', { name: 'Switch clinic' }).click()
   await page.getByRole('link', { name: /Sunrise Family Clinic/ }).click()
   await page.getByRole('link', { name: 'Staff' }).click()
@@ -115,7 +134,7 @@ for (const [device, viewport] of Object.entries({ phone: { width: 360, height: 7
     test('clinic pages fit the screen and pass accessibility checks', async ({ page }) => {
       await signIn(page, demo('asha@sunrise.example'))
       const base = new URL(page.url()).pathname
-      for (const path of ['', '/branches', '/staff', '/profile', '/activity']) {
+      for (const path of ['', '/patients', '/branches', '/staff', '/settings', '/profile', '/activity']) {
         await page.goto(base + path)
         await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
         await expectAccessible(page)

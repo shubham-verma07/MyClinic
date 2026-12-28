@@ -4,6 +4,8 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
+import { BRAND } from './common/brand.js';
+import { PHOTO_MAX_BYTES, PHOTO_TYPES } from './modules/doctors/doctors.dto.js';
 import type { Env } from './config/env.js';
 
 /** Shared by main.ts and the integration tests, so tests exercise the real HTTP setup. */
@@ -14,6 +16,7 @@ export function configureApp(app: NestExpressApplication): void {
   app.use(helmet());
   app.use(cookieParser());
   app.useBodyParser('json', { limit: '100kb' });
+  app.useBodyParser('raw', { type: PHOTO_TYPES, limit: PHOTO_MAX_BYTES });
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
   app.enableShutdownHooks();
 
@@ -21,7 +24,7 @@ export function configureApp(app: NestExpressApplication): void {
     const document = SwaggerModule.createDocument(
       app,
       new DocumentBuilder()
-        .setTitle('Clinic Automation API')
+        .setTitle(`${BRAND.name} API`)
         .setDescription(
           'Sign in with POST /auth/login and send the access token as a Bearer token. ' +
             'Clinic routes also need X-Clinic-Id, which is checked against your memberships.',

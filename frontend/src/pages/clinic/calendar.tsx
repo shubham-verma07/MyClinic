@@ -1,0 +1,345 @@
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
+import { useSearchParams } from 'react-router'
+import { Chip, Empty, Filter, Loaded, PageHeader, Pager, Panel } from '@/components/common'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { api, query } from '@/lib/api'
+import {
+  addDays, addMonths, BREAK_LABELS, DAY_LABELS, DAY_TONES, describeDay, formatDay, formatTime, formatTimes, minutesOf, todayIn, useDoctorNames, weekdayOf, WEEKDAYS,
+} from '@/lib/schedule'
+import { useClinic } from '@/lib/session'
+import type { Calendar, CalendarAppointment, CalendarDay, CalendarDoctor, CalendarView, Day, DayStatus, Time } from '@/lib/types'
+import { cn } from '@/lib/utils'
+import { branchesQuery } from './branches'
+
+/** The list shows the appointments of a week; the others show each doctor's time. */
+type Mode = CalendarView | 'list'
+const VIEWS: Record<Mode, string> = { day: 'Day', week: 'Week', month: 'Month', list: 'List' }
+const PAGE_SIZES: Record<CalendarView, number> = { day: 50, week: 25, month: 50 }
+const APPOINTMENT_LABELS: Record<CalendarAppointment['status'], string> = { REQUESTED: 'Pending', CONFIRMED: 'Confirmed', COMPLETED: 'Completed', NO_SHOW: 'No-show' }
+const APPOINTMENT_TONES: Record<CalendarAppointment['status'], string> = { REQUESTED: 'bg-waiting', CONFIRMED: 'bg-primary', COMPLETED: 'bg-muted-foreground', NO_SHOW: 'bg-destructive' }
+
+interface Selected { doctor: CalendarDoctor; day: CalendarDay }
+type OnSelect = (selected: Selected) => void
+
+export function CalendarPage() {
+  const clinic = useClinic()
+  const clinicId = clinic.id
+  const seesAll = clinic.can('doctor:read-all')
+  // In the URL, so that a view can be bookmarked and Back works
+  const [params, setParams] = useSearchParams()
+  const mode = (Object.keys(VIEWS) as Mode[]).find((v) => v === params.get('view')) ?? 'week'
+  const view: CalendarView = mode === 'list' ? 'week' : mode
+  const booking = (Object.keys(APPOINTMENT_LABELS) as CalendarAppointment['status'][]).find((s) => s === params.get('booking')) ?? ''
+  const today = todayIn(clinic.timezone)
+  const date = /^20\d\d-\d\d-\d\d$/.test(params.get('date') ?? '') ? params.get('date')! : today
+  const [doctorId, branchId, status, page] = [params.get('doctor') ?? '', params.get('branch') ?? '', params.get('status') ?? '', Number(params.get('page') ?? 1)]
+  const [selected, setSelected] = useState<Selected | null>(null)
+  const names = useDoctorNames(clinicId, seesAll)
+  const branches = useQuery(branchesQuery(clinicId))
+
+  function show(changes: Record<string, string>) {
+    const next = new URLSearchParams(params)
+    if (!('page' in changes)) next.delete('page')
+    for (const [key, value] of Object.entries(changes)) if (value) next.set(key, value); else next.delete(key)
+    setParams(next)
+  }
+  const move = (n: number) => show({ date: view === 'month' ? addMonths(date, n) : addDays(date, view === 'week' ? 7 * n : n) })
+
+  const calendar = useQuery({
+    queryKey: ['clinic', clinicId, 'calendar', view, date, doctorId, branchId, page], placeholderData: keepPreviousData,
+    queryFn: () => api<Calendar>(`/calendar/${view}${query({ date, doctorId, branchId, page, pageSize: PAGE_SIZES[view] })}`, { clinicId }),
+  })
+
+  return (
+    <>
+      <PageHeader title="Calendar" art="calendar">
+        <div role="group" aria-label="View" className="flex rounded-lg border bg-card p-0.5">
+          {Object.entries(VIEWS).map(([v, label]) => (
+            <Button key={v} variant={v === mode ? 'default' : 'ghost'} aria-pressed={v === mode} onClick={() => show({ view: v })}>{label}</Button>
+          ))}
+        </div>
+      </PageHeader>
+      <div className="mb-4 flex flex-wrap items-center gap-2 sm:gap-3">
+        <div className="flex gap-2">
+          <Button variant="outline" aria-label={`Previous ${view}`} onClick={() => move(-1)}>Previous</Button>
+          <Button variant="outline" onClick={() => show({ date: '' })}>Today</Button>
+          <Button variant="outline" aria-label={`Next ${view}`} onClick={() => move(1)}>Next</Button>
+        </div>
+        <Input type="date" aria-label="Date" className="w-40" value={date} onChange={(e) => { if (e.target.value) show({ date: e.target.value }) }} />
+        {seesAll && <Filter label="Doctor" all="All doctors" options={names} value={doctorId} onChange={(v) => show({ doctor: v })} />}
+        <Filter label="Branch" all="All branches" options={Object.fromEntries((branches.data ?? []).map((b) => [b.id, b.name]))} value={branchId} onChange={(v) => show({ branch: v })} />
+        {mode === 'list'
+          ? <Filter label="Appointment status" all="Any status" options={APPOINTMENT_LABELS} value={booking} onChange={(v) => show({ booking: v })} />
+          : <Filter label="Availability" all="Any availability" options={DAY_LABELS} value={status} onChange={(v) => show({ status: v })} />}
+      </div>
+      <Loaded query={calendar}>
+        {(data) => {
+          // A doctor stays if at least one day matches. shortcut: filters the loaded page, move it to the API if clinics page through 50 doctors
+          const doctors = data.doctors.items.filter((d) => mode === 'list' || !status || d.days.some((day) => day.status === status))
+          const views = { data, doctors, status: status as DayStatus | '', onSelect: setSelected }
+          return (
+            <>
+              <Panel title={titleOf(view, data)} className={cn(calendar.isPlaceholderData && 'opacity-60')}>
+                <Holidays data={data} />
+                {mode === 'list' ? <AppointmentList data={data} branchId={branchId} booking={booking} onSelect={setSelected} />
+                  : doctors.length === 0 ? <Empty>{status || branchId || doctorId ? 'No doctor matches these filters.' : 'No doctors yet.'}</Empty>
+                  : view === 'month' ? <MonthView {...views} onDay={(day) => show({ view: 'day', date: day })} />
+                    : view === 'week' && doctors.length > 1 ? <WeekTable {...views} />
+                      : <Timeline {...views} />}
+                <Pager data={data.doctors} onPage={(p) => show({ page: String(p) })} />
+              </Panel>
+              {mode !== 'list' && <Legend />}
+            </>
+          )
+        }}
+      </Loaded>
+      <DayDialog selected={selected} holidays={calendar.data?.holidays ?? []} onClose={() => setSelected(null)} />
+    </>
+  )
+}
+
+const titleOf = (view: CalendarView, { from, to }: Calendar) => {
+  if (view === 'day') return formatDay(from, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+  if (view === 'month') return formatDay(from, { month: 'long', year: 'numeric' })
+  return `${formatDay(from, { day: 'numeric', month: 'short' })} to ${formatDay(to, { day: 'numeric', month: 'short', year: 'numeric' })}`
+}
+
+function Holidays({ data }: { data: Calendar }) {
+  if (data.holidays.length === 0) return null
+  return (
+    <ul className="flex flex-wrap gap-x-6 gap-y-1 border-b bg-muted px-5 py-3">
+      {data.holidays.map((h) => (
+        <li key={h.id + h.date}><span className="font-medium">{h.name}</span>, {formatDay(h.date, { weekday: 'short', day: 'numeric', month: 'short' })}{h.branch && `, only ${h.branch.name}`}</li>
+      ))}
+    </ul>
+  )
+}
+
+/** Without patient names: the calendar API leaves them out. shortcut: pages by doctor, needs an appointments API once a clinic has over 25 */
+function AppointmentList({ data, branchId, booking, onSelect }: { data: Calendar; branchId: string; booking: CalendarAppointment['status'] | ''; onSelect: OnSelect }) {
+  const days = (data.doctors.items[0]?.days ?? []).map(({ date }, i) => ({
+    date,
+    rows: data.doctors.items.flatMap((doctor) => doctor.days[i].appointments.map((appointment) => ({ doctor, day: doctor.days[i], appointment })))
+      .filter(({ appointment: a }) => (!booking || a.status === booking) && (!branchId || a.branchId === branchId))
+      .sort((a, b) => a.appointment.start.localeCompare(b.appointment.start)),
+  })).filter((d) => d.rows.length > 0)
+  if (days.length === 0) return <Empty>No appointments match in this week.</Empty>
+  return days.map(({ date, rows }) => (
+    <section key={date} className="border-b last:border-b-0">
+      <h3 className="bg-muted px-5 py-2 font-semibold">{formatDay(date, { weekday: 'long', day: 'numeric', month: 'long' })}</h3>
+      <ul className="divide-y">
+        {rows.map(({ doctor, day, appointment: a }) => (
+          <li key={a.id}>
+            <button type="button" onClick={() => onSelect({ doctor, day })} className={cn(cell, 'flex w-full cursor-pointer flex-wrap items-center gap-x-6 gap-y-1 px-5 py-3 text-left hover:bg-accent')}>
+              <span className="w-44 font-medium tabular-nums">{formatTimes(a)}</span>
+              <span className="min-w-0 grow">{doctor.displayName}<BranchName id={a.branchId} /></span>
+              <span className="flex items-center gap-2"><span aria-hidden className={cn('size-3 rounded-full', APPOINTMENT_TONES[a.status])} />{APPOINTMENT_LABELS[a.status]}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  ))
+}
+
+function BranchName({ id }: { id: string }) {
+  const branches = useQuery(branchesQuery(useClinic().id))
+  const name = branches.data?.find((b) => b.id === id)?.name
+  return name ? <span className="text-muted-foreground">, {name}</span> : null
+}
+
+interface ViewProps { data: Calendar; doctors: CalendarDoctor[]; status: DayStatus | ''; onSelect: OnSelect }
+const cell = 'outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset'
+const faded = (status: DayStatus | '', day: CalendarDay) => status !== '' && day.status !== status && 'opacity-35'
+
+/** One bar per row, all on the same hours: many doctors on one day, or the days of one doctor. */
+function Timeline({ data, doctors, status, onSelect }: ViewProps) {
+  const rows = doctors.flatMap((doctor) => doctor.days.map((day) => ({ doctor, day })))
+  const single = data.from !== data.to
+  const times = rows.flatMap(({ day }) => [...day.sessions, ...day.appointments])
+  const first = Math.floor(Math.min(...times.map((t) => minutesOf(t.start)), times.length ? Infinity : 540) / 60)
+  const last = Math.ceil(Math.max(...times.map((t) => minutesOf(t.end)), times.length ? 0 : 1080) / 60)
+  const share = (minutes: number) => ((Math.min(Math.max(minutes, first * 60), last * 60) - first * 60) / ((last - first) * 60)) * 100
+  const place = (r: { start: Time; end: Time }) => ({ left: `${share(minutesOf(r.start))}%`, width: `${share(minutesOf(r.end)) - share(minutesOf(r.start))}%` })
+  const hours = Array.from({ length: last - first + 1 }, (_, i) => first + i)
+  const grid = 'grid gap-x-4 gap-y-1 px-5 sm:grid-cols-[11rem_minmax(0,1fr)]'
+  return (
+    <>
+      <div aria-hidden className={cn(grid, 'pt-3')}>
+        <div className="relative h-5 text-xs text-muted-foreground sm:col-start-2">
+          {hours.map((h, i) => (
+            <span
+              key={h} style={{ left: `${(i / (hours.length - 1)) * 100}%` }}
+              className={cn('absolute whitespace-nowrap', i === hours.length - 1 ? '-translate-x-full' : i > 0 && '-translate-x-1/2', i % 2 === 1 && 'max-md:hidden', hours.length > 9 && i % 4 !== 0 && 'max-sm:hidden')}
+            >
+              {formatTime(`${String(h % 24).padStart(2, '0')}:00`).replace(':00', '')}
+            </span>
+          ))}
+        </div>
+      </div>
+      <ul className="divide-y pb-2">
+        {rows.map(({ doctor, day }) => {
+          const name = single ? formatDay(day.date, { weekday: 'long', day: 'numeric', month: 'short' }) : doctor.displayName
+          return (
+            <li key={doctor.id + day.date}>
+              <button type="button" className={cn(cell, grid, 'w-full cursor-pointer items-center py-3 text-left hover:bg-muted', faded(status, day))} onClick={() => onSelect({ doctor, day })}>
+                <span>
+                  <span className={cn('font-medium', day.date === data.today && single && 'text-primary underline underline-offset-4')}>{name}</span>
+                  <span className="block text-sm text-muted-foreground">{day.status === 'WORKING' ? <span className="sr-only">{describeDay(day)}</span> : describeDay(day)}{!single && day.status === 'WORKING' && doctor.specialization}</span>
+                </span>
+                <span aria-hidden className="relative block h-11 overflow-hidden rounded-md bg-muted">
+                  {hours.slice(1, -1).map((h) => <span key={h} style={{ left: `${share(h * 60)}%` }} className="absolute inset-y-0 border-l" />)}
+                  {day.sessions.map((s) => (
+                    <span key={s.start} style={place(s)} className={cn('absolute inset-y-0', s.holiday || day.status === 'INACTIVE' ? 'bg-secondary' : 'bg-ok', day.override && 'border-y-2 border-dashed border-primary')} />
+                  ))}
+                  {day.sessions.flatMap((s) => s.breaks).map((b) => <span key={b.start} style={place(b)} className="stripes absolute inset-y-0" />)}
+                  {day.leaves.map((l) => <span key={l.start} style={place(l)} className="absolute inset-y-0 bg-away" />)}
+                  {day.appointments.map((a) => <span key={a.id} style={place(a)} className={cn('absolute inset-y-1.5 rounded-sm border-r-2 border-card', APPOINTMENT_TONES[a.status])} />)}
+                </span>
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+    </>
+  )
+}
+
+const shortTimes = (r: { start: Time; end: Time }) => `${formatTime(r.start)} – ${formatTime(r.end)}`.replaceAll(':00', '')
+
+function WeekTable({ data, doctors, status, onSelect }: ViewProps) {
+  const days = doctors[0].days.map((d) => d.date)
+  return (
+    <div role="region" aria-label="Week, one row per doctor" tabIndex={0} className={cn(cell, 'relative overflow-x-auto')}>
+      <table className="w-full min-w-[56rem] table-fixed border-collapse text-sm">
+        <thead>
+          <tr className="border-b">
+            <th scope="col" className="sticky left-0 z-10 w-36 bg-card px-3 py-2 text-left font-medium">Doctor</th>
+            {days.map((d) => (
+              <th key={d} scope="col" className={cn('px-2 py-2 text-left font-medium', d === data.today && 'text-primary underline underline-offset-4')}>{formatDay(d, { weekday: 'short', day: 'numeric' })}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {doctors.map((doctor) => (
+            <tr key={doctor.id} className="border-b last:border-b-0">
+              <th scope="row" className="sticky left-0 z-10 bg-card px-3 py-2 text-left font-medium break-words">{doctor.displayName}</th>
+              {doctor.days.map((day) => (
+                <td key={day.date} className="h-px p-1 align-top">
+                  <button
+                    type="button" onClick={() => onSelect({ doctor, day })}
+                    className={cn(cell, 'grid h-full min-h-16 w-full cursor-pointer content-start gap-0.5 rounded-md p-1.5 text-left', DAY_TONES[day.status], day.override && 'border-2 border-dashed border-primary', faded(status, day))}
+                  >
+                    <span className="sr-only">{`${doctor.displayName}, ${formatDay(day.date)}: ${describeDay(day)}`}</span>
+                    <span aria-hidden className="grid gap-0.5">
+                      {day.status === 'WORKING' ? day.sessions.filter((s) => !s.holiday).map((s) => <span key={s.start}>{shortTimes(s)}</span>) : <span>{DAY_LABELS[day.status]}</span>}
+                      {day.status === 'WORKING' && day.leaves.length > 0 && <span className="font-medium">Partly on leave</span>}
+                      {day.appointmentCount > 0 && <span className="font-semibold">{day.appointmentCount} booked</span>}
+                    </span>
+                  </button>
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+/** One doctor: each cell is that doctor's day. Several: how many work, and a click opens the day. */
+function MonthView({ data, doctors, status, onSelect, onDay }: ViewProps & { onDay: (day: Day) => void }) {
+  const [only] = doctors.length === 1 ? doctors : []
+  const blanks = weekdayOf(data.from) - 1
+  return (
+    <div className="p-3 sm:p-5">
+      <div aria-hidden className="grid grid-cols-7 gap-1 pb-1 text-center text-sm font-medium text-muted-foreground">
+        {WEEKDAYS.slice(1).map((d) => <span key={d}>{d.slice(0, 3)}</span>)}
+      </div>
+      <ul className="grid grid-cols-7 gap-1">
+        {doctors[0].days.map(({ date }, i) => {
+          const all = doctors.map((d) => d.days[i])
+          const working = all.filter((d) => d.status === 'WORKING').length
+          const away = all.filter((d) => d.status === 'LEAVE').length
+          const booked = all.reduce((sum, d) => sum + d.appointmentCount, 0)
+          const matches = status ? all.filter((d) => d.status === status).length : all.length
+          const tone = only ? DAY_TONES[all[0].status] : working > 0 ? DAY_TONES.WORKING : all.some((d) => d.status === 'HOLIDAY') ? DAY_TONES.HOLIDAY : DAY_TONES.OFF
+          const words = only ? describeDay(all[0]) : [`${working} working`, away > 0 && `${away} on leave`, booked > 0 && `${booked} booked`].filter(Boolean).join(', ')
+          return (
+            <li key={date} style={i === 0 ? { gridColumnStart: blanks + 1 } : undefined}>
+              <button
+                type="button" onClick={() => (only ? onSelect({ doctor: only, day: all[0] }) : onDay(date))}
+                className={cn(
+                  cell, 'grid h-full min-h-14 w-full cursor-pointer content-start gap-0.5 rounded-md p-1.5 text-left text-sm sm:min-h-24', tone, matches === 0 && 'opacity-35',
+                  only && all[0].override && 'border-2 border-dashed border-primary',
+                )}
+              >
+                <span className="sr-only">{`${formatDay(date)}: ${words}`}</span>
+                <span aria-hidden className={cn('font-semibold tabular-nums', date === data.today && 'justify-self-start rounded bg-primary px-1.5 text-primary-foreground')}>{Number(date.slice(8))}</span>
+                <span aria-hidden className="grid gap-0.5 max-sm:hidden">
+                  {only ? (all[0].status === 'WORKING' ? all[0].sessions.filter((s) => !s.holiday).map((s) => <span key={s.start}>{shortTimes(s)}</span>) : DAY_LABELS[all[0].status])
+                    : <><span>{working} working</span>{away > 0 && <span>{away} on leave</span>}</>}
+                  {booked > 0 && <span className="font-semibold">{booked} booked</span>}
+                </span>
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+    </div>
+  )
+}
+
+function Legend() {
+  const items: [string, string][] = [
+    ['bg-ok', 'Working hours'], ['stripes', 'Break'], ['bg-away', 'Leave'], ['bg-secondary', 'Holiday'], ['border-2 border-dashed border-primary', 'Changed day'],
+    ...(Object.keys(APPOINTMENT_LABELS) as CalendarAppointment['status'][]).map((s): [string, string] => [APPOINTMENT_TONES[s], APPOINTMENT_LABELS[s]]),
+  ]
+  return (
+    <ul aria-label="Colours" className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm">
+      {items.map(([tone, label]) => <li key={label} className="flex items-center gap-2"><span aria-hidden className={cn('size-4 rounded-sm border', tone)} />{label}</li>)}
+    </ul>
+  )
+}
+
+function DayDialog({ selected, holidays, onClose }: { selected: Selected | null; holidays: Calendar['holidays']; onClose: () => void }) {
+  return (
+    <Dialog open={selected !== null} onOpenChange={(open) => { if (!open) onClose() }}>
+      {selected && <DialogContent className="max-h-[90svh] overflow-y-auto"><DayDetails {...selected} holidays={holidays.filter((h) => h.date === selected.day.date)} /></DialogContent>}
+    </Dialog>
+  )
+}
+
+function DayDetails({ doctor, day, holidays }: Selected & { holidays: Calendar['holidays'] }) {
+  const clinic = useClinic()
+  // The month has only numbers; this one day has the times
+  const full = useQuery({
+    queryKey: ['clinic', clinic.id, 'calendar', 'details', doctor.id, day.date], enabled: day.appointmentCount > 0 && day.appointments.length === 0,
+    queryFn: () => api<Calendar>(`/calendar/day${query({ date: day.date, doctorId: doctor.id })}`, { clinicId: clinic.id }),
+  })
+  const appointments = full.data?.doctors.items[0]?.days[0].appointments ?? day.appointments
+  const list = (title: string, items: string[]) => items.length > 0 && (
+    <section><h3 className="font-semibold">{title}</h3><ul>{items.map((text) => <li key={text}>{text}</li>)}</ul></section>
+  )
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>{doctor.displayName}</DialogTitle>
+        <DialogDescription>{formatDay(day.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</DialogDescription>
+      </DialogHeader>
+      <div className="grid gap-4 text-base">
+        <p><Chip tone={DAY_TONES[day.status]}>{DAY_LABELS[day.status]}</Chip></p>
+        {day.override && <p>Hours were changed for this day{day.override.note ? `: ${day.override.note}` : '.'}</p>}
+        {list('Holiday', holidays.map((h) => `${h.name}${h.branch ? `, only ${h.branch.name}` : ''}${h.description ? `. ${h.description}` : ''}`))}
+        {list('Working hours', day.sessions.map((s) => `${formatTimes(s)}, ${s.branch.name}${s.holiday ? ` (closed: ${s.holiday})` : ''}`))}
+        {list('Breaks', day.sessions.flatMap((s) => s.breaks).map((b) => `${formatTimes(b)}, ${b.label || BREAK_LABELS[b.kind]}`))}
+        {list('Leave', day.leaves.map((l) => (l.start === '00:00' && l.end === '24:00' ? 'All day' : formatTimes(l))))}
+        {full.isError ? <p role="alert">{full.error.message}</p> : list('Appointments', appointments.map((a) => `${formatTimes(a)}, ${APPOINTMENT_LABELS[a.status]}`))}
+        {full.isLoading && <p role="status">Loading appointments…</p>}
+      </div>
+    </>
+  )
+}

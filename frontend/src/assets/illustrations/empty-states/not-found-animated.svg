@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+<title id="title">Wrong way</title><desc id="desc">A signpost with two boards pointing in different directions.</desc>
+<style>
+:root{--teal:#0F4C5C;--mint:#E0F2F1;--coral:#E36414}
+.teal{fill:var(--teal)}.mint{fill:var(--mint)}.coral{fill:var(--coral)}
+.line{fill:none;stroke:var(--teal);stroke-width:12;stroke-linecap:round;stroke-linejoin:round}
+.fine{fill:none;stroke:var(--teal);stroke-width:7;stroke-linecap:round;stroke-linejoin:round}
+.accent{fill:none;stroke:var(--coral);stroke-width:10;stroke-linecap:round;stroke-linejoin:round}
+.float{animation:float 4.4s ease-in-out infinite}@keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-7px)}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+<g id="ground"><ellipse cx="256" cy="430" rx="160" ry="16" class="mint"/><path class="mint" d="M70 424C92 352 150 352 172 396C196 330 262 340 276 424Z"/></g>
+<g id="signpost"><rect x="244" y="96" width="24" height="332" rx="12" class="teal"/><path d="M160 130H366L406 170L366 210H160C151 210 144 203 144 194V146C144 137 151 130 160 130Z" class="mint" stroke="#0F4C5C" stroke-width="12" stroke-linejoin="round"/><path d="M352 238H146L106 278L146 318H352C361 318 368 311 368 302V254C368 245 361 238 352 238Z" class="teal"/><path class="fine" d="M184 170H316M300 152L320 170L300 188"/><path d="M328 278H196M212 260L192 278L212 296" fill="none" stroke="#E0F2F1" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></g>
+<g id="pin" class="float"><path class="coral" d="M256 28C284 28 304 48 304 74C304 104 270 126 256 142C242 126 208 104 208 74C208 48 228 28 256 28Z"/><circle cx="256" cy="74" r="17" class="mint"/></g>
+</svg>

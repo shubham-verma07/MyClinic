@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+<title id="title">No patients yet</title><desc id="desc">A patient beside an empty record card with a floating add symbol.</desc>
+<style>
+:root{--teal:#0F4C5C;--mint:#E0F2F1;--coral:#E36414}
+.teal{fill:var(--teal)}.mint{fill:var(--mint)}.coral{fill:var(--coral)}
+.line{fill:none;stroke:var(--teal);stroke-width:12;stroke-linecap:round;stroke-linejoin:round}
+.fine{fill:none;stroke:var(--teal);stroke-width:7;stroke-linecap:round;stroke-linejoin:round}
+.accent{fill:none;stroke:var(--coral);stroke-width:10;stroke-linecap:round;stroke-linejoin:round}
+.float{animation:float 4.4s ease-in-out infinite}@keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-7px)}}.breathe{animation:breathe 3.8s ease-in-out infinite}@keyframes breathe{0%,100%{transform:translateY(0)}50%{transform:translateY(-4px)}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+<g id="ground"><ellipse cx="256" cy="424" rx="178" ry="16" class="mint"/></g>
+<g id="record"><rect x="236" y="116" width="196" height="258" rx="24" class="mint" stroke="#0F4C5C" stroke-width="10"/><circle cx="334" cy="186" r="28" class="teal"/><path class="fine" d="M276 250H392M276 286H392M276 322H346"/></g>
+<g id="patient" class="breathe"><path class="coral" d="M76 418C82 332 112 284 172 274C232 284 262 332 268 418Z"/><path class="mint" d="M142 288L172 320L202 288L214 418H130Z"/><path class="teal" d="M124 206C124 172 143 148 172 148C202 148 220 172 220 206V220C220 254 200 276 172 276C144 276 124 254 124 220Z"/><path class="coral" d="M116 200C110 156 136 126 174 126C210 126 234 154 226 196C212 184 196 176 178 174C158 190 138 198 116 200Z"/><path d="M148 216H157M188 216H197M160 246C168 252 178 252 186 246" fill="none" stroke="#E0F2F1" stroke-width="7" stroke-linecap="round"/></g>
+<g id="add-symbol" class="float"><circle cx="424" cy="118" r="42" class="coral"/><path d="M424 97V139M403 118H445" stroke="#E0F2F1" stroke-width="11" stroke-linecap="round"/></g>
+</svg>

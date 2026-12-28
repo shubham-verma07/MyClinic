@@ -5,7 +5,7 @@ import { api, query } from '@/lib/api'
 import { useClinic } from '@/lib/session'
 import type { AuditEntry, Page } from '@/lib/types'
 
-const TOPICS = { clinic: 'Clinic', branch: 'Branches', staff: 'Staff' }
+const TOPICS = { clinic: 'Clinic', branch: 'Branches', staff: 'Staff', doctor: 'Doctors', schedule: 'Working hours', leave: 'Leave', holiday: 'Holidays' }
 
 function Activity({ path, clinicId, topics, timeZone }: { path: string; clinicId?: string; topics: Record<string, string>; timeZone?: string }) {
   const [topic, setTopic] = useState('')
@@ -17,7 +17,7 @@ function Activity({ path, clinicId, topics, timeZone }: { path: string; clinicId
   })
   return (
     <>
-      <PageHeader title="Activity">
+      <PageHeader title="Activity history">
         <Filter label="Show" all="Everything" options={topics} value={topic} onChange={(v) => { setTopic(v); setPage(1) }} />
       </PageHeader>
       <Panel>

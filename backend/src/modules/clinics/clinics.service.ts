@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { BRAND } from '../../common/brand.js';
 import type { Actor } from '../../common/access.js';
 import { AppError } from '../../common/errors.js';
 import { toPage, toSkipTake } from '../../common/pagination.js';
@@ -120,7 +121,7 @@ export class ClinicsService {
     const link = await this.db.platform(actor.userId, async (tx) => {
       const admin = await this.findAdmin(tx, clinicId, membershipId);
       if (admin.status !== 'ACTIVE') throw AppError.conflict('NOT_ACTIVE', 'This admin has not joined the clinic yet.');
-      if (admin.user.isSuperAdmin) throw AppError.forbidden('FORBIDDEN', 'Super Admin passwords cannot be reset here.');
+      if (admin.user.isSuperAdmin) throw AppError.forbidden('FORBIDDEN', `${BRAND.admin} passwords cannot be reset here.`);
       await this.audit.record(tx, actor, {
         action: 'auth.password_reset_issued', entityType: 'user', entityId: admin.userId, tenantId: clinicId,
         metadata: { name: admin.displayName },

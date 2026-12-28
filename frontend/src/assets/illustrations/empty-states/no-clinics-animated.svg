@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+<title id="title">No clinics yet</title><desc id="desc">An illustrated clinic building with a gently pulsing add symbol.</desc>
+<style>
+:root{--teal:#0F4C5C;--mint:#E0F2F1;--coral:#E36414}
+.teal{fill:var(--teal)}.mint{fill:var(--mint)}.coral{fill:var(--coral)}
+.line{fill:none;stroke:var(--teal);stroke-width:12;stroke-linecap:round;stroke-linejoin:round}
+.fine{fill:none;stroke:var(--teal);stroke-width:7;stroke-linecap:round;stroke-linejoin:round}
+.accent{fill:none;stroke:var(--coral);stroke-width:10;stroke-linecap:round;stroke-linejoin:round}
+.arrive{animation:arrive 1s cubic-bezier(.2,.8,.2,1) both}.pulse{transform-box:fill-box;transform-origin:center;animation:pulse 3.4s ease-in-out infinite}@keyframes arrive{from{opacity:0;transform:translateY(18px)}to{opacity:1;transform:translateY(0)}}@keyframes pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.06)}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+<g id="ground"><ellipse cx="256" cy="411" rx="155" ry="18" class="mint"/></g>
+<g id="clinic" class="arrive"><path d="M142 202L256 128L370 202V372H142Z" class="mint" stroke="#0F4C5C" stroke-width="12" stroke-linejoin="round"/><path d="M122 207L256 117L390 207" class="line"/><path d="M223 267H289V372H223Z" class="teal"/><path d="M256 285V354M237 320H275" stroke="#E0F2F1" stroke-width="12" stroke-linecap="round"/><path d="M166 241H202V278H166ZM310 241H346V278H310Z" fill="none" stroke="#0F4C5C" stroke-width="9" stroke-linejoin="round"/></g>
+<g id="add-symbol" class="pulse"><circle cx="375" cy="142" r="45" class="coral"/><path d="M375 119V165M352 142H398" stroke="#E0F2F1" stroke-width="12" stroke-linecap="round"/></g>
+</svg>

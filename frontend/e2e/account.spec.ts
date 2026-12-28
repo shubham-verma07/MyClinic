@@ -18,6 +18,8 @@ test('a person sees their devices and signs another one out', async ({ page: roo
 test('without an e-mail provider, a forgotten password leads to the clinic admin', async ({ page }) => {
   await page.goto('/login')
   await page.getByRole('link', { name: 'Forgot your password?' }).click()
+  // The sign-in page has an Email field too
+  await expect(page.getByRole('heading', { name: 'Reset your password' })).toBeVisible()
   await page.getByLabel('Email').fill('someone@e2e.example')
   await page.getByRole('button', { name: 'Send reset link' }).click()
   await expect(page.getByRole('alert')).toContainText('Ask your clinic admin')
