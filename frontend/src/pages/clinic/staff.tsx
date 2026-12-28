@@ -1,16 +1,17 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useForm } from 'react-hook-form'
 import { useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { z } from 'zod'
 import { ConfirmButton, Empty, Filter, LinkDialog, Loaded, PageHeader, Pager, Panel, SearchBox, Status, type IssuedLink } from '@/components/common'
 import { CheckboxField, CheckboxGroup, FormError, SubmitButton, TextField } from '@/components/form'
+import { SidePanel } from '@/components/side-panel'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { api, query } from '@/lib/api'
-import { listRoles, ROLE_LABELS, STATUS_LABELS } from '@/lib/format'
+import { formatDate, formatPhone, listRoles, ROLE_LABELS, STATUS_LABELS } from '@/lib/format'
 import { email, optionalText, phone, requiredText, showApiError } from '@/lib/forms'
 import { queryClient, refreshSession, useClinic } from '@/lib/session'
 import { ROLES, type OneTimeLink, type Page, type Role, type Staff } from '@/lib/types'
@@ -25,6 +26,7 @@ export function StaffPage() {
   const [role, setRole] = useState('')
   const [page, setPage] = useState(1)
   const [editing, setEditing] = useState<Staff | 'new' | null>(params.has('add') ? 'new' : null)
+  const [viewing, setViewing] = useState<Staff | null>(null)
   const [issued, setIssued] = useState<IssuedLink | null>(null)
   const canManage = clinic.can('staff:manage')
   const staff = useQuery({
@@ -51,7 +53,7 @@ export function StaffPage() {
 
   return (
     <>
-      <PageHeader title="Staff">{canManage && <Button onClick={() => setEditing('new')}>Invite staff</Button>}</PageHeader>
+      <PageHeader title="Staff" art="staff">{canManage && <Button onClick={() => setEditing('new')}>Invite staff</Button>}</PageHeader>
       <div className="mb-4 flex flex-wrap gap-3">
         <SearchBox label="Search by name or email" onSearch={(text) => { setSearch(text); setPage(1) }} />
         <Filter label="Role" all="All roles" options={ROLE_LABELS} value={role} onChange={(v) => { setRole(v); setPage(1) }} />
@@ -65,9 +67,9 @@ export function StaffPage() {
                 {data.items.map((s) => (
                   <li key={s.id} className="flex flex-wrap items-start justify-between gap-3 px-5 py-4">
                     <div className="min-w-0 basis-72 grow">
-                      <h2 className="flex flex-wrap items-center gap-2 text-lg font-semibold">{s.displayName} <Status value={s.status} /></h2>
+                      <h2 className="flex flex-wrap items-center gap-2 text-lg font-semibold"><button type="button" onClick={() => setViewing(s)} className="cursor-pointer rounded text-left underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50">{s.displayName}</button> <Status value={s.status} /></h2>
                       <p>{listRoles(s.roles)}{s.doctorProfile?.specialization && `, ${s.doctorProfile.specialization}`}</p>
-                      <p className="break-words text-muted-foreground">{[s.email, s.phone].filter(Boolean).join(', ')}</p>
+                      <p className="break-words text-muted-foreground">{[s.email, formatPhone(s.phone)].filter(Boolean).join(', ')}</p>
                       {s.branches.length > 0 && <p className="text-muted-foreground">{s.branches.map((b) => b.name).join(', ')}</p>}
                     </div>
                     {canManage && (
@@ -97,6 +99,7 @@ export function StaffPage() {
           )}
         </Loaded>
       </Panel>
+      <StaffPanel staff={viewing} onClose={() => setViewing(null)} />
       <Dialog open={editing !== null} onOpenChange={(open) => { if (!open) setEditing(null) }}>
         <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-xl">
           {editing && (
@@ -109,6 +112,37 @@ export function StaffPage() {
       </Dialog>
       <LinkDialog issued={issued} onClose={() => setIssued(null)} />
     </>
+  )
+}
+
+/** What a role opens, in the words of the menu. The API decides (backend/src/common/permissions.ts); keep them in step. */
+const ROLE_RIGHTS: Record<Role, string> = {
+  CLINIC_ADMIN: 'Everything in this clinic, including staff, branches and settings',
+  DOCTOR: 'Own schedule and leave. Sees patients, branches and staff',
+  RECEPTIONIST: 'Adds and changes patients. Sees doctors, the calendar, branches and staff',
+}
+
+function StaffPanel({ staff: s, onClose }: { staff: Staff | null; onClose: () => void }) {
+  const clinic = useClinic()
+  const facts: [string, ReactNode][] = s ? [
+    ['Status', <Status key="s" value={s.status} />], ['Email', s.email], ['Phone', formatPhone(s.phone) ?? 'Not given'], ['Joined', s.joinedAt ? formatDate(s.joinedAt, clinic.timezone) : 'Not yet'],
+    ['Branches', s.branches.map((b) => b.name).join(', ') || 'None assigned'], ...(s.doctorProfile?.specialization ? [['Specialization', s.doctorProfile.specialization] as [string, ReactNode]] : []),
+  ] : []
+  return (
+    <SidePanel open={s !== null} onClose={onClose} title={s?.displayName ?? ''} description={s ? listRoles(s.roles) : undefined}>
+      {s && (
+        <div className="grid gap-6">
+          <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2.5">{facts.map(([label, value]) => <div key={label} className="contents"><dt className="text-muted-foreground">{label}</dt><dd className="min-w-0 break-words">{value}</dd></div>)}</dl>
+          <section>
+            <h3 className="text-lg font-bold">What they can do</h3>
+            <ul className="divide-y">
+              {s.roles.map((r) => <li key={r} className="py-2.5"><span className="block font-medium">{ROLE_LABELS[r]}</span><span className="text-muted-foreground">{ROLE_RIGHTS[r]}</span></li>)}
+              {s.managesSchedules && <li className="py-2.5"><span className="block font-medium">Schedules</span><span className="text-muted-foreground">Changes doctors’ hours and enters their leave</span></li>}
+            </ul>
+          </section>
+        </div>
+      )}
+    </SidePanel>
   )
 }
 

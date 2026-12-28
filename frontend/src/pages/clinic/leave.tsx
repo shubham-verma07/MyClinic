@@ -31,7 +31,7 @@ export function LeavePage() {
 
   return (
     <>
-      <PageHeader title="Leave">
+      <PageHeader title="Leave" art="calendar">
         {right !== 'NONE' && (seesAll || own.data) && <Button onClick={() => setAdding(true)}>{right === 'APPROVAL' ? 'Request leave' : 'Add leave'}</Button>}
       </PageHeader>
       {clinic.can('schedule:approve') && <HoursRequests />}

@@ -14,9 +14,11 @@ import type { Calendar, CalendarAppointment, CalendarDay, CalendarDoctor, Calend
 import { cn } from '@/lib/utils'
 import { branchesQuery } from './branches'
 
-const VIEWS: Record<CalendarView, string> = { day: 'Day', week: 'Week', month: 'Month' }
+/** The list shows the appointments of a week; the others show each doctor's time. */
+type Mode = CalendarView | 'list'
+const VIEWS: Record<Mode, string> = { day: 'Day', week: 'Week', month: 'Month', list: 'List' }
 const PAGE_SIZES: Record<CalendarView, number> = { day: 50, week: 25, month: 50 }
-const APPOINTMENT_LABELS: Record<CalendarAppointment['status'], string> = { REQUESTED: 'Waiting for approval', CONFIRMED: 'Booked', COMPLETED: 'Done', NO_SHOW: 'Did not come' }
+const APPOINTMENT_LABELS: Record<CalendarAppointment['status'], string> = { REQUESTED: 'Pending', CONFIRMED: 'Confirmed', COMPLETED: 'Completed', NO_SHOW: 'No-show' }
 const APPOINTMENT_TONES: Record<CalendarAppointment['status'], string> = { REQUESTED: 'bg-waiting', CONFIRMED: 'bg-primary', COMPLETED: 'bg-muted-foreground', NO_SHOW: 'bg-destructive' }
 
 interface Selected { doctor: CalendarDoctor; day: CalendarDay }
@@ -28,7 +30,9 @@ export function CalendarPage() {
   const seesAll = clinic.can('doctor:read-all')
   // In the URL, so that a view can be bookmarked and Back works
   const [params, setParams] = useSearchParams()
-  const view = (Object.keys(VIEWS) as CalendarView[]).find((v) => v === params.get('view')) ?? 'week'
+  const mode = (Object.keys(VIEWS) as Mode[]).find((v) => v === params.get('view')) ?? 'week'
+  const view: CalendarView = mode === 'list' ? 'week' : mode
+  const booking = (Object.keys(APPOINTMENT_LABELS) as CalendarAppointment['status'][]).find((s) => s === params.get('booking')) ?? ''
   const today = todayIn(clinic.timezone)
   const date = /^20\d\d-\d\d-\d\d$/.test(params.get('date') ?? '') ? params.get('date')! : today
   const [doctorId, branchId, status, page] = [params.get('doctor') ?? '', params.get('branch') ?? '', params.get('status') ?? '', Number(params.get('page') ?? 1)]
@@ -51,10 +55,10 @@ export function CalendarPage() {
 
   return (
     <>
-      <PageHeader title="Calendar">
+      <PageHeader title="Calendar" art="calendar">
         <div role="group" aria-label="View" className="flex rounded-lg border bg-card p-0.5">
           {Object.entries(VIEWS).map(([v, label]) => (
-            <Button key={v} variant={v === view ? 'default' : 'ghost'} aria-pressed={v === view} onClick={() => show({ view: v })}>{label}</Button>
+            <Button key={v} variant={v === mode ? 'default' : 'ghost'} aria-pressed={v === mode} onClick={() => show({ view: v })}>{label}</Button>
           ))}
         </div>
       </PageHeader>
@@ -67,24 +71,27 @@ export function CalendarPage() {
         <Input type="date" aria-label="Date" className="w-40" value={date} onChange={(e) => { if (e.target.value) show({ date: e.target.value }) }} />
         {seesAll && <Filter label="Doctor" all="All doctors" options={names} value={doctorId} onChange={(v) => show({ doctor: v })} />}
         <Filter label="Branch" all="All branches" options={Object.fromEntries((branches.data ?? []).map((b) => [b.id, b.name]))} value={branchId} onChange={(v) => show({ branch: v })} />
-        <Filter label="Availability" all="Any availability" options={DAY_LABELS} value={status} onChange={(v) => show({ status: v })} />
+        {mode === 'list'
+          ? <Filter label="Appointment status" all="Any status" options={APPOINTMENT_LABELS} value={booking} onChange={(v) => show({ booking: v })} />
+          : <Filter label="Availability" all="Any availability" options={DAY_LABELS} value={status} onChange={(v) => show({ status: v })} />}
       </div>
       <Loaded query={calendar}>
         {(data) => {
           // A doctor stays if at least one day matches. shortcut: filters the loaded page, move it to the API if clinics page through 50 doctors
-          const doctors = data.doctors.items.filter((d) => !status || d.days.some((day) => day.status === status))
+          const doctors = data.doctors.items.filter((d) => mode === 'list' || !status || d.days.some((day) => day.status === status))
           const views = { data, doctors, status: status as DayStatus | '', onSelect: setSelected }
           return (
             <>
               <Panel title={titleOf(view, data)} className={cn(calendar.isPlaceholderData && 'opacity-60')}>
                 <Holidays data={data} />
-                {doctors.length === 0 ? <Empty>{status || branchId || doctorId ? 'No doctor matches these filters.' : 'No doctors yet.'}</Empty>
+                {mode === 'list' ? <AppointmentList data={data} branchId={branchId} booking={booking} onSelect={setSelected} />
+                  : doctors.length === 0 ? <Empty>{status || branchId || doctorId ? 'No doctor matches these filters.' : 'No doctors yet.'}</Empty>
                   : view === 'month' ? <MonthView {...views} onDay={(day) => show({ view: 'day', date: day })} />
                     : view === 'week' && doctors.length > 1 ? <WeekTable {...views} />
                       : <Timeline {...views} />}
                 <Pager data={data.doctors} onPage={(p) => show({ page: String(p) })} />
               </Panel>
-              <Legend />
+              {mode !== 'list' && <Legend />}
             </>
           )
         }}
@@ -109,6 +116,39 @@ function Holidays({ data }: { data: Calendar }) {
       ))}
     </ul>
   )
+}
+
+/** Without patient names: the calendar API leaves them out. shortcut: pages by doctor, needs an appointments API once a clinic has over 25 */
+function AppointmentList({ data, branchId, booking, onSelect }: { data: Calendar; branchId: string; booking: CalendarAppointment['status'] | ''; onSelect: OnSelect }) {
+  const days = (data.doctors.items[0]?.days ?? []).map(({ date }, i) => ({
+    date,
+    rows: data.doctors.items.flatMap((doctor) => doctor.days[i].appointments.map((appointment) => ({ doctor, day: doctor.days[i], appointment })))
+      .filter(({ appointment: a }) => (!booking || a.status === booking) && (!branchId || a.branchId === branchId))
+      .sort((a, b) => a.appointment.start.localeCompare(b.appointment.start)),
+  })).filter((d) => d.rows.length > 0)
+  if (days.length === 0) return <Empty>No appointments match in this week.</Empty>
+  return days.map(({ date, rows }) => (
+    <section key={date} className="border-b last:border-b-0">
+      <h3 className="bg-muted px-5 py-2 font-semibold">{formatDay(date, { weekday: 'long', day: 'numeric', month: 'long' })}</h3>
+      <ul className="divide-y">
+        {rows.map(({ doctor, day, appointment: a }) => (
+          <li key={a.id}>
+            <button type="button" onClick={() => onSelect({ doctor, day })} className={cn(cell, 'flex w-full cursor-pointer flex-wrap items-center gap-x-6 gap-y-1 px-5 py-3 text-left hover:bg-accent')}>
+              <span className="w-44 font-medium tabular-nums">{formatTimes(a)}</span>
+              <span className="min-w-0 grow">{doctor.displayName}<BranchName id={a.branchId} /></span>
+              <span className="flex items-center gap-2"><span aria-hidden className={cn('size-3 rounded-full', APPOINTMENT_TONES[a.status])} />{APPOINTMENT_LABELS[a.status]}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  ))
+}
+
+function BranchName({ id }: { id: string }) {
+  const branches = useQuery(branchesQuery(useClinic().id))
+  const name = branches.data?.find((b) => b.id === id)?.name
+  return name ? <span className="text-muted-foreground">, {name}</span> : null
 }
 
 interface ViewProps { data: Calendar; doctors: CalendarDoctor[]; status: DayStatus | ''; onSelect: OnSelect }
@@ -256,7 +296,7 @@ function MonthView({ data, doctors, status, onSelect, onDay }: ViewProps & { onD
 function Legend() {
   const items: [string, string][] = [
     ['bg-ok', 'Working hours'], ['stripes', 'Break'], ['bg-away', 'Leave'], ['bg-secondary', 'Holiday'], ['border-2 border-dashed border-primary', 'Changed day'],
-    ['bg-primary', 'Booked'], [APPOINTMENT_TONES.REQUESTED, 'Waiting for approval'],
+    ...(Object.keys(APPOINTMENT_LABELS) as CalendarAppointment['status'][]).map((s): [string, string] => [APPOINTMENT_TONES[s], APPOINTMENT_LABELS[s]]),
   ]
   return (
     <ul aria-label="Colours" className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm">

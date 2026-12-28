@@ -6,7 +6,7 @@ import { useForm } from 'react-hook-form'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
 import { z } from 'zod'
-import { Chip, Empty, Filter, LinkDialog, Loaded, PageHeader, Pager, Panel, SearchBox, Status, type IssuedLink } from '@/components/common'
+import { Chip, Empty, EmptyState, Filter, LinkDialog, Loaded, PageHeader, Pager, Panel, SearchBox, Status, type IssuedLink } from '@/components/common'
 import { DoctorForm } from '@/components/doctor-form'
 import { DoctorPhoto } from '@/components/doctor-photo'
 import { CheckboxField, FormError, SelectField, SubmitButton, TextField } from '@/components/form'
@@ -41,7 +41,7 @@ export function DoctorsPage() {
 
   return (
     <>
-      <PageHeader title="Doctors">
+      <PageHeader title="Doctors" art="doctor">
         {clinic.can('clinic:update') && <Button variant="outline" onClick={() => setOpen('rules')}>Scheduling rules</Button>}
         {clinic.can('doctor:manage') && <Button onClick={() => setOpen('doctor')}>Add doctor</Button>}
       </PageHeader>
@@ -54,7 +54,8 @@ export function DoctorsPage() {
       <Panel>
         <Loaded query={doctors}>
           {(data) => data.items.length === 0 ? (
-            <Empty>{isFiltered ? 'No doctor matches these filters.' : <>No doctors yet.{clinic.can('doctor:manage') && ' Add the first one, then set their weekly hours.'}</>}</Empty>
+            isFiltered ? <Empty>No doctor matches these filters.</Empty>
+              : <EmptyState art="doctor" title="No doctors yet" action={clinic.can('doctor:manage') && <Button onClick={() => setOpen('doctor')}>Add the first doctor</Button>}>After that, set the weekly hours in which they see patients.</EmptyState>
           ) : (
             <>
               <ul className="divide-y">
@@ -96,7 +97,7 @@ const rulesSchema = z.object({
   allowDuplicateRegistration: z.boolean(),
 })
 
-function RulesDialog({ clinicId, onDone }: { clinicId: string; onDone: () => void }) {
+export function RulesDialog({ clinicId, onDone }: { clinicId: string; onDone: () => void }) {
   const rules = useQuery({ ...rulesQuery(clinicId), staleTime: 0 })
   return (
     <>

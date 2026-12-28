@@ -1,3 +1,4 @@
+import { CircleAlert } from 'lucide-react'
 import { useId, type ComponentProps, type ReactNode } from 'react'
 import { Controller, type FieldValues, type Path, type UseFormReturn } from 'react-hook-form'
 import { Button } from '@/components/ui/button'
@@ -125,13 +126,13 @@ export function CheckboxGroup<T extends FieldValues>({
 }
 
 export function FieldError({ id, children }: { id: string; children: ReactNode }) {
-  return <p id={id} className="text-sm font-medium text-destructive">{children}</p>
+  return <p id={id} className="flex items-start gap-1.5 text-sm font-medium text-destructive"><CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0" /><span>{children}</span></p>
 }
 
 export function FormError<T extends FieldValues>({ form }: { form: UseFormReturn<T> }) {
   const message = form.formState.errors.root?.message
   return message ? (
-    <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm font-medium text-destructive">{message}</p>
+    <p role="alert" className="flex items-start gap-2 rounded-md border border-destructive bg-alert px-3 py-2 text-sm font-medium text-alert-foreground"><CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0" /><span>{message}</span></p>
   ) : null
 }
 

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { acceptInvitation, demo, expectAccessible, newClinic, ROOT, signIn, takeLink } from './helpers'
+import { acceptInvitation, demo, expectAccessible, menu, newClinic, ROOT, signIn, takeLink } from './helpers'
 
 /** Next Monday at least a week ahead, so that nothing depends on the day of the run. */
 function monday(weeks = 1): string {
@@ -29,7 +29,7 @@ test('a doctor gets hours, leave and a calendar', async ({ page: root, browser }
     await expect(admin.getByRole('heading', { name: 'Baner' })).toBeVisible()
 
     await admin.getByRole('link', { name: 'Doctors' }).click()
-    await expect(admin.getByText('No doctors yet.')).toBeVisible()
+    await expect(admin.getByText('No doctors yet')).toBeVisible()
     await admin.getByRole('button', { name: 'Add doctor' }).click()
     const dialog = admin.getByRole('dialog')
     await dialog.getByRole('button', { name: 'Add doctor' }).click()
@@ -172,7 +172,7 @@ test('a doctor gets hours, leave and a calendar', async ({ page: root, browser }
 test('a receptionist looks but does not change', async ({ page }) => {
   await signIn(page, demo('neha@sunrise.example'))
   const base = new URL(page.url()).pathname
-  await page.getByRole('link', { name: 'Doctors' }).click()
+  await menu(page, 'Doctors').click()
   // Neha works in Erandwane, Dr. Rao in Baner
   await expect(page.getByRole('link', { name: 'Dr. Asha Kulkarni' })).toBeVisible()
   await expect(page.getByText('Dr. Vikram Rao')).toHaveCount(0)
@@ -210,6 +210,11 @@ test('the calendar moves, filters and keeps its state in the address', async ({ 
   await expect(page.getByText('No doctor matches these filters.')).toBeVisible()
   await page.reload()
   await expect(page.getByText('No doctor matches these filters.')).toBeVisible()
+  await page.getByRole('button', { name: 'List', exact: true }).click()
+  await choose(page, 'Appointment status', 'No-show')
+  await expect(page).toHaveURL(/view=list.*booking=NO_SHOW|booking=NO_SHOW.*view=list/)
+  await expect(page.getByText('No appointments match in this week.')).toBeVisible()
+  await expectAccessible(page)
   await page.getByRole('button', { name: 'Today' }).click()
   await expect(page).not.toHaveURL(/date=/)
 })

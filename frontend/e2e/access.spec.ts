@@ -41,7 +41,7 @@ test.describe('signing in', () => {
     await enterRecoveryCode(page)
     await expect(page).toHaveURL(/platform\/activity/)
     await page.reload()
-    await expect(page.getByRole('heading', { name: 'Activity' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Activity history' })).toBeVisible()
 
     // Tokens stay out of reach of scripts
     expect(await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }) + document.cookie)).toBe('{}')
@@ -73,7 +73,7 @@ test('a doctor at two clinics switches between them and sees each one alone', as
   await expect(page.getByRole('heading', { name: 'Imran Sheikh' })).toBeVisible()
   await expect(page.getByText('Neha Patil')).toHaveCount(0)
 
-  await page.getByRole('button', { name: 'Dr. Vikram Rao' }).click()
+  await page.getByRole('banner').getByRole('button', { name: 'Dr. Vikram Rao' }).click()
   await page.getByRole('menuitem', { name: 'Switch clinic' }).click()
   await page.getByRole('link', { name: /Sunrise Family Clinic/ }).click()
   await page.getByRole('link', { name: 'Staff' }).click()
@@ -134,7 +134,7 @@ for (const [device, viewport] of Object.entries({ phone: { width: 360, height: 7
     test('clinic pages fit the screen and pass accessibility checks', async ({ page }) => {
       await signIn(page, demo('asha@sunrise.example'))
       const base = new URL(page.url()).pathname
-      for (const path of ['', '/branches', '/staff', '/profile', '/activity']) {
+      for (const path of ['', '/patients', '/branches', '/staff', '/settings', '/profile', '/activity']) {
         await page.goto(base + path)
         await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
         await expectAccessible(page)

@@ -1,7 +1,7 @@
 # DocDin
 
 Multi-tenant platform for clinics. Phase 1 covers sign-in, roles, clinics, branches, staff and
-the audit log, plus patient records with consent as an API without screens. Phase 2 adds doctors, working hours, breaks,
+the audit log, plus patient records with consent. Phase 2 adds doctors, working hours, breaks,
 leave, holidays, a calendar and the calculation of free times. Appointment booking, WhatsApp, Google Calendar and billing
 come later; their tables and module boundaries exist, their workflows do not.
 
@@ -137,5 +137,5 @@ their weekly hours before booking starts.
 - Appointments can be seen but not made or moved yet: that is Phase 3.
 - Without an e-mail provider, one-time links are shown to the person who creates them, and doctors and receptionists
   cannot recover a forgotten password.
-- Patient records, consent and privacy settings have an API but no screens yet.
+- Recording consent, privacy notices, retention, export and erasure have an API but no screens yet.
 - Prisma stays on 7.10.1: the version 8 CLI had no matching client package when this was built.

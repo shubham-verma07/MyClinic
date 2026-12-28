@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { toast } from 'sonner'
 import { z } from 'zod'
-import { ConfirmButton, Empty, Loaded, PageHeader, Panel } from '@/components/common'
+import { ConfirmButton, EmptyState, Loaded, PageHeader, Panel } from '@/components/common'
 import { FormError, SubmitButton, TextField } from '@/components/form'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -32,10 +32,10 @@ export function BranchesPage() {
 
   return (
     <>
-      <PageHeader title="Branches">{canManage && <Button onClick={() => setEditing('new')}>Add branch</Button>}</PageHeader>
+      <PageHeader title="Branches" art="branch">{canManage && <Button onClick={() => setEditing('new')}>Add branch</Button>}</PageHeader>
       <Panel>
         <Loaded query={branches}>
-          {(list) => list.length === 0 ? <Empty>No branches yet.{canManage && ' Add the place where patients visit you.'}</Empty> : (
+          {(list) => list.length === 0 ? <EmptyState art="branch" title="No branches yet" action={canManage && <Button onClick={() => setEditing('new')}>Add the first branch</Button>}>A branch is a place where patients visit you.</EmptyState> : (
             <ul className="divide-y">
               {list.map((b) => (
                 <li key={b.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">

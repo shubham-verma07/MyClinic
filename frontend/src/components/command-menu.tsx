@@ -1,5 +1,6 @@
-import { Search, type LucideIcon } from 'lucide-react'
+import { Search } from 'lucide-react'
 import { lazy, Suspense, useEffect, useState } from 'react'
+import type { IconType } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -7,7 +8,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 const CommandResults = lazy(() => import('./command-results'))
 
 /** Ctrl+K or Cmd+K: jump to a page, a doctor or a clinic. Shows only what the person may open. */
-export function CommandMenu({ pages }: { pages: { to: string; label: string; icon: LucideIcon }[] }) {
+export function CommandMenu({ pages }: { pages: { to: string; label: string; icon: IconType }[] }) {
   const [open, setOpen] = useState(false)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

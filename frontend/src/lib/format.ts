@@ -12,6 +12,9 @@ export const formatDateTime = (iso: string, timeZone?: string) =>
 
 export const formatClock = (iso: string, timeZone?: string) => new Intl.DateTimeFormat('en-IN', { timeStyle: 'short', timeZone }).format(new Date(iso))
 
+/** '+919876543210' as '+91 98765 43210'; other numbers and masked ones stay as they are */
+export const formatPhone = (phone: string | null) => phone && phone.replace(/^(\+91)(\d{5})(\d{5})$/, '$1 $2 $3')
+
 /** 'Dr. Asha Kulkarni' as 'AK' */
 export const initials = (name: string) => name.replace(/^Dr\.?\s+/i, '').split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase()
 
@@ -37,9 +40,9 @@ export function describeAudit({ action, metadata: m }: Pick<AuditEntry, 'action'
   const name = m.name ?? 'someone'
   const fields = m.fields?.length ? ` (${m.fields.map((f) => FIELD_LABELS[f] ?? f).join(', ')})` : ''
   switch (action) {
-    case 'clinic.created': return 'registered the clinic'
+    case 'clinic.created': return 'added the clinic'
     case 'clinic.updated': return `changed the clinic profile${fields}`
-    case 'clinic.suspended': return 'suspended the clinic'
+    case 'clinic.suspended': return 'paused the clinic'
     case 'clinic.reactivated': return 'reactivated the clinic'
     case 'branch.created': return `added the branch ${name}`
     case 'branch.updated': return `changed the branch ${name}${fields}`

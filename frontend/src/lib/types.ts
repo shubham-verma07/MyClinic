@@ -93,6 +93,29 @@ export interface Staff {
   } | null
 }
 
+/** Lists carry only the last digits of `phone`. */
+export interface Patient {
+  id: string
+  fullName: string
+  phone: string | null
+  isMinor: boolean
+  /** Set once the name and number were erased for good */
+  erasedAt: string | null
+  createdAt: string
+}
+
+export type ConsentPurpose = 'TREATMENT' | 'APPOINTMENT_MESSAGES' | 'RECORD_SHARING' | 'MARKETING'
+export interface PatientDetail extends Patient {
+  /** The latest answer per purpose. No entry: never asked. */
+  consents: { purpose: ConsentPurpose; action: 'GRANTED' | 'WITHDRAWN'; givenBy: 'PATIENT' | 'GUARDIAN'; createdAt: string }[]
+}
+export interface PatientAccess {
+  id: string
+  action: 'LIST' | 'VIEW' | 'CREATE' | 'UPDATE' | 'EXPORT' | 'ERASE'
+  by?: string
+  createdAt: string
+}
+
 export interface OneTimeLink {
   /** Only while the server has no e-mail provider. */
   url?: string

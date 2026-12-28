@@ -39,7 +39,7 @@ export function HolidaysPage() {
 
   return (
     <>
-      <PageHeader title="Holidays">{canManage && <Button onClick={() => setEditing('new')}>Add holiday</Button>}</PageHeader>
+      <PageHeader title="Holidays" art="calendar">{canManage && <Button onClick={() => setEditing('new')}>Add holiday</Button>}</PageHeader>
       <div className="mb-4 flex flex-wrap gap-3">
         <Filter label="Year" all="All years" options={Object.fromEntries([-1, 0, 1, 2].map((n) => [thisYear + n, String(thisYear + n)]))} value={year} onChange={(v) => { setYear(v); setPage(1) }} />
         <Filter label="Branch" all="All branches" options={Object.fromEntries((branches.data ?? []).map((b) => [b.id, b.name]))} value={branchId} onChange={(v) => { setBranchId(v); setPage(1) }} />

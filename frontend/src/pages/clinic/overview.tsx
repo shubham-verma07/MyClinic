@@ -4,30 +4,20 @@ import { AnimatePresence } from 'motion/react'
 import * as m from 'motion/react-m'
 import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
-import { Chip, EmptyState, Loaded, PageHeader, Panel } from '@/components/common'
+import { AuditList, Chip, EmptyState, Figures, Loaded, Panel, Section, Welcome, type Figure } from '@/components/common'
 import { DayTimeline, TimelineLegend } from '@/components/day-timeline'
 import { DoctorPhoto } from '@/components/doctor-photo'
-import { ChaiBreak, ClosedDay, OpeningDay } from '@/components/illustrations'
+import { Illustration } from '@/components/illustration'
 import { ConflictsPanel, conflictsQuery, describeLeave, LeaveDialog } from '@/components/leave'
+import { NoticeList } from '@/components/notices'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { api } from '@/lib/api'
+import { clinicDashboardQuery, useClinicNotices, type ClinicDashboard } from '@/lib/dashboard'
 import { listItem } from '@/lib/motion'
-import { addDays, describeMoment, doctorNamesQuery, formatDay, momentAt, useClock, useRights, type Moment } from '@/lib/schedule'
+import { addDays, describeMoment, doctorNamesQuery, formatDay, minutesOf, momentAt, useClock, useRights, type Moment } from '@/lib/schedule'
 import { useClinic } from '@/lib/session'
-import type { Calendar, CalendarDoctor, Leave, Page } from '@/lib/types'
-
-interface ClinicDashboard {
-  activeBranches: number
-  activeStaff: number
-  doctors: number
-  receptionists: number
-  admins: number
-  pendingInvitations: number
-  pendingLeaves: number
-  pendingScheduleRequests: number
-  profileComplete: boolean
-}
+import type { AuditEntry, Calendar, CalendarAppointment, CalendarDoctor, Leave, Page, Patient } from '@/lib/types'
 
 const LEAVE_DAYS = 30
 
@@ -37,23 +27,47 @@ export function ClinicOverview() {
   const now = useClock(clinic.timezone)
   const seesAll = clinic.can('doctor:read-all')
   const manages = clinic.can('staff:manage')
-  const dashboard = useQuery({ queryKey: ['clinic', clinic.id, 'dashboard'], queryFn: () => api<ClinicDashboard>('/clinic/dashboard', { clinicId: clinic.id }) })
+  const dashboard = useQuery(clinicDashboardQuery(clinic.id))
   const calendar = useQuery({
     queryKey: ['clinic', clinic.id, 'calendar', 'today', now.today], refetchInterval: 60_000,
     queryFn: () => api<Calendar>(`/calendar/day?date=${now.today}&pageSize=50`, { clinicId: clinic.id }),
   })
   const doctors = useQuery({ ...doctorNamesQuery(clinic.id), enabled: seesAll })
   const conflicts = useQuery({ ...conflictsQuery(clinic.id), enabled: seesAll })
+  const patients = useQuery({
+    queryKey: ['clinic', clinic.id, 'patients', 'count'], enabled: clinic.can('patient:read'),
+    // Only `total` is wanted. A page beyond the end names no patient, so nothing is written to their access logs
+    queryFn: () => api<Page<Patient>>('/clinic/patients?pageSize=1&page=10000', { clinicId: clinic.id }),
+  })
+  const notices = useClinicNotices()
+  // Appointments to move have their own list on this page
+  const items = notices.items.filter((n) => n.id !== 'moves')
+  const here = { ...notices, items, total: items.length }
   const conflictIds = new Set((conflicts.data?.items ?? []).map((c) => c.appointmentId))
   const photo = (d: CalendarDoctor, className: string) => (
     <DoctorPhoto clinicId={clinic.id} className={className} doctor={{ ...d, photoUpdatedAt: doctors.data?.items.find((x) => x.id === d.id)?.photoUpdatedAt ?? null }} />
   )
   const isNew = dashboard.data && manages && (dashboard.data.activeBranches === 0 || dashboard.data.doctors === 0 || !dashboard.data.profileComplete)
 
+  const booked = calendar.data && calendar.data.doctors.total <= calendar.data.doctors.items.length ? calendar.data.doctors.items.flatMap((d) => d.days[0].appointments) : undefined
+  const figures: Figure[] = [
+    ...(booked ? [
+      { label: 'Appointments today', value: booked.length, note: describeStatuses(booked), to: `${base}/calendar?view=day` },
+      { label: 'Still to come today', value: booked.filter((a) => a.status !== 'NO_SHOW' && a.status !== 'COMPLETED' && minutesOf(a.start) >= now.minute).length },
+    ] : []),
+    ...(patients.data ? [{ label: 'Patients', value: patients.data.total, to: `${base}/patients` }] : []),
+    ...(dashboard.data && seesAll ? [{ label: 'Doctors', value: dashboard.data.doctors, to: `${base}/doctors` }] : []),
+    ...(dashboard.data ? [{ label: 'Open branches', value: dashboard.data.activeBranches, to: `${base}/branches` }] : []),
+  ]
+
   return (
     <>
-      <PageHeader title="Today" note={formatDay(now.today, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}><QuickActions base={base} /></PageHeader>
-      <div className="grid grid-cols-[minmax(0,1fr)] gap-6">
+      <Welcome
+        title="Today" note={formatDay(now.today, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} art="dashboardClinic"
+        figures={figures.length > 0 && <Figures items={figures} />}
+      ><QuickActions base={base} /></Welcome>
+      {dashboard.isError && <Loaded query={dashboard}>{() => null}</Loaded>}
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-10">
         {isNew && <Setup dashboard={dashboard.data} base={base} />}
         {/* Without doctors there is no day to show: only the setup steps */}
         {!(isNew && dashboard.data.doctors === 0) && <>
@@ -66,7 +80,7 @@ export function ClinicOverview() {
               if (working.length === 0 && items.every((d) => d.days[0].appointments.length === 0)) {
                 return (
                   <EmptyState
-                    picture={<ClosedDay />} title={closed ? `Closed for ${closed.name}` : items.length === 0 ? 'No doctors yet' : seesAll ? 'No doctor works today' : 'You do not work today'}
+                    art="dayOff" title={closed ? `Closed for ${closed.name}` : items.length === 0 ? 'No doctors yet' : seesAll ? 'No doctor works today' : 'You do not work today'}
                     action={<Button asChild variant="outline"><Link to={`${base}/calendar`}>See the week</Link></Button>}
                   />
                 )
@@ -82,19 +96,37 @@ export function ClinicOverview() {
             }}
           </Loaded>
         </Panel>
-        <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-6 lg:grid-cols-3">
-          <div className="grid gap-6 lg:col-span-2">
+        <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-x-14 gap-y-10 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+          <div className="grid grid-cols-[minmax(0,1fr)] gap-10">
             <ConflictsPanel limit={6} />
-            {dashboard.data && !isNew && <Waiting dashboard={dashboard.data} base={base} quiet={(conflicts.data?.total ?? 0) === 0} />}
-            <UpcomingLeave today={now.today} showDoctor={seesAll} base={base} />
+            {(manages || seesAll) && (here.total > 0 || notices.total === 0) && <NoticeList title="Waiting for you" notices={here} nothing="Requests and appointments that need moving will show up here." />}
+            {clinic.can('audit:read') && <RecentActivity base={base} />}
           </div>
-          <div className="grid gap-6">
+          <div className="grid grid-cols-[minmax(0,1fr)] gap-10">
             {seesAll && calendar.data && calendar.data.doctors.items.length > 0 && <AvailableNow doctors={calendar.data.doctors.items} minute={now.minute} photo={(d) => photo(d, 'size-10 rounded-full text-sm')} />}
+            <UpcomingLeave today={now.today} showDoctor={seesAll} base={base} />
           </div>
         </div>
         </>}
       </div>
     </>
+  )
+}
+
+/** '3 confirmed, 1 pending', in the order in which an appointment passes through them */
+function describeStatuses(appointments: CalendarAppointment[]): string | undefined {
+  const words: Record<CalendarAppointment['status'], string> = { REQUESTED: 'pending', CONFIRMED: 'confirmed', COMPLETED: 'completed', NO_SHOW: 'no-show' }
+  return Object.entries(words).map(([status, word]) => [appointments.filter((a) => a.status === status).length, word] as const)
+    .filter(([n]) => n > 0).map(([n, word]) => `${n} ${word}`).join(', ') || undefined
+}
+
+function RecentActivity({ base }: { base: string }) {
+  const clinic = useClinic()
+  const activity = useQuery({ queryKey: ['audit', clinic.id, 'recent'], queryFn: () => api<Page<AuditEntry>>('/clinic/audit-logs?pageSize=6', { clinicId: clinic.id }) })
+  return (
+    <Section title="Recent activity" action={<Link to={`${base}/activity`} className="font-medium text-primary underline underline-offset-4">View all activity</Link>}>
+      <div className="-mx-4 lg:-mx-5"><Loaded query={activity}>{(data) => <AuditList entries={data.items} timeZone={clinic.timezone} />}</Loaded></div>
+    </Section>
   )
 }
 
@@ -141,16 +173,16 @@ function AvailableNow({ doctors, minute, photo }: { doctors: CalendarDoctor[]; m
   const rows = doctors.map((doctor) => ({ doctor, moment: momentAt(doctor.days[0], minute) })).sort((a, b) => RANK[a.moment.kind] - RANK[b.moment.kind])
   const free = rows.filter((r) => r.moment.kind === 'FREE').length
   return (
-    <Panel title="Available now" action={<span className="text-muted-foreground">{free === 0 ? 'Nobody' : `${free} of ${doctors.length}`}</span>}>
+    <Section title="Available now" action={<span className="text-muted-foreground">{free === 0 ? 'Nobody' : `${free} of ${doctors.length}`}</span>}>
       <ul className="py-2">
         {rows.slice(0, 8).map(({ doctor, moment }) => (
-          <m.li key={doctor.id} {...listItem} className="flex items-center gap-3 px-5 py-2">
+          <m.li key={doctor.id} {...listItem} className="flex items-center gap-3 py-2">
             <span className="relative">{photo(doctor)}<span aria-hidden className={`absolute -right-0.5 -bottom-0.5 size-3.5 rounded-full border-2 border-card ${DOTS[moment.kind]}`} /></span>
             <span className="min-w-0"><span className="block truncate font-medium">{doctor.displayName}</span><span className="block text-sm text-muted-foreground">{describeMoment(moment)}</span></span>
           </m.li>
         ))}
       </ul>
-    </Panel>
+    </Section>
   )
 }
 
@@ -161,13 +193,13 @@ function UpcomingLeave({ today, showDoctor, base }: { today: string; showDoctor:
     queryFn: () => api<Page<Leave>>(`/leaves?status=APPROVED&from=${today}&to=${addDays(today, LEAVE_DAYS)}&pageSize=100`, { clinicId: clinic.id }),
   })
   return (
-    <Panel title="Upcoming leave" action={<Button asChild variant="link" className="px-0"><Link to={`${base}/leave`}>All leave</Link></Button>}>
+    <Section title="Upcoming leave" action={<Link to={`${base}/leave`} className="font-medium text-primary underline underline-offset-4">All leave</Link>}>
       <Loaded query={leaves}>
-        {({ items }) => items.length === 0 ? <p className="px-5 py-4 text-muted-foreground">None in the next {LEAVE_DAYS} days.</p> : (
+        {({ items }) => items.length === 0 ? <p className="py-4 text-muted-foreground">None in the next {LEAVE_DAYS} days.</p> : (
           <ul className="py-2">
             <AnimatePresence initial={false}>
               {items.toReversed().slice(0, 5).map((l) => (
-                <m.li key={l.id} {...listItem} className="flex items-start gap-3 px-5 py-2">
+                <m.li key={l.id} {...listItem} className="flex items-start gap-3 py-2">
                   <span aria-hidden className="hatched mt-1 h-9 w-1.5 shrink-0 rounded-full" />
                   <span className="min-w-0">{showDoctor && <span className="block font-medium">{l.doctor.displayName}</span>}<span className={showDoctor ? 'block text-sm text-muted-foreground' : ''}>{describeLeave(l)}</span></span>
                   {l.startDate <= today && <span className="ml-auto"><Chip tone="bg-secondary">Today</Chip></span>}
@@ -177,30 +209,7 @@ function UpcomingLeave({ today, showDoctor, base }: { today: string; showDoctor:
           </ul>
         )}
       </Loaded>
-    </Panel>
-  )
-}
-
-/** Decisions and people that wait. Only for those who can act on them. */
-function Waiting({ dashboard: d, base, quiet }: { dashboard: ClinicDashboard; base: string; quiet: boolean }) {
-  const clinic = useClinic()
-  const requests = clinic.can('schedule:approve') ? d.pendingLeaves + d.pendingScheduleRequests : 0
-  const invitations = clinic.can('staff:manage') ? d.pendingInvitations : 0
-  const items = [
-    requests > 0 && { text: requests === 1 ? 'A doctor is waiting for your decision' : `${requests} requests from doctors are waiting for your decision`, to: `${base}/leave`, action: 'Decide' },
-    invitations > 0 && { text: invitations === 1 ? '1 person has not accepted their invitation' : `${invitations} people have not accepted their invitations`, to: `${base}/staff?status=INVITED`, action: 'See who' },
-  ].filter((t) => t !== false)
-  if (items.length === 0) {
-    return quiet ? <Panel><EmptyState picture={<ChaiBreak />} title="Nothing is waiting for you">Requests and appointments that need moving will show up here.</EmptyState></Panel> : null
-  }
-  return (
-    <Panel title="Waiting for you">
-      <ul className="divide-y">
-        {items.map((t) => (
-          <li key={t.text} className="flex flex-wrap items-center justify-between gap-2 px-5 py-3"><span>{t.text}</span><Button asChild variant="outline"><Link to={t.to}>{t.action}</Link></Button></li>
-        ))}
-      </ul>
-    </Panel>
+    </Section>
   )
 }
 
@@ -213,7 +222,7 @@ function Setup({ dashboard: d, base }: { dashboard: ClinicDashboard; base: strin
   const next = steps.findIndex((s) => !s.done)
   return (
     <Panel className="grid items-center gap-x-8 overflow-hidden md:grid-cols-[18rem_1fr]">
-      <div className="grid h-full place-items-center bg-scene p-4"><OpeningDay className="h-44" /></div>
+      <div className="grid h-full place-items-center p-4 max-md:hidden"><Illustration art="noClinics" className="w-52" /></div>
       <div className="p-5">
         <h2 className="text-xl font-semibold">Set up your clinic</h2>
         <p className="text-muted-foreground">{steps.filter((s) => s.done).length} of {steps.length} steps done</p>

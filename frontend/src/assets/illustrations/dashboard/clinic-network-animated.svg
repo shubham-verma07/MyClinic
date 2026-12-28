@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+<title id="title">DocDin clinic network</title><desc id="desc">A central clinic hub connected to three branches with animated dashed connections.</desc>
+<style>
+:root{--teal:#0F4C5C;--mint:#E0F2F1;--coral:#E36414}
+.teal{fill:var(--teal)}.mint{fill:var(--mint)}.coral{fill:var(--coral)}
+.line{fill:none;stroke:var(--teal);stroke-width:12;stroke-linecap:round;stroke-linejoin:round}
+.fine{fill:none;stroke:var(--teal);stroke-width:7;stroke-linecap:round;stroke-linejoin:round}
+.accent{fill:none;stroke:var(--coral);stroke-width:10;stroke-linecap:round;stroke-linejoin:round}
+.flow path{animation:flow 5s linear infinite}@keyframes flow{to{stroke-dashoffset:-100}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+<g id="network-ground"><circle cx="256" cy="256" r="177" class="mint"/><circle cx="256" cy="256" r="116" fill="none" stroke="#0F4C5C" stroke-width="3" stroke-dasharray="5 16"/></g>
+<g id="connection-lines" class="flow"><path d="M256 256C198 214 164 164 119 119M256 256C318 215 352 165 397 119M256 256C256 318 256 352 256 406" class="line" stroke-dasharray="12 13"/></g>
+<g id="central-clinic"><circle cx="256" cy="256" r="70" class="teal"/><path d="M225 216H287V297H225Z" class="mint"/><path d="M256 232V280M232 256H280" stroke="#E36414" stroke-width="13" stroke-linecap="round"/></g>
+<g id="north-west-branch"><circle cx="112" cy="112" r="47" class="teal"/><path d="M84 118L112 94L140 118V143H84Z" class="mint"/></g>
+<g id="north-east-branch"><circle cx="400" cy="112" r="47" class="teal"/><path d="M372 118L400 94L428 118V143H372Z" class="mint"/></g>
+<g id="south-branch"><circle cx="256" cy="410" r="47" class="teal"/><path d="M228 416L256 392L284 416V441H228Z" class="mint"/></g>
+</svg>

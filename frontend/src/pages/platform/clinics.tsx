@@ -5,7 +5,7 @@ import { useForm } from 'react-hook-form'
 import { Link, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { z } from 'zod'
-import { Empty, Filter, LinkDialog, Loaded, PageHeader, Pager, Panel, SearchBox, Status, type IssuedLink } from '@/components/common'
+import { Empty, EmptyState, Filter, LinkDialog, Loaded, PageHeader, Pager, Panel, SearchBox, Status, type IssuedLink } from '@/components/common'
 import { FormError, SubmitButton, TextField } from '@/components/form'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -31,15 +31,16 @@ export function ClinicsPage() {
 
   return (
     <>
-      <PageHeader title="Clinics"><Button onClick={() => setRegistering(true)}>Register clinic</Button></PageHeader>
+      <PageHeader title="Clinics" art="clinic"><Button onClick={() => setRegistering(true)}>Add clinic</Button></PageHeader>
       <div className="mb-4 flex flex-wrap gap-3">
         <SearchBox label="Search by name or city" onSearch={(text) => { setSearch(text); setPage(1) }} />
-        <Filter label="Status" all="All statuses" options={{ ACTIVE: 'Active', SUSPENDED: 'Suspended' }} value={status} onChange={(v) => { setStatus(v); setPage(1) }} />
+        <Filter label="Status" all="All statuses" options={{ ACTIVE: 'Active', SUSPENDED: 'Paused' }} value={status} onChange={(v) => { setStatus(v); setPage(1) }} />
       </div>
       <Panel>
         <Loaded query={clinics}>
           {(data) => data.items.length === 0 ? (
-            <Empty>{search || status ? 'No clinic matches these filters.' : 'No clinics yet. Register the first one to send its admin an invitation.'}</Empty>
+            search || status ? <Empty>No clinic matches these filters.</Empty>
+              : <EmptyState art="noClinics" title="No clinics yet" action={<Button onClick={() => setRegistering(true)}>Add the first clinic</Button>}>Its admin gets an invitation and sets up branches and staff.</EmptyState>
           ) : (
             <>
               <Table className="text-base">
@@ -47,9 +48,9 @@ export function ClinicsPage() {
                   <TableRow>
                     <TableHead className="pl-5">Clinic</TableHead>
                     <TableHead className="hidden md:table-cell">City</TableHead>
-                    <TableHead className="hidden text-right sm:table-cell">Branches</TableHead>
-                    <TableHead className="hidden text-right sm:table-cell">Staff</TableHead>
-                    <TableHead className="hidden lg:table-cell">Registered</TableHead>
+                    <TableHead className="hidden text-right md:table-cell">Branches</TableHead>
+                    <TableHead className="hidden text-right md:table-cell">Staff</TableHead>
+                    <TableHead className="hidden lg:table-cell">Added</TableHead>
                     <TableHead className="pr-5">Status</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -58,10 +59,11 @@ export function ClinicsPage() {
                     <TableRow key={c.id}>
                       <TableCell className="py-3 pl-5 whitespace-normal">
                         <Link to={`/platform/clinics/${c.id}`} className="font-medium text-primary underline-offset-4 hover:underline">{c.name}</Link>
+                        <span className="block text-sm text-muted-foreground md:hidden">{[c.city, `${c.branchCount} ${c.branchCount === 1 ? 'branch' : 'branches'}`, `${c.staffCount} staff`].filter(Boolean).join(', ')}</span>
                       </TableCell>
                       <TableCell className="hidden md:table-cell">{c.city}</TableCell>
-                      <TableCell className="hidden text-right tabular-nums sm:table-cell">{c.branchCount}</TableCell>
-                      <TableCell className="hidden text-right tabular-nums sm:table-cell">{c.staffCount}</TableCell>
+                      <TableCell className="hidden text-right tabular-nums md:table-cell">{c.branchCount}</TableCell>
+                      <TableCell className="hidden text-right tabular-nums md:table-cell">{c.staffCount}</TableCell>
                       <TableCell className="hidden lg:table-cell">{formatDate(c.createdAt)}</TableCell>
                       <TableCell className="pr-5"><Status value={c.status} /></TableCell>
                     </TableRow>
@@ -109,14 +111,14 @@ function RegisterForm({ onDone }: { onDone: (link: IssuedLink) => void }) {
       })
       void queryClient.invalidateQueries({ queryKey: ['platform-clinics'] })
       void queryClient.invalidateQueries({ queryKey: ['platform-dashboard'] })
-      toast.success(`${result.clinic.name} registered`)
+      toast.success(`${result.clinic.name} added`)
       onDone({ kind: 'invitation', person: adminName, link: result.invitation })
     } catch (error) { showApiError(form, error) }
   })
   return (
     <form onSubmit={submit} noValidate className="grid gap-4">
       <DialogHeader>
-        <DialogTitle>Register clinic</DialogTitle>
+        <DialogTitle>Add clinic</DialogTitle>
         <DialogDescription>You get an invitation link for the first admin, who then sets up branches and staff.</DialogDescription>
       </DialogHeader>
       <FormError form={form} />
@@ -128,7 +130,7 @@ function RegisterForm({ onDone }: { onDone: (link: IssuedLink) => void }) {
         <TextField form={form} name="adminName" label="First admin's name" autoComplete="off" />
         <TextField form={form} name="adminEmail" label="First admin's email" type="email" autoComplete="off" />
       </div>
-      <DialogFooter><SubmitButton form={form} busy="Registering…">Register clinic</SubmitButton></DialogFooter>
+      <DialogFooter><SubmitButton form={form} busy="Adding…">Add clinic</SubmitButton></DialogFooter>
     </form>
   )
 }

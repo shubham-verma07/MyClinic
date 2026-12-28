@@ -77,6 +77,7 @@ log and the access log are never deleted.
 
 ## Not built
 
-- Screens for patients, consent and privacy settings: the API exists, the web app does not use it yet
+- Screens for recording consent, privacy notices, retention, export and erasure: the API exists, the web app does not use it yet.
+  The web app can add, find and correct patients, and shows current consent and, to admins, the access log
 - Self-service for patients
 - A breach procedure with names and contacts

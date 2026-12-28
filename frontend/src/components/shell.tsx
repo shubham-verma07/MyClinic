@@ -1,22 +1,23 @@
-import {
-  ArrowLeftRight, Building2, CalendarClock, CalendarDays, Check, ChevronsUpDown, History, LayoutDashboard, LogOut, MapPin, Menu, Moon, PanelLeftClose, PanelLeftOpen,
-  PartyPopper, Plane, Stethoscope, Sun, Sunrise, UserRound, Users, type LucideIcon,
-} from 'lucide-react'
+import { ArrowLeftRight, Check, ChevronRight, ChevronsUpDown, LogOut, Menu, Moon, PanelLeftClose, PanelLeftOpen, Sun, UserRound } from 'lucide-react'
 import * as m from 'motion/react-m'
 import { Component, Suspense, useState, type ReactNode } from 'react'
 import { Link, Navigate, NavLink, Outlet, useLocation, useParams } from 'react-router'
 import { toast } from 'sonner'
 import { CommandMenu } from '@/components/command-menu'
-import { Empty } from '@/components/common'
-import { ClinicMorning, LostRoad } from '@/components/illustrations'
+import {
+  BellIcon, BranchIcon, CalendarIcon, ClinicIcon, DoctorIcon, HistoryIcon, HolidayIcon, HomeIcon, LeaveIcon, PatientIcon, ScheduleIcon, SettingsIcon, StaffIcon, type IconType,
+} from '@/components/icons'
+import { Illustration } from '@/components/illustration'
 import { Mark, Wordmark } from '@/components/logo'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { useClinicNotices, usePlatformNotices, type Notices } from '@/lib/dashboard'
 import { initials } from '@/lib/format'
 import { arrive, TIMING } from '@/lib/motion'
 import { signOut, useSession, useSessionQuery } from '@/lib/session'
@@ -42,7 +43,7 @@ export function RequireSession() {
   return <div className="grid min-h-svh place-content-center text-muted-foreground" role="status">Loading…</div>
 }
 
-interface NavItem { to: string; label: string; icon: LucideIcon; end?: boolean; /** Starts a new block of the menu */ block?: boolean }
+interface NavItem { to: string; label: string; icon: IconType; end?: boolean; /** Starts a new block of the menu */ block?: boolean }
 
 const ring = 'outline-none focus-visible:ring-3 focus-visible:ring-ring/50'
 
@@ -54,13 +55,13 @@ function Nav({ items, narrow, onNavigate }: { items: NavItem[]; narrow?: boolean
           <NavLink
             key={to} to={to} end={end} onClick={onNavigate}
             className={({ isActive }) => cn(
-              ring, 'relative flex h-10 items-center gap-3 rounded-lg px-3 transition-colors max-lg:h-11', block && 'mt-4',
-              isActive ? 'font-medium text-primary' : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+              ring, 'relative flex h-10 items-center gap-3 rounded-lg px-3 transition-colors max-lg:h-11', block && 'mt-5',
+              isActive ? 'font-semibold text-primary' : 'text-muted-foreground hover:bg-accent hover:text-foreground',
             )}
           >
             {({ isActive }) => <>
               {isActive && <m.span layoutId={onNavigate ? 'nav-drawer' : 'nav'} className="absolute inset-0 rounded-lg bg-ok" transition={TIMING.ui} />}
-              <Icon aria-hidden className="relative size-5 shrink-0" /><span className={cn('relative truncate', narrow && 'sr-only')}>{label}</span>
+              <Icon className="relative size-[1.375rem] shrink-0" /><span className={cn('relative truncate', narrow && 'sr-only')}>{label}</span>
             </>}
           </NavLink>
         )
@@ -71,7 +72,7 @@ function Nav({ items, narrow, onNavigate }: { items: NavItem[]; narrow?: boolean
   )
 }
 
-function Shell({ place, nav, children }: { place: string; nav: NavItem[]; children: ReactNode }) {
+function Shell({ place, nav, bell, children }: { place: string; nav: NavItem[]; bell?: ReactNode; children: ReactNode }) {
   const [open, setOpen] = useState(false)
   const [narrow, setNarrow] = useState(() => stored.get('sidebar') === 'narrow')
   const { pathname } = useLocation()
@@ -82,7 +83,7 @@ function Shell({ place, nav, children }: { place: string; nav: NavItem[]; childr
   return (
     <div className="min-h-svh lg:grid lg:grid-cols-[auto_minmax(0,1fr)]">
       <a href="#content" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-card focus:p-3">Skip to content</a>
-      <aside className={cn('sticky top-0 hidden h-svh flex-col gap-5 overflow-x-hidden overflow-y-auto border-r bg-card p-3 transition-[width] duration-200 lg:flex', narrow ? 'w-[4.25rem]' : 'w-60')}>
+      <aside className={cn('sticky top-0 hidden h-svh flex-col gap-5 overflow-x-hidden overflow-y-auto border-r bg-card p-3 transition-[width] lg:flex', narrow ? 'w-(--sidebar-narrow)' : 'w-(--sidebar)')}>
         <div className="flex h-10 shrink-0 items-center px-1.5">{narrow ? <><Mark /><span className="sr-only">{BRAND.name}</span></> : <Wordmark />}</div>
         <Nav items={nav} narrow={narrow} />
         <Button variant="ghost" className={cn('mt-auto h-10 gap-3 px-3 text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground', !narrow && 'justify-start')} aria-expanded={!narrow} onClick={toggle}>
@@ -90,7 +91,7 @@ function Shell({ place, nav, children }: { place: string; nav: NavItem[]; childr
         </Button>
       </aside>
       <div className="min-w-0">
-        <header className="sticky top-0 z-30 flex h-16 items-center gap-1.5 border-b bg-card px-3 sm:gap-2 lg:px-6">
+        <header className="sticky top-0 z-30 flex h-(--topbar) items-center gap-1.5 border-b bg-card px-2 sm:gap-2 sm:px-3 lg:px-6">
           <Sheet open={open} onOpenChange={setOpen}>
             <SheetTrigger asChild><Button variant="ghost" size="icon" className="size-11 lg:hidden" aria-label="Open menu"><Menu className="size-5" /></Button></SheetTrigger>
             <SheetContent side="left" className="gap-5 overflow-y-auto p-3 pt-4 text-base">
@@ -100,19 +101,75 @@ function Shell({ place, nav, children }: { place: string; nav: NavItem[]; childr
             </SheetContent>
           </Sheet>
           <PlaceSwitcher place={place} />
+          <Breadcrumbs nav={nav} />
           <div className="ml-auto flex items-center gap-1.5 sm:gap-2">
             <CommandMenu pages={nav} />
+            {bell}
             <Button variant="ghost" size="icon" className="max-sm:hidden" aria-label={dark ? 'Light theme' : 'Dark theme'} onClick={toggleTheme}>{dark ? <Sun className="size-5" /> : <Moon className="size-5" />}</Button>
             <ProfileMenu />
           </div>
         </header>
-        <main id="content" tabIndex={-1} className="mx-auto max-w-[90rem] px-4 pt-6 pb-16 outline-none lg:px-8">
+        <main id="content" tabIndex={-1} className="mx-auto max-w-page px-gutter pt-6 pb-20 outline-none lg:pt-8">
           <PageBoundary key={pathname}>
             <Suspense fallback={<PageSkeleton />}><m.div {...arrive}>{children}</m.div></Suspense>
           </PageBoundary>
         </main>
       </div>
     </div>
+  )
+}
+
+/** Pages below a menu item, by the last part of their address */
+const DETAILS: [RegExp, string][] = [
+  [/\/doctors\/[^/]+\/hours$/, 'Working hours'], [/\/doctors\/[^/]+$/, 'Doctor profile'], [/\/patients\/[^/]+$/, 'Patient profile'],
+  [/\/clinics\/[^/]+$/, 'Clinic details'], [/\/settings\/[^/]+$|\/profile$/, 'Clinic profile'],
+]
+
+/** Where one is below the clinic, which the switcher before it names. */
+function Breadcrumbs({ nav }: { nav: NavItem[] }) {
+  const { pathname } = useLocation()
+  const at = pathname.endsWith('/profile') ? pathname.replace('/profile', '/settings') : pathname
+  const parent = nav.findLast((n) => at === n.to || (!n.end && at.startsWith(`${n.to}/`)))
+  if (!parent) return null
+  const detail = pathname === parent.to ? undefined : DETAILS.find(([path]) => path.test(pathname))?.[1]
+  return (
+    <nav aria-label="Breadcrumb" className="min-w-0 max-md:hidden">
+      <ol className="flex items-center gap-1.5 whitespace-nowrap text-muted-foreground [&_svg]:size-4">
+        <li className="flex items-center gap-1.5"><ChevronRight aria-hidden />{detail ? <Link to={parent.to} className={cn(ring, 'rounded underline-offset-4 hover:underline')}>{parent.label}</Link> : <span aria-current="page">{parent.label}</span>}</li>
+        {detail && <li className="flex min-w-0 items-center gap-1.5"><ChevronRight aria-hidden /><span aria-current="page" className="truncate">{detail}</span></li>}
+      </ol>
+    </nav>
+  )
+}
+
+const PlatformBell = () => <Bell notices={usePlatformNotices()} />
+const ClinicBell = () => <Bell notices={useClinicNotices()} />
+
+/** What waits for this person. Counted from live data: there is no list of read and unread messages. */
+function Bell({ notices: { items, total, more, isPending, error, refetch } }: { notices: Notices }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button variant="ghost" size="icon" className="relative max-md:size-11">
+          <BellIcon className="size-[1.375rem]" /><span className="sr-only">Notifications{total > 0 && `, ${total} waiting`}</span>
+          {total > 0 && <span aria-hidden className="absolute top-0.5 right-0.5 grid h-[1.125rem] min-w-[1.125rem] place-content-center rounded-full bg-highlight px-1 text-xs leading-none font-bold text-highlight-foreground">{total > 9 ? '9+' : total}</span>}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" aria-label="Notifications" className="w-88 max-w-[calc(100vw-1.5rem)] gap-0 p-0 text-base">
+        <h2 className="border-b px-4 py-3 font-bold">Waiting for you</h2>
+        {error ? <div role="alert" className="grid justify-items-start gap-2 p-4"><p>{error.message}</p><Button variant="outline" onClick={refetch}>Try again</Button></div>
+          : isPending ? <p role="status" className="p-4 text-muted-foreground">Loading…</p>
+            : items.length === 0 ? <p className="p-4 text-muted-foreground">Nothing is waiting for you.</p> : (
+              <ul className="max-h-80 divide-y overflow-y-auto">
+                {items.map((n) => (
+                  <li key={n.id}><Link to={n.to} onClick={() => setOpen(false)} className="block px-4 py-3 outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"><span className="block font-medium break-words">{n.title}</span>{n.text && <span className="block text-sm text-muted-foreground">{n.text}</span>}</Link></li>
+                ))}
+              </ul>
+            )}
+        {(total > items.length || more) && <p className="border-t px-4 py-3 text-sm text-muted-foreground">There are more. <Link to="/platform/clinics" onClick={() => setOpen(false)} className="font-medium text-primary underline underline-offset-4">See all clinics</Link></p>}
+      </PopoverContent>
+    </Popover>
   )
 }
 
@@ -170,10 +227,10 @@ export function PlatformShell() {
   if (!user.isSuperAdmin) return <Navigate to="/" replace />
   if (mfa.setupRequired) return <Navigate to="/account" replace />
   return (
-    <Shell place={PLATFORM} nav={[
-      { to: '/platform', label: 'Overview', icon: LayoutDashboard, end: true },
-      { to: '/platform/clinics', label: 'Clinics', icon: Building2 },
-      { to: '/platform/activity', label: 'Activity', icon: History },
+    <Shell place={PLATFORM} bell={<PlatformBell />} nav={[
+      { to: '/platform', label: 'Home', icon: HomeIcon, end: true },
+      { to: '/platform/clinics', label: 'Clinics', icon: ClinicIcon },
+      { to: '/platform/activity', label: 'Activity history', icon: HistoryIcon },
     ]}>
       <Outlet />
     </Shell>
@@ -181,16 +238,17 @@ export function PlatformShell() {
 }
 
 const CLINIC_NAV: (NavItem & { needs: Permission; role?: Role })[] = [
-  { to: '', label: 'Today', icon: Sunrise, end: true, needs: 'clinic:read' },
-  { to: '/calendar', label: 'Calendar', icon: CalendarDays, needs: 'doctor:read' },
-  { to: '/me', label: 'My schedule', icon: CalendarClock, needs: 'schedule:request', role: 'DOCTOR' },
-  { to: '/doctors', label: 'Doctors', icon: Stethoscope, block: true, needs: 'doctor:read-all' },
-  { to: '/leave', label: 'Leave', icon: Plane, needs: 'doctor:read' },
-  { to: '/holidays', label: 'Holidays', icon: PartyPopper, needs: 'doctor:read' },
-  { to: '/branches', label: 'Branches', icon: MapPin, block: true, needs: 'branch:read' },
-  { to: '/staff', label: 'Staff', icon: Users, needs: 'staff:read' },
-  { to: '/profile', label: 'Clinic profile', icon: Building2, needs: 'clinic:read' },
-  { to: '/activity', label: 'Activity', icon: History, needs: 'audit:read' },
+  { to: '', label: 'Today', icon: HomeIcon, end: true, needs: 'clinic:read' },
+  { to: '/calendar', label: 'Calendar', icon: CalendarIcon, needs: 'doctor:read' },
+  { to: '/me', label: 'My schedule', icon: ScheduleIcon, needs: 'schedule:request', role: 'DOCTOR' },
+  { to: '/patients', label: 'Patients', icon: PatientIcon, block: true, needs: 'patient:read' },
+  { to: '/doctors', label: 'Doctors', icon: DoctorIcon, needs: 'doctor:read-all' },
+  { to: '/leave', label: 'Leave', icon: LeaveIcon, needs: 'doctor:read' },
+  { to: '/holidays', label: 'Holidays', icon: HolidayIcon, needs: 'doctor:read' },
+  { to: '/branches', label: 'Branches', icon: BranchIcon, block: true, needs: 'branch:read' },
+  { to: '/staff', label: 'Staff', icon: StaffIcon, needs: 'staff:read' },
+  { to: '/activity', label: 'Activity history', icon: HistoryIcon, needs: 'audit:read' },
+  { to: '/settings', label: 'Settings', icon: SettingsIcon, needs: 'clinic:read' },
 ]
 
 export function ClinicShell() {
@@ -200,12 +258,13 @@ export function ClinicShell() {
   const nav = CLINIC_NAV.filter((n) => clinic.permissions.includes(n.needs) && (!n.role || clinic.roles.includes(n.role))).map((n) => ({ ...n, to: `/c/${clinic.id}${n.to}` }))
   return (
     // key: switching clinics starts every page, form and filter afresh
-    <Shell key={clinic.id} place={clinic.name} nav={clinic.status === 'ACTIVE' ? nav : []}>
+    <Shell key={clinic.id} place={clinic.name} nav={clinic.status === 'ACTIVE' ? nav : []} bell={clinic.status === 'ACTIVE' && <ClinicBell />}>
       {clinic.status === 'ACTIVE' ? <Outlet /> : (
-        <div className="rounded-xl border bg-card"><Empty>
-          <h1 className="text-xl font-semibold text-foreground">{clinic.name} is suspended</h1>
-          <p className="mt-1">Nobody can open its records until the {BRAND.admin} reactivates it. Contact support to sort this out.</p>
-        </Empty></div>
+        <div className="grid justify-items-center gap-1 py-12 text-center">
+          <Illustration art="dayOff" className="mb-4 w-48" />
+          <h1 className="text-2xl font-bold">{clinic.name} is paused</h1>
+          <p className="max-w-prose text-muted-foreground">Nobody can open its records until the {BRAND.admin} reactivates it. Contact support to sort this out.</p>
+        </div>
       )}
     </Shell>
   )
@@ -217,21 +276,24 @@ export function RequirePermission({ permission }: { permission: Permission }) {
   return clinic?.permissions.includes(permission) ? <Outlet /> : <Navigate to={`/c/${clinicId}`} replace />
 }
 
-/** Signed-out pages: the clinic in the morning beside the form, above it on small screens. */
+/** Signed-out pages: the form, and the reception beside it or above it on small screens. The form comes first for the keyboard. */
 export function DoorPage({ title, plate, children }: { title: string; plate?: string; children: ReactNode }) {
   return (
-    <div className="grid min-h-svh bg-card max-lg:grid-rows-[auto_1fr] lg:grid-cols-[minmax(0,1.25fr)_minmax(26rem,1fr)]">
+    <div className="flex min-h-svh flex-col-reverse justify-end bg-card lg:flex-row lg:justify-normal">
       <title>{pageTitle(title)}</title>
-      <div className="relative h-56 overflow-hidden bg-scene sm:h-72 lg:h-auto"><ClinicMorning className="absolute inset-0 size-full" /></div>
-      <main className="flex flex-col justify-center px-5 py-8 sm:px-10">
-        <m.div {...arrive} className="mx-auto grid w-full max-w-sm gap-6 max-lg:mt-0 max-lg:mb-auto">
+      <main className="flex flex-1 flex-col justify-center px-5 py-8 sm:px-10 lg:min-w-[27rem]">
+        <m.div {...arrive} className="mx-auto grid w-full max-w-sm gap-7 max-lg:mb-auto">
           {plate
-            ? <div className="flex items-center gap-3"><Mark /><span className="min-w-0 font-heading text-lg font-semibold break-words">{plate}</span></div>
-            : <div><Wordmark className="h-9" /><p lang="hi-Latn" className="mt-1 text-muted-foreground">{BRAND.tagline}</p></div>}
-          <h1 className="text-3xl font-semibold tracking-tight">{title}</h1>
+            ? <div className="flex items-center gap-3"><Mark /><span className="min-w-0 font-heading text-lg font-bold break-words">{plate}</span></div>
+            : <Wordmark className="h-9" />}
+          <h1 className="text-3xl font-extrabold">{title}</h1>
           {children}
         </m.div>
       </main>
+      <div className="flex shrink-0 items-center justify-center gap-x-6 gap-y-8 bg-scene px-5 py-4 sm:px-10 lg:w-[54%] lg:flex-col lg:p-12">
+        <Illustration art="reception" className="w-36 sm:w-52 lg:w-[min(34rem,72svh)]" />
+        <p lang="hi-Latn" className="max-w-[16ch] font-heading text-xl leading-snug font-bold text-balance text-ok-foreground sm:text-2xl lg:max-w-none lg:text-3xl">{BRAND.tagline}</p>
+      </div>
     </div>
   )
 }
@@ -241,7 +303,7 @@ export function ErrorPage({ title, children }: { title: string; children: ReactN
   return (
     <div className="grid min-h-[70svh] place-content-center justify-items-center gap-2 p-6 text-center">
       <title>{pageTitle(title)}</title>
-      <LostRoad className="mb-3 h-52 max-w-full" />
+      <Illustration art="notFound" className="mb-3 w-56" />
       <h1 className="text-2xl font-semibold">{title}</h1>
       {children}
     </div>

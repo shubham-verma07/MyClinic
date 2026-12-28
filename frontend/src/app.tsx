@@ -18,6 +18,9 @@ const HoursPage = lazy(() => import('@/pages/clinic/hours').then((p) => ({ defau
 const LeavePage = lazy(() => import('@/pages/clinic/leave').then((p) => ({ default: p.LeavePage })))
 const ClinicOverview = lazy(() => import('@/pages/clinic/overview').then((p) => ({ default: p.ClinicOverview })))
 const ClinicProfilePage = lazy(() => import('@/pages/clinic/profile').then((p) => ({ default: p.ClinicProfilePage })))
+const PatientPage = lazy(() => import('@/pages/clinic/patient').then((p) => ({ default: p.PatientPage })))
+const PatientsPage = lazy(() => import('@/pages/clinic/patients').then((p) => ({ default: p.PatientsPage })))
+const SettingsPage = lazy(() => import('@/pages/clinic/settings').then((p) => ({ default: p.SettingsPage })))
 const StaffPage = lazy(() => import('@/pages/clinic/staff').then((p) => ({ default: p.StaffPage })))
 const ClinicDetailPage = lazy(() => import('@/pages/platform/clinic-detail').then((p) => ({ default: p.ClinicDetailPage })))
 const ClinicsPage = lazy(() => import('@/pages/platform/clinics').then((p) => ({ default: p.ClinicsPage })))
@@ -60,6 +63,11 @@ export function App() {
           <Route path="holidays" element={<HolidaysPage />} />
           <Route path="branches" element={<BranchesPage />} />
           <Route path="staff" element={<StaffPage />} />
+          <Route element={<RequirePermission permission="patient:read" />}>
+            <Route path="patients" element={<PatientsPage />} />
+            <Route path="patients/:patientId" element={<PatientPage />} />
+          </Route>
+          <Route path="settings" element={<SettingsPage />} />
           <Route path="profile" element={<ClinicProfilePage />} />
           <Route element={<RequirePermission permission="audit:read" />}><Route path="activity" element={<ClinicActivity />} /></Route>
         </Route>

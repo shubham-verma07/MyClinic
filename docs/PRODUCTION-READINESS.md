@@ -48,7 +48,7 @@ A small server with 2 CPUs and 4 GB of memory should be enough to start; this is
 
 ## Before or during Phase 2
 
-- Screens for patients, consent and privacy settings
+- Screens for recording consent, privacy notices, retention, export and erasure
 - Database constraint against overlapping appointments of one doctor
 - A narrow database scope for the notification worker
 - Check of Meta's webhook signature before looking up the clinic

@@ -42,6 +42,9 @@ export async function enterRecoveryCode(page: Page) {
   await page.getByRole('button', { name: 'Sign in' }).click()
 }
 
+/** A menu item. Home pages link to the same places from their figures. */
+export const menu = (page: Page, name: string) => page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name, exact: true })
+
 export async function takeLink(page: Page): Promise<string> {
   const link = await page.getByLabel('One-time link').inputValue()
   await page.getByRole('button', { name: 'Done' }).click()
@@ -53,12 +56,12 @@ export async function newClinic(root: Page, browser: Browser) {
   const name = unique('Clinic')
   const adminEmail = `${name.replace(' ', '-').toLowerCase()}@e2e.example`
   await root.goto('/platform/clinics')
-  await root.getByRole('button', { name: 'Register clinic' }).click()
+  await root.getByRole('button', { name: 'Add clinic' }).click()
   await root.getByLabel('Clinic name').fill(name)
   await expect(root.getByLabel('Short name')).toHaveValue(name.toLowerCase().replace(' ', '-'))
   await root.getByLabel("First admin's name").fill('Meera Joshi')
   await root.getByLabel("First admin's email").fill(adminEmail)
-  await root.getByRole('dialog').getByRole('button', { name: 'Register clinic' }).click()
+  await root.getByRole('dialog').getByRole('button', { name: 'Add clinic' }).click()
   const admin = await acceptInvitation(browser, await takeLink(root))
   await expect(admin).toHaveURL(/\/c\/[0-9a-f-]+$/)
   return { name, adminEmail, admin }

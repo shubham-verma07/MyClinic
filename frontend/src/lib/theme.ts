@@ -10,7 +10,7 @@ function toggleTheme() {
   listeners.forEach((l) => l())
 }
 
-/** Starts with the system's choice (public/theme.js); a click on the toggle is remembered. */
+/** Light until somebody switches (public/theme.js); the choice is remembered. */
 export function useTheme() {
   const dark = useSyncExternalStore((l) => { listeners.add(l); return () => listeners.delete(l) }, isDark)
   return { dark, toggleTheme }

@@ -1,16 +1,14 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "@fontsource-variable/anek-latin/wdth.css";
-@import "@fontsource/hind/400.css";
-@import "@fontsource/hind/500.css";
-@import "@fontsource/hind/600.css";
+@import "@fontsource-variable/manrope";
+@import "@fontsource-variable/dm-sans";
 
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
-    --font-heading: 'Anek Latin Variable', system-ui, sans-serif;
-    --font-sans: 'Hind', system-ui, sans-serif;
+    --font-heading: 'Manrope Variable', system-ui, sans-serif;
+    --font-sans: 'DM Sans Variable', system-ui, sans-serif;
     --color-highlight: var(--highlight);
     --color-highlight-foreground: var(--highlight-foreground);
     --color-shift: var(--shift);
@@ -20,8 +18,13 @@
     --color-chart-1: var(--primary);
     --color-chart-2: var(--highlight);
     --color-scene: var(--scene);
-    --color-scene-ground: var(--scene-ground);
-    --color-scene-skin: var(--scene-skin);
+    --color-mint: #e0f2f1;
+    --shadow-float: 0 12px 32px -12px rgb(15 76 92 / 0.28);
+    --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+    --default-transition-duration: var(--duration-ui);
+    --default-transition-timing-function: var(--ease-out);
+    --spacing-gutter: var(--gutter);
+    --container-page: var(--page);
     --color-ring: var(--ring);
     --color-input: var(--input);
     --color-border: var(--border);
@@ -40,6 +43,7 @@
     --color-secondary: var(--secondary);
     --color-primary-foreground: var(--primary-foreground);
     --color-primary: var(--primary);
+    --color-action: var(--action);
     --color-popover-foreground: var(--popover-foreground);
     --color-popover: var(--popover);
     --color-card-foreground: var(--card-foreground);
@@ -56,80 +60,99 @@
 }
 
 /*
- * The clinic's day. Every colour of the app is here, once per theme.
- * Teal: actions and working time. Marigold: now, and things that wait for someone; never text.
- * Red: conflicts and errors only.
+ * Modern Healthcare. Every colour, size and duration of the app is here; colours once per theme.
+ * Deep Teal #0F4C5C: actions and text. Soft Mint #E0F2F1: selected, good, scenes. Warm Coral #E36414: attention and
+ * drawings, never small text (3.5:1 on white). Red: errors, always with an icon.
+ * Screen widths are Tailwind's: sm 640, md 768, lg 1024, xl 1280. Durations for `motion` are in lib/motion.ts.
  */
 :root {
     color-scheme: light;
-    --background: #f4f6f8;
-    --foreground: #14213a;
+    --background: #faf8f4;
+    --foreground: #12343d;
     --card: #ffffff;
-    --card-foreground: #14213a;
+    --card-foreground: #12343d;
     --popover: #ffffff;
-    --popover-foreground: #14213a;
-    --primary: #0b6e69;
+    --popover-foreground: #12343d;
+    --primary: #0f4c5c;
+    --action: #0f4c5c;
+    --action-hover: #0b3b48;
     --primary-foreground: #ffffff;
-    --secondary: #e4e9ef;
-    --secondary-foreground: #14213a;
-    --muted: #eef1f5;
-    --muted-foreground: #536079;
-    --accent: #e8edf2;
-    --accent-foreground: #14213a;
-    --highlight: #f2a93b;
-    --highlight-foreground: #14213a;
-    --pending: #fdeed3;
-    --pending-foreground: #14213a;
-    --ok: #d9ecea;
-    --ok-foreground: #0a514d;
+    --secondary: #ebefec;
+    --secondary-foreground: #12343d;
+    --muted: #f4f2ec;
+    --muted-foreground: #4c646b;
+    --accent: #e9f3f1;
+    --accent-foreground: #12343d;
+    --highlight: #e36414;
+    --highlight-foreground: #041c23;
+    --pending: #fce8db;
+    --pending-foreground: #7a320a;
+    --ok: #e0f2f1;
+    --ok-foreground: #0f4c5c;
     /* Working hours in a timeline, behind appointments */
-    --shift: #c4e1de;
-    --waiting: #f2a93b;
-    --away: #b9c2d0;
-    --destructive: #c93c3c;
-    --alert: #fbe7e7;
-    --alert-foreground: #9c2424;
-    --border: #d8dfe7;
-    --input: #7f8ca0;
-    --ring: #0b6e69;
-    --overlay: rgb(20 33 58 / 0.4);
-    --scene: #d6e9e7;
-    --scene-ground: #e4e9ef;
-    --scene-skin: #a86a43;
-    --radius: 0.5rem;
+    --shift: #a9d5d1;
+    --waiting: #e36414;
+    --away: #c5cccb;
+    --destructive: #c62828;
+    --alert: #fce8e6;
+    --alert-foreground: #9b1c1c;
+    --border: #e4e0d6;
+    --input: #7b8e92;
+    --ring: #0f4c5c;
+    --overlay: rgb(8 37 45 / 0.45);
+    --scene: #e0f2f1;
+    --icon-fill: #e0f2f1;
+    --icon-accent: #e36414;
+
+    --radius: 0.625rem;
+    --gutter: 1rem;
+    --page: 84rem;
+    --sidebar: 15.5rem;
+    --sidebar-narrow: 4.5rem;
+    --topbar: 4rem;
+    --duration-ui: 180ms;
+}
+@media (width >= 64rem) {
+    :root { --gutter: 2.5rem; }
 }
 
 .dark {
     color-scheme: dark;
-    --background: #0d1526;
-    --foreground: #e6ebf3;
-    --card: #14213a;
-    --card-foreground: #e6ebf3;
-    --popover: #1a2945;
-    --popover-foreground: #e6ebf3;
-    --primary: #4fc0b8;
-    --primary-foreground: #0d1526;
-    --secondary: #24344f;
-    --secondary-foreground: #e6ebf3;
-    --muted: #1b2a45;
-    --muted-foreground: #a4b1c7;
-    --accent: #22324f;
-    --accent-foreground: #e6ebf3;
-    --pending: #4a3a1e;
-    --pending-foreground: #fbe6c2;
-    --ok: #17413f;
-    --ok-foreground: #b5e5e0;
-    --shift: #1f5552;
-    --away: #4b5b77;
-    --destructive: #f08a8a;
-    --alert: #47232d;
-    --alert-foreground: #fbc9c9;
-    --border: #2b3b58;
-    --input: #6d7d99;
-    --ring: #4fc0b8;
-    --overlay: rgb(4 8 16 / 0.6);
-    --scene: #16304a;
-    --scene-ground: #24344f;
+    --background: #0a262e;
+    --foreground: #eaf4f3;
+    --card: #10343e;
+    --card-foreground: #eaf4f3;
+    --popover: #153f4a;
+    --popover-foreground: #eaf4f3;
+    --primary: #a5dad4;
+    /* A teal that carries white text at night; --primary is its text colour */
+    --action: #1d7485;
+    --action-hover: #21808f;
+    --primary-foreground: #08252d;
+    --secondary: #1b4854;
+    --secondary-foreground: #eaf4f3;
+    --muted: #143c47;
+    --muted-foreground: #aac6c9;
+    --accent: #1b4854;
+    --accent-foreground: #eaf4f3;
+    --highlight: #f08a4b;
+    --pending: #56301b;
+    --pending-foreground: #ffdcc7;
+    --ok: #1d5560;
+    --ok-foreground: #d9f1ee;
+    --shift: #2f6c76;
+    --waiting: #f08a4b;
+    --away: #4c6a70;
+    --destructive: #ffa99f;
+    --alert: #562a2a;
+    --alert-foreground: #ffd6d1;
+    --border: #25505b;
+    --input: #7399a0;
+    --ring: #a5dad4;
+    --overlay: rgb(3 16 20 / 0.65);
+    --scene: #123d48;
+    --icon-fill: #1d5560;
+    --icon-accent: #f08a4b;
 }
 
 @layer base {
@@ -139,8 +162,12 @@
   body {
     @apply bg-background text-foreground font-sans text-base leading-normal;
   }
+  ::selection {
+    background: var(--color-mint);
+    color: #0f4c5c;
+  }
   h1, h2, h3 {
-    @apply font-heading;
+    @apply font-heading tracking-tight;
     text-wrap: balance;
   }
 }

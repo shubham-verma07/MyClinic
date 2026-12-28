@@ -17,7 +17,7 @@ function Activity({ path, clinicId, topics, timeZone }: { path: string; clinicId
   })
   return (
     <>
-      <PageHeader title="Activity">
+      <PageHeader title="Activity history">
         <Filter label="Show" all="Everything" options={topics} value={topic} onChange={(v) => { setTopic(v); setPage(1) }} />
       </PageHeader>
       <Panel>

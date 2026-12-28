@@ -8,7 +8,7 @@ import { describeLeave, LeaveDialog, LeaveList } from '@/components/leave'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
 import { api, query } from '@/lib/api'
-import { describeAudit, formatDateTime } from '@/lib/format'
+import { describeAudit, formatDateTime, formatPhone } from '@/lib/format'
 import {
   addDays, BREAK_LABELS, byWeekday, DAY_LABELS, describeSizes, formatDay, formatDays, formatTimes, NOW_LABELS, NOW_TONES, REQUEST_LABELS, REQUEST_TONES,
   scheduleChanged, todayIn, useRights, WEEKDAYS,
@@ -46,7 +46,7 @@ function DoctorView({ doctor: d, title }: { doctor: Doctor; title: string }) {
     await scheduleChanged(clinicId)
   }
   const facts = [
-    ['Specialization', d.specialization], ['Qualification', d.qualification], ['Registration no.', d.registrationNumber], ['Email', d.email], ['Phone', d.phone],
+    ['Specialization', d.specialization], ['Qualification', d.qualification], ['Registration no.', d.registrationNumber], ['Email', d.email], ['Phone', formatPhone(d.phone)],
     ['Branches', d.branches.map((b) => (b.isActive ? b.name : `${b.name} (closed)`)).join(', ')], ['Appointments', describeSizes(d)],
   ].filter(([, value]) => value)
 
@@ -68,28 +68,29 @@ function DoctorView({ doctor: d, title }: { doctor: Doctor; title: string }) {
           />
         ))}
       </PageHeader>
-      <div className="grid gap-6">
-        <Panel>
-          <div className="flex flex-wrap gap-5 p-5">
-            <div className="grid content-start gap-2">
-              <DoctorPhoto clinicId={clinicId} doctor={d} className="size-28 text-3xl" />
-              {canManage && <PhotoButtons clinicId={clinicId} doctor={d} />}
-            </div>
-            <div className="min-w-0 basis-72 grow">
-              <h2 className="mb-3 flex flex-wrap items-center gap-2 text-xl font-semibold">
-                {d.displayName} <Chip tone={NOW_TONES[d.availability]}>{NOW_LABELS[d.availability]}</Chip>{d.access !== 'ACTIVE' && <Status value={d.access} />}
-              </h2>
-              <dl className="grid gap-x-6 gap-y-1 sm:grid-cols-[9rem_minmax(0,1fr)]">
-                {facts.map(([label, value]) => <div key={label} className="contents"><dt className="text-muted-foreground">{label}</dt><dd className="mb-2 break-words sm:mb-0">{value}</dd></div>)}
-              </dl>
-              {d.description && <p className="mt-4 max-w-prose whitespace-pre-line">{d.description}</p>}
-            </div>
+      <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-x-12 gap-y-8 lg:grid-cols-[17rem_minmax(0,1fr)]">
+        <div className="flex flex-wrap gap-5 lg:sticky lg:top-24 lg:grid">
+          <div className="grid content-start gap-2">
+            <DoctorPhoto clinicId={clinicId} doctor={d} className="size-28 rounded-2xl text-3xl lg:size-40" />
+            {canManage && <PhotoButtons clinicId={clinicId} doctor={d} />}
           </div>
-        </Panel>
-        <HoursPanel doctor={d} />
-        <FreeTimes doctor={d} />
-        <LeavePanel doctor={d} />
-        {(clinic.can('schedule:manage') || clinic.can('schedule:request')) && <HistoryPanel doctorId={d.id} />}
+          <div className="min-w-0 grow basis-60">
+            {title !== d.displayName && <h2 className="mb-1 text-xl font-bold">{d.displayName}</h2>}
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              <Chip tone={NOW_TONES[d.availability]}>{NOW_LABELS[d.availability]}</Chip>{d.access !== 'ACTIVE' && <Status value={d.access} />}
+            </div>
+            <dl className="grid gap-2.5">
+              {facts.map(([label, value]) => <div key={label}><dt className="text-sm text-muted-foreground">{label}</dt><dd className="break-words">{value}</dd></div>)}
+            </dl>
+            {d.description && <p className="mt-4 max-w-prose border-t pt-4 whitespace-pre-line">{d.description}</p>}
+          </div>
+        </div>
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-8">
+          <HoursPanel doctor={d} />
+          <FreeTimes doctor={d} />
+          <LeavePanel doctor={d} />
+          {(clinic.can('schedule:manage') || clinic.can('schedule:request')) && <HistoryPanel doctorId={d.id} />}
+        </div>
       </div>
       <Dialog open={editing} onOpenChange={setEditing}>
         <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-xl">

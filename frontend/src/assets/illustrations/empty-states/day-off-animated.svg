@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+<title id="title">A day off</title><desc id="desc">A calendar page with a rising sun and a cup of tea.</desc>
+<style>
+:root{--teal:#0F4C5C;--mint:#E0F2F1;--coral:#E36414}
+.teal{fill:var(--teal)}.mint{fill:var(--mint)}.coral{fill:var(--coral)}
+.line{fill:none;stroke:var(--teal);stroke-width:12;stroke-linecap:round;stroke-linejoin:round}
+.fine{fill:none;stroke:var(--teal);stroke-width:7;stroke-linecap:round;stroke-linejoin:round}
+.accent{fill:none;stroke:var(--coral);stroke-width:10;stroke-linecap:round;stroke-linejoin:round}
+.float{animation:float 4.4s ease-in-out infinite}@keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-7px)}}.steam{animation:steam 4s ease-in-out infinite}@keyframes steam{0%,100%{opacity:.35;transform:translateY(4px)}50%{opacity:1;transform:translateY(-4px)}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+<g id="ground"><ellipse cx="256" cy="426" rx="176" ry="16" class="mint"/></g>
+<g id="calendar"><rect x="104" y="112" width="262" height="290" rx="28" class="mint" stroke="#0F4C5C" stroke-width="12"/><path class="teal" d="M104 140C104 124 117 112 132 112H338C353 112 366 124 366 140V184H104Z"/><path class="line" d="M172 84V134M298 84V134"/><path class="coral" d="M173 322C173 288 200 260 235 260C270 260 297 288 297 322Z"/><path class="accent" d="M235 214V232M160 246L173 259M310 246L297 259"/><path class="fine" d="M146 322H324M186 352H284"/></g>
+<g id="cup"><path class="teal" d="M330 338H426V386C426 408 410 422 390 422H366C346 422 330 408 330 386Z"/><path class="line" d="M426 352H438C468 352 468 394 438 394H424"/><path class="fine steam" d="M360 314C350 302 370 292 360 278M394 314C384 302 404 292 394 278"/></g>
+</svg>
