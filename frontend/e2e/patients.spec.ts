@@ -41,7 +41,15 @@ test('reception adds, finds and changes a patient; the admin sees who looked', a
   const admin = await (await browser.newContext()).newPage()
   await signIn(admin, demo('asha@sunrise.example'))
   await admin.goto(address)
-  await expect(admin.getByText('Neha Patil added the patient')).toBeVisible()
+  await expect(admin.getByRole('heading', { name: 'Who has seen this record' })).toBeVisible()
+  const added = admin.getByText('Neha Patil added the patient')
+  while (!(await added.isVisible())) {
+    const next = admin.getByRole('button', { name: 'Next' })
+    if (!(await next.isVisible()) || !(await next.isEnabled())) break
+    await next.click()
+    await expect(admin.locator('[aria-busy=true]')).toHaveCount(0)
+  }
+  await expect(added).toBeVisible()
   await expectAccessible(admin)
 })
 
