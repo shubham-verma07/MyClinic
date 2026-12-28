@@ -1,0 +1,89 @@
+import {
+  Body, Controller, Delete, Get, Headers, HttpCode, Param, ParseUUIDPipe, Post, Query,
+} from '@nestjs/common';
+import { ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { CurrentClinic, RequirePermission } from '../../common/access.js';
+import type { ClinicContext } from '../../common/access.js';
+import {
+  AppointmentAvailabilityQuery, AppointmentListQuery, AppointmentSummaryQuery, CreateAppointmentDto,
+  CreateHoldDto, PendingApprovalQuery,
+} from './appointments.dto.js';
+import { AppointmentsService } from './appointments.service.js';
+
+const Id = (name = 'id') => Param(name, ParseUUIDPipe);
+
+@ApiTags('appointments')
+@Controller('appointments')
+export class AppointmentsController {
+  constructor(private readonly appointments: AppointmentsService) {}
+
+  // Static routes must stay above `:id` so Nest does not parse them as UUID params.
+  @Get('availability')
+  @RequirePermission('appointment:read')
+  @ApiOperation({ summary: 'Find available slots for a doctor and optional appointment type' })
+  availability(@CurrentClinic() ctx: ClinicContext, @Query() q: AppointmentAvailabilityQuery) {
+    return this.appointments.availability(ctx, q);
+  }
+
+  @Post('holds')
+  @RequirePermission('appointment:create')
+  @ApiOperation({ summary: 'Reserve a 10-minute checkout hold on a slot' })
+  createHold(@CurrentClinic() ctx: ClinicContext, @Body() dto: CreateHoldDto) {
+    return this.appointments.createHold(ctx, dto);
+  }
+
+  @Delete('holds/:id')
+  @HttpCode(204)
+  @RequirePermission('appointment:create')
+  @ApiOperation({ summary: 'Release a checkout hold' })
+  releaseHold(@CurrentClinic() ctx: ClinicContext, @Id() id: string) {
+    return this.appointments.releaseHold(ctx, id);
+  }
+
+  @Get('summary')
+  @RequirePermission('appointment:read')
+  @ApiOperation({ summary: 'KPI counts for visible appointments' })
+  summary(@CurrentClinic() ctx: ClinicContext, @Query() q: AppointmentSummaryQuery) {
+    return this.appointments.summary(ctx, q);
+  }
+
+  @Get('pending-approval')
+  @RequirePermission('appointment:read')
+  @ApiOperation({ summary: 'List pending-approval appointments ordered soonest approval expiry first' })
+  pendingApproval(@CurrentClinic() ctx: ClinicContext, @Query() q: PendingApprovalQuery) {
+    return this.appointments.pendingApproval(ctx, q);
+  }
+
+  @Post()
+  @RequirePermission('appointment:create')
+  @ApiOperation({ summary: 'Book an appointment with optional hold consumption and idempotency key' })
+  @ApiHeader({ name: 'Idempotency-Key', required: false, description: 'Replay-protection key (max 128 chars)' })
+  create(
+    @CurrentClinic() ctx: ClinicContext,
+    @Body() dto: CreateAppointmentDto,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.appointments.create(ctx, dto, idempotencyKey);
+  }
+
+  @Get()
+  @RequirePermission('appointment:read')
+  @ApiOperation({ summary: 'List visible appointments with masked patient phone numbers' })
+  list(@CurrentClinic() ctx: ClinicContext, @Query() q: AppointmentListQuery) {
+    return this.appointments.list(ctx, q);
+  }
+
+  @Get(':id')
+  @RequirePermission('appointment:read')
+  @ApiOperation({ summary: 'Get appointment details with decrypted patient phone (logs VIEW access)' })
+  get(@CurrentClinic() ctx: ClinicContext, @Id() id: string) {
+    return this.appointments.get(ctx, id);
+  }
+
+  @Get(':id/history')
+  @RequirePermission('appointment:read')
+  @ApiOperation({ summary: 'Get appointment status transitions, reschedule requests, and cancellation' })
+  history(@CurrentClinic() ctx: ClinicContext, @Id() id: string) {
+    return this.appointments.history(ctx, id);
+  }
+}

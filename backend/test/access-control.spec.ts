@@ -21,7 +21,10 @@ const STAFF_READABLE = new Set([
   'get /doctors', 'get /doctors/me', 'get /doctors/{id}', 'get /doctors/{id}/photo', 'get /doctors/{id}/schedule', 'get /doctors/{id}/availability',
   'get /doctors/{id}/breaks', 'get /doctors/{id}/leaves', 'get /leaves', 'get /holidays', 'get /calendar/day', 'get /calendar/week',
   'get /calendar/month', 'get /scheduling-settings',
+  'get /appointments', 'get /appointments/summary', 'get /appointments/pending-approval',
+  'get /appointments/{id}', 'get /appointments/{id}/history',
 ]);
+const STAFF_READABLE_REQUIRES_QUERY = new Set(['get /appointments/availability']);
 const RECEPTION_READABLE = new Set(['get /schedule-conflicts']);
 /** Doctors reach these for themselves only; the walk below uses an unknown doctor. */
 const DOCTOR_OWN = new Set([
@@ -32,6 +35,7 @@ const DOCTOR_OWN = new Set([
 const RECEPTION_WRITABLE = new Set([
   'post /clinic/patients', 'patch /clinic/patients/{id}', 'post /clinic/patients/{id}/consents',
   'post /clinic/patients/{id}/erasure-requests',
+  'post /appointments', 'post /appointments/holds', 'delete /appointments/holds/{id}',
 ]);
 const key = (r: { method: string; path: string }) => `${r.method} ${r.path}`;
 const concrete = (path: string) => path.replace(/\{\w+\}/g, '00000000-0000-4000-8000-000000000000');
@@ -49,7 +53,7 @@ afterAll(() => h.stop());
 
 it('finds the routes', () => {
   expect(routes.length).toBeGreaterThan(60);
-  for (const p of [...PUBLIC, ...STAFF_READABLE, ...RECEPTION_WRITABLE, ...RECEPTION_READABLE, ...DOCTOR_OWN]) expect(routes.map(key)).toContain(p);
+  for (const p of [...PUBLIC, ...STAFF_READABLE, ...STAFF_READABLE_REQUIRES_QUERY, ...RECEPTION_WRITABLE, ...RECEPTION_READABLE, ...DOCTOR_OWN]) expect(routes.map(key)).toContain(p);
 });
 
 it('describes every doctor and scheduling route in the API documentation', () => {
@@ -80,6 +84,7 @@ it('lets doctors read and receptionists also keep the patient register, and noth
     for (const client of [doctor, receptionist]) {
       const { status } = await client.call(r.method, concrete(r.path));
       if (STAFF_READABLE.has(key(r)) || (client === receptionist && RECEPTION_READABLE.has(key(r)))) expect([200, 404], key(r)).toContain(status);
+      else if (STAFF_READABLE_REQUIRES_QUERY.has(key(r))) expect([400, 404], key(r)).toContain(status);
       else if (client === doctor && DOCTOR_OWN.has(key(r))) expect([400, 404], key(r)).toContain(status);
       else if (client === receptionist && RECEPTION_WRITABLE.has(key(r))) expect([400, 404], key(r)).toContain(status);
       else expect(status, key(r)).toBe(403);

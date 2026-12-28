@@ -8,6 +8,7 @@ import { GlobalExceptionFilter } from './common/exception.filter.js';
 import { validateEnv, type Env } from './config/env.js';
 import { CryptoModule } from './crypto/crypto.module.js';
 import { DatabaseModule } from './database/database.module.js';
+import { AppointmentsModule } from './modules/appointments/appointments.module.js';
 import { AuditModule } from './modules/audit/audit.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { BranchesModule } from './modules/branches/branches.module.js';
@@ -60,6 +61,7 @@ import { RedisModule } from './redis/redis.module.js';
     StaffModule,
     DoctorsModule,
     SchedulingModule,
+    AppointmentsModule,
     PrivacyModule,
     DashboardModule,
     HealthModule,

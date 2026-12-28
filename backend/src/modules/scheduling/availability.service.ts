@@ -63,10 +63,19 @@ export class AvailabilityService {
    * Locks the doctor until the transaction ends and checks the slot against committed data.
    * Two requests for the same slot take turns, so the second one sees the first one's row.
    */
-  async assertFree(tx: Tx, tenantId: string, wanted: WantedSlot): Promise<Slot> {
+  async assertFree(
+    tx: Tx,
+    tenantId: string,
+    wanted: WantedSlot & { excludeAppointmentId?: string; excludeHoldId?: string },
+  ): Promise<Slot> {
     await lockDoctor(tx, tenantId, wanted.doctorId);
     const day = localDay(wanted.startsAt, await timezoneOf(tx, tenantId));
-    const rules = (await loadRules(tx, tenantId, [wanted.doctorId], day, day)).get(wanted.doctorId);
+    const rules = (
+      await loadRules(tx, tenantId, [wanted.doctorId], day, day, {
+        appointmentId: wanted.excludeAppointmentId,
+        holdId: wanted.excludeHoldId,
+      })
+    ).get(wanted.doctorId);
     if (!rules) throw AppError.notFound('Doctor');
     const slot = freeSlots(rules, planDay(rules, day), { now: new Date(), branchIds: [wanted.branchId], durationMinutes: wanted.durationMinutes })
       .find((s) => s.startsAt.getTime() === wanted.startsAt.getTime());

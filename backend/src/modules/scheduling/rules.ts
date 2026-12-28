@@ -36,7 +36,14 @@ export const toRule = (row: ScheduleRow): ScheduleRule => ({
  * Everything the engine needs for these doctors between two dates, in a fixed number of
  * queries. Inside a booking transaction, call it after `lockDoctor`.
  */
-export async function loadRules(tx: Tx, tenantId: string, doctorIds: string[], from: Day, to: Day): Promise<Map<string, DoctorRules>> {
+export async function loadRules(
+  tx: Tx,
+  tenantId: string,
+  doctorIds: string[],
+  from: Day,
+  to: Day,
+  exclude?: { appointmentId?: string; holdId?: string },
+): Promise<Map<string, DoctorRules>> {
   const range = { gte: toDate(from) };
   const doctorProfileId = { in: doctorIds };
   // A day on each side covers every time zone and any buffer
@@ -60,8 +67,26 @@ export async function loadRules(tx: Tx, tenantId: string, doctorIds: string[], f
     where: { tenantId, isActive: true, date: { lte: toDate(to) }, OR: [{ isAnnual: true }, { date: range }] }, orderBy: { date: 'asc' },
   });
   const select = { doctorProfileId: true, startsAt: true, endsAt: true };
-  const appointments = await tx.appointment.findMany({ where: { tenantId, doctorProfileId, status: { in: OCCUPYING }, ...near }, select });
-  const holds = await tx.appointmentHold.findMany({ where: { tenantId, doctorProfileId, expiresAt: { gt: new Date() }, ...near }, select });
+  const appointments = await tx.appointment.findMany({
+    where: {
+      tenantId,
+      doctorProfileId,
+      status: { in: OCCUPYING },
+      ...(exclude?.appointmentId ? { id: { not: exclude.appointmentId } } : {}),
+      ...near,
+    },
+    select,
+  });
+  const holds = await tx.appointmentHold.findMany({
+    where: {
+      tenantId,
+      doctorProfileId,
+      expiresAt: { gt: new Date() },
+      ...(exclude?.holdId ? { id: { not: exclude.holdId } } : {}),
+      ...near,
+    },
+    select,
+  });
 
   const holidayRules = holidays.map((h) => ({ id: h.id, name: h.name, branchId: h.branchId, date: toDay(h.date), isAnnual: h.isAnnual }));
   const occupied = [...appointments, ...holds];

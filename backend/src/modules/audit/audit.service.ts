@@ -16,7 +16,13 @@ export type AuditAction =
   | 'patient.erasure_requested' | 'patient.erasure_rejected' | 'patient.erased' | 'patient.merged'
   | 'doctor.activated' | 'doctor.deactivated' | 'doctor.photo_changed' | 'doctor.photo_removed'
   | ScheduleAction
-  | 'holiday.added' | 'holiday.changed' | 'holiday.removed' | 'scheduling.rules_changed';
+  | 'holiday.added' | 'holiday.changed' | 'holiday.removed' | 'scheduling.rules_changed'
+  | AppointmentAction;
+
+export type AppointmentAction =
+  | 'appointment.created' | 'appointment.approved' | 'appointment.rejected'
+  | 'appointment.reschedule_requested' | 'appointment.rescheduled' | 'appointment.cancelled'
+  | 'appointment.expired' | 'appointment.completed' | 'appointment.no_show';
 
 /** Also kept, with details, in the schedule history of the doctor. */
 export type ScheduleAction =
@@ -27,7 +33,7 @@ export type ScheduleAction =
 export interface AuditEntry {
   action: AuditAction;
   entityType: 'clinic' | 'branch' | 'membership' | 'user' | 'session' | 'patient' | 'privacy_notice'
-    | 'doctor' | 'schedule' | 'leave' | 'holiday';
+    | 'doctor' | 'schedule' | 'leave' | 'holiday' | 'appointment';
   entityId: string;
   tenantId?: string;
   metadata?: Prisma.InputJsonObject;
