@@ -26,10 +26,11 @@ interface Options {
   /** A Blob goes out as it is, everything else as JSON */
   body?: object
   clinicId?: string
+  headers?: Record<string, string>
 }
 
-async function send(path: string, { method = 'GET', body, clinicId }: Options): Promise<Response> {
-  const headers: Record<string, string> = {}
+async function send(path: string, { method = 'GET', body, clinicId, headers: extraHeaders }: Options): Promise<Response> {
+  const headers: Record<string, string> = { ...extraHeaders }
   if (body) headers['Content-Type'] = body instanceof Blob ? body.type : 'application/json'
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`
   if (clinicId) headers['X-Clinic-Id'] = clinicId

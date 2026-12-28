@@ -4,8 +4,9 @@ export type ClinicStatus = 'ACTIVE' | 'SUSPENDED'
 export type StaffStatus = 'INVITED' | 'ACTIVE' | 'DISABLED'
 export type Permission =
   | 'clinic:read' | 'clinic:update' | 'branch:read' | 'branch:manage' | 'staff:read' | 'staff:manage' | 'audit:read'
-  | 'patient:read' | 'patient:manage' | 'privacy:manage'
+  | 'patient:read' | 'patient:manage' | 'patient:merge' | 'privacy:manage'
   | 'doctor:read' | 'doctor:read-all' | 'doctor:manage' | 'schedule:manage' | 'schedule:request' | 'schedule:approve' | 'holiday:manage'
+  | 'appointment:read' | 'appointment:read-all' | 'appointment:create' | 'appointment:approve' | 'appointment:manage'
 
 export interface ClinicAccess {
   id: string
@@ -84,6 +85,7 @@ export interface Staff {
   roles: Role[]
   status: StaffStatus
   managesSchedules: boolean
+  approvesAppointments: boolean
   joinedAt: string | null
   branches: { id: string; name: string }[]
   doctorProfile: {
@@ -93,25 +95,65 @@ export interface Staff {
   } | null
 }
 
+export type PatientGender = 'FEMALE' | 'MALE' | 'OTHER' | 'PREFER_NOT_TO_SAY'
+export type PatientAppointmentBucket = 'upcoming' | 'history' | 'cancelled' | 'all'
+
 /** Lists carry only the last digits of `phone`. */
 export interface Patient {
   id: string
   fullName: string
   phone: string | null
+  email?: string | null
+  dateOfBirth?: Day | null
+  gender?: PatientGender | null
+  addressLine?: string | null
+  city?: string | null
+  state?: string | null
+  postalCode?: string | null
   isMinor: boolean
+  isActive?: boolean
+  mergedIntoId?: string | null
   /** Set once the name and number were erased for good */
   erasedAt: string | null
   createdAt: string
 }
 
+export interface PatientSearchItem {
+  id: string
+  fullName: string
+  phone: string | null
+  isActive: boolean
+  isMinor: boolean
+  createdAt: string
+}
+
 export type ConsentPurpose = 'TREATMENT' | 'APPOINTMENT_MESSAGES' | 'RECORD_SHARING' | 'MARKETING'
 export interface PatientDetail extends Patient {
+  mergedFromIds?: string[]
   /** The latest answer per purpose. No entry: never asked. */
   consents: { purpose: ConsentPurpose; action: 'GRANTED' | 'WITHDRAWN'; givenBy: 'PATIENT' | 'GUARDIAN'; createdAt: string }[]
 }
+export interface PatientAppointment {
+  id: string
+  appointmentNumber: string
+  status: AppointmentStatus
+  source: AppointmentSource
+  appointmentType: string | null
+  startsAt: string
+  endsAt: string
+  doctor: { id: string; displayName: string }
+  branch: { id: string; name: string }
+  createdAt: string
+}
+export interface PatientMergeResult {
+  sourcePatientId: string
+  targetPatientId: string
+  movedAppointments: number
+  target: PatientDetail
+}
 export interface PatientAccess {
   id: string
-  action: 'LIST' | 'VIEW' | 'CREATE' | 'UPDATE' | 'EXPORT' | 'ERASE'
+  action: 'LIST' | 'VIEW' | 'CREATE' | 'UPDATE' | 'EXPORT' | 'ERASE' | 'MERGE'
   by?: string
   createdAt: string
 }
@@ -246,15 +288,155 @@ export interface Holiday {
   branch: { id: string; name: string } | null
 }
 
+export type AppointmentStatus =
+  | 'PENDING_APPROVAL'
+  | 'CONFIRMED'
+  | 'REJECTED'
+  | 'RESCHEDULE_REQUESTED'
+  | 'CANCELLED'
+  | 'COMPLETED'
+  | 'NO_SHOW'
+  | 'EXPIRED'
+export type AppointmentSource = 'ADMIN' | 'RECEPTIONIST' | 'INTERNAL_API' | 'WHATSAPP' | 'ONLINE'
+export type StaffAppointmentSource = 'ADMIN' | 'RECEPTIONIST' | 'INTERNAL_API'
+
+export interface AppointmentTypeRule {
+  code: string
+  label: string
+  durationMinutes: number
+}
+
 export interface SchedulingRules {
   doctorLeave: SelfService
   doctorSchedule: SelfService
   halfDayTime: Time
   allowDuplicateRegistration: boolean
+  approvalExpiryMinutes: number
+  reschedulePolicy: SelfService
+  maxReschedulesPerAppointment: number
+  patientCancelCutoffMinutes: number
+  requireApprovalForStaff: boolean
+  requireApprovalForExternal: boolean
+  appointmentTypes: AppointmentTypeRule[]
+}
+
+export interface AppointmentAvailability extends Availability {
+  appointmentType: string | null
+}
+
+export interface AppointmentHold {
+  id: string
+  startsAt: string
+  endsAt: string
+  expiresAt: string
+}
+
+export interface AppointmentRescheduleRequest {
+  id: string
+  status: string
+  previousStatus: AppointmentStatus
+  initiatedByRole: string
+  requestedBy: string | null
+  previousStartsAt: string
+  previousEndsAt: string
+  proposedStartsAt: string
+  proposedEndsAt: string
+  reason: string | null
+  decidedBy: string | null
+  decidedAt: string | null
+  decisionNote: string | null
+  expiresAt: string | null
+  createdAt: string
+  updatedAt: string
+  previousBranch: { id: string; name: string }
+  proposedBranch: { id: string; name: string }
+}
+
+export interface AppointmentCancellation {
+  id: string
+  cancelledByRole: string
+  cancelledBy: string | null
+  reason: string
+  createdAt: string
+}
+
+export interface AppointmentStatusLog {
+  id: string
+  fromStatus: AppointmentStatus | null
+  toStatus: AppointmentStatus
+  actorType: 'USER' | 'PLATFORM' | 'SYSTEM'
+  actorId: string | null
+  actorName: string | null
+  reason: string | null
+  metadata: Record<string, unknown> | null
+  createdAt: string
+}
+
+export interface AppointmentListItem {
+  id: string
+  appointmentNumber: string
+  status: AppointmentStatus
+  source: AppointmentSource
+  appointmentType: string | null
+  notes: string | null
+  startsAt: string
+  endsAt: string
+  approvalExpiresAt: string | null
+  decidedBy: string | null
+  decidedAt: string | null
+  decisionReason: string | null
+  cancelledBy: string | null
+  cancelledAt: string | null
+  cancellationReason: string | null
+  completedAt: string | null
+  noShowAt: string | null
+  rescheduleCount: number
+  createdAt: string
+  updatedAt: string
+  canApprove: boolean
+  doctor: { id: string; displayName: string }
+  branch: { id: string; name: string }
+  /** Masked phone in list responses */
+  patient: { id: string; fullName: string; phone: string | null }
+}
+
+export interface AppointmentDetail extends Omit<AppointmentListItem, 'patient'> {
+  createdBy: string | null
+  patient: { id: string; fullName: string; phone: string | null; email: string | null; isActive: boolean }
+  rescheduleRequests: AppointmentRescheduleRequest[]
+  cancellation: AppointmentCancellation | null
+}
+
+export interface AppointmentHistory {
+  appointmentId: string
+  appointmentNumber: string
+  status: AppointmentStatus
+  statusLogs: AppointmentStatusLog[]
+  rescheduleRequests: AppointmentRescheduleRequest[]
+  cancellation: AppointmentCancellation | null
+}
+
+export interface AppointmentSummary {
+  today: number
+  total: number
+  pendingApproval: number
+  confirmed: number
+  cancelled: number
+  completed: number
+  noShow: number
+  upcoming: number
 }
 
 export type CalendarView = 'day' | 'week' | 'month'
-export interface CalendarAppointment { id: string; status: 'REQUESTED' | 'CONFIRMED' | 'COMPLETED' | 'NO_SHOW'; branchId: string; start: Time; end: Time }
+export interface CalendarAppointment {
+  id: string
+  appointmentNumber: string
+  status: AppointmentStatus
+  source: AppointmentSource
+  branchId: string
+  start: Time
+  end: Time
+}
 export interface CalendarDay {
   date: Day
   status: DayStatus

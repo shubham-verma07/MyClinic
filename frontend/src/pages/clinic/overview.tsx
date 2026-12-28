@@ -53,7 +53,7 @@ export function ClinicOverview() {
   const figures: Figure[] = [
     ...(booked ? [
       { label: 'Appointments today', value: booked.length, note: describeStatuses(booked), to: `${base}/calendar?view=day` },
-      { label: 'Still to come today', value: booked.filter((a) => a.status !== 'NO_SHOW' && a.status !== 'COMPLETED' && minutesOf(a.start) >= now.minute).length },
+      { label: 'Still to come today', value: booked.filter((a) => !['NO_SHOW', 'COMPLETED', 'CANCELLED', 'REJECTED', 'EXPIRED'].includes(a.status) && minutesOf(a.start) >= now.minute).length },
     ] : []),
     ...(patients.data ? [{ label: 'Patients', value: patients.data.total, to: `${base}/patients` }] : []),
     ...(dashboard.data && seesAll ? [{ label: 'Doctors', value: dashboard.data.doctors, to: `${base}/doctors` }] : []),
@@ -115,7 +115,16 @@ export function ClinicOverview() {
 
 /** '3 confirmed, 1 pending', in the order in which an appointment passes through them */
 function describeStatuses(appointments: CalendarAppointment[]): string | undefined {
-  const words: Record<CalendarAppointment['status'], string> = { REQUESTED: 'pending', CONFIRMED: 'confirmed', COMPLETED: 'completed', NO_SHOW: 'no-show' }
+  const words: Record<CalendarAppointment['status'], string> = {
+    PENDING_APPROVAL: 'pending',
+    CONFIRMED: 'confirmed',
+    RESCHEDULE_REQUESTED: 'reschedule requested',
+    COMPLETED: 'completed',
+    NO_SHOW: 'no-show',
+    CANCELLED: 'cancelled',
+    REJECTED: 'rejected',
+    EXPIRED: 'expired',
+  }
   return Object.entries(words).map(([status, word]) => [appointments.filter((a) => a.status === status).length, word] as const)
     .filter(([n]) => n > 0).map(([n, word]) => `${n} ${word}`).join(', ') || undefined
 }

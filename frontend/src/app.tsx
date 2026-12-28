@@ -8,6 +8,9 @@ import { LoginPage } from '@/pages/login'
 // Only the sign-in page comes with the first load, the rest when somebody opens it
 const ClinicActivity = lazy(() => import('@/pages/activity').then((p) => ({ default: p.ClinicActivity })))
 const PlatformActivity = lazy(() => import('@/pages/activity').then((p) => ({ default: p.PlatformActivity })))
+const AppointmentPage = lazy(() => import('@/pages/clinic/appointment').then((p) => ({ default: p.AppointmentPage })))
+const AppointmentsPage = lazy(() => import('@/pages/clinic/appointments').then((p) => ({ default: p.AppointmentsPage })))
+const ApprovalsPage = lazy(() => import('@/pages/clinic/approvals').then((p) => ({ default: p.ApprovalsPage })))
 const BranchesPage = lazy(() => import('@/pages/clinic/branches').then((p) => ({ default: p.BranchesPage })))
 const CalendarPage = lazy(() => import('@/pages/clinic/calendar').then((p) => ({ default: p.CalendarPage })))
 const DoctorPage = lazy(() => import('@/pages/clinic/doctor').then((p) => ({ default: p.DoctorPage })))
@@ -55,6 +58,13 @@ export function App() {
         <Route path="/c/:clinicId" element={<ClinicShell />}>
           <Route index element={<ClinicOverview />} />
           <Route path="calendar" element={<CalendarPage />} />
+          <Route element={<RequirePermission permission="appointment:read" />}>
+            <Route path="appointments" element={<AppointmentsPage />} />
+            <Route path="appointments/:appointmentId" element={<AppointmentPage />} />
+          </Route>
+          <Route element={<RequirePermission permission="appointment:approve" />}>
+            <Route path="approvals" element={<ApprovalsPage />} />
+          </Route>
           <Route path="me" element={<MyDoctorPage />} />
           <Route element={<RequirePermission permission="doctor:read-all" />}><Route path="doctors" element={<DoctorsPage />} /></Route>
           <Route path="doctors/:doctorId" element={<DoctorPage />} />

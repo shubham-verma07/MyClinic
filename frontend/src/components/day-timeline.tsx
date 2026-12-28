@@ -9,7 +9,14 @@ import type { CalendarAppointment, CalendarDay, CalendarDoctor, Time } from '@/l
 import { cn } from '@/lib/utils'
 
 const APPOINTMENT_TONES: Record<CalendarAppointment['status'], string> = {
-  REQUESTED: 'bg-waiting ring-1 ring-inset ring-highlight-foreground/60', CONFIRMED: 'bg-primary', COMPLETED: 'bg-primary/50', NO_SHOW: 'bg-muted-foreground/60',
+  PENDING_APPROVAL: 'bg-waiting ring-1 ring-inset ring-highlight-foreground/60',
+  RESCHEDULE_REQUESTED: 'bg-waiting ring-1 ring-inset ring-highlight-foreground/60',
+  CONFIRMED: 'bg-primary',
+  COMPLETED: 'bg-primary/50',
+  NO_SHOW: 'bg-muted-foreground/60',
+  CANCELLED: 'bg-muted-foreground/40',
+  REJECTED: 'bg-destructive/50',
+  EXPIRED: 'bg-muted-foreground/30',
 }
 const CONFLICT_TONE = 'bg-destructive'
 
@@ -137,15 +144,24 @@ export function DayTimeline({ doctors, now, conflicts, hrefOf, avatar }: {
 function details({ day, minute }: Tip, conflicts: ReadonlySet<string>): string {
   const appointment = day.appointments.find((a) => minutesOf(a.start) <= minute && minute < minutesOf(a.end))
   if (appointment) {
-    const text = { REQUESTED: 'waiting for approval', CONFIRMED: 'booked', COMPLETED: 'done', NO_SHOW: 'did not come' }[appointment.status]
-    return `${formatTimes(appointment)}, ${text}${conflicts.has(appointment.id) ? '. Does not fit the doctor’s day any more.' : ''}`
+    const text: Record<CalendarAppointment['status'], string> = {
+      PENDING_APPROVAL: 'waiting for approval',
+      RESCHEDULE_REQUESTED: 'reschedule requested',
+      CONFIRMED: 'booked',
+      COMPLETED: 'done',
+      NO_SHOW: 'did not come',
+      CANCELLED: 'cancelled',
+      REJECTED: 'rejected',
+      EXPIRED: 'expired',
+    }
+    return `${formatTimes(appointment)}, ${text[appointment.status]}${conflicts.has(appointment.id) ? '. Does not fit the doctor’s day any more.' : ''}`
   }
   const session = day.sessions.find((s) => minutesOf(s.start) <= minute && minute < minutesOf(s.end))
   return session ? `${formatTimes(session)} at ${session.branch.name}` : describeDay(day)
 }
 
 export function TimelineLegend() {
-  const items = [['bg-shift', 'Working'], ['stripes', 'Break'], ['hatched', 'Leave'], [APPOINTMENT_TONES.CONFIRMED, 'Booked'], [APPOINTMENT_TONES.REQUESTED, 'Waiting for approval'], [CONFLICT_TONE, 'Needs moving']]
+  const items = [['bg-shift', 'Working'], ['stripes', 'Break'], ['hatched', 'Leave'], [APPOINTMENT_TONES.CONFIRMED, 'Booked'], [APPOINTMENT_TONES.PENDING_APPROVAL, 'Waiting for approval'], [CONFLICT_TONE, 'Needs moving']]
   return (
     <ul aria-label="Colours" className="flex flex-wrap gap-x-4 gap-y-1 border-t px-5 py-3 text-sm text-muted-foreground">
       {items.map(([tone, label]) => <li key={label} className="flex items-center gap-1.5"><span aria-hidden className={cn('size-3.5 rounded-[3px]', tone)} />{label}</li>)}

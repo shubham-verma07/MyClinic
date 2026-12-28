@@ -14,7 +14,7 @@ const PURPOSES: Record<ConsentPurpose, string> = {
   TREATMENT: 'Treatment', APPOINTMENT_MESSAGES: 'Messages about appointments', RECORD_SHARING: 'Sharing the record', MARKETING: 'News and offers',
 }
 const ACCESS: Record<PatientAccess['action'], string> = {
-  LIST: 'saw the name in a list', VIEW: 'opened the record', CREATE: 'added the patient', UPDATE: 'changed the record', EXPORT: 'exported the record', ERASE: 'erased the record',
+  LIST: 'saw the name in a list', VIEW: 'opened the record', CREATE: 'added the patient', UPDATE: 'changed the record', EXPORT: 'exported the record', ERASE: 'erased the record', MERGE: 'merged the record',
 }
 
 export function PatientPage() {

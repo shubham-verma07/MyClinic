@@ -18,8 +18,28 @@ import { branchesQuery } from './branches'
 type Mode = CalendarView | 'list'
 const VIEWS: Record<Mode, string> = { day: 'Day', week: 'Week', month: 'Month', list: 'List' }
 const PAGE_SIZES: Record<CalendarView, number> = { day: 50, week: 25, month: 50 }
-const APPOINTMENT_LABELS: Record<CalendarAppointment['status'], string> = { REQUESTED: 'Pending', CONFIRMED: 'Confirmed', COMPLETED: 'Completed', NO_SHOW: 'No-show' }
-const APPOINTMENT_TONES: Record<CalendarAppointment['status'], string> = { REQUESTED: 'bg-waiting', CONFIRMED: 'bg-primary', COMPLETED: 'bg-muted-foreground', NO_SHOW: 'bg-destructive' }
+const CALENDAR_STATUSES = ['PENDING_APPROVAL', 'CONFIRMED', 'RESCHEDULE_REQUESTED', 'COMPLETED', 'NO_SHOW', 'CANCELLED'] as const satisfies readonly CalendarAppointment['status'][]
+const APPOINTMENT_LABELS: Record<CalendarAppointment['status'], string> = {
+  PENDING_APPROVAL: 'Pending approval',
+  CONFIRMED: 'Confirmed',
+  RESCHEDULE_REQUESTED: 'Reschedule requested',
+  COMPLETED: 'Completed',
+  NO_SHOW: 'No-show',
+  CANCELLED: 'Cancelled',
+  REJECTED: 'Rejected',
+  EXPIRED: 'Expired',
+}
+const FILTER_APPOINTMENT_LABELS: Record<string, string> = Object.fromEntries(CALENDAR_STATUSES.map((s) => [s, APPOINTMENT_LABELS[s]]))
+const APPOINTMENT_TONES: Record<CalendarAppointment['status'], string> = {
+  PENDING_APPROVAL: 'bg-waiting',
+  RESCHEDULE_REQUESTED: 'bg-waiting',
+  CONFIRMED: 'bg-primary',
+  COMPLETED: 'bg-muted-foreground',
+  NO_SHOW: 'bg-destructive',
+  CANCELLED: 'bg-away',
+  REJECTED: 'bg-destructive',
+  EXPIRED: 'bg-away',
+}
 
 interface Selected { doctor: CalendarDoctor; day: CalendarDay }
 type OnSelect = (selected: Selected) => void
@@ -72,7 +92,7 @@ export function CalendarPage() {
         {seesAll && <Filter label="Doctor" all="All doctors" options={names} value={doctorId} onChange={(v) => show({ doctor: v })} />}
         <Filter label="Branch" all="All branches" options={Object.fromEntries((branches.data ?? []).map((b) => [b.id, b.name]))} value={branchId} onChange={(v) => show({ branch: v })} />
         {mode === 'list'
-          ? <Filter label="Appointment status" all="Any status" options={APPOINTMENT_LABELS} value={booking} onChange={(v) => show({ booking: v })} />
+          ? <Filter label="Appointment status" all="Any status" options={FILTER_APPOINTMENT_LABELS} value={booking} onChange={(v) => show({ booking: v })} />
           : <Filter label="Availability" all="Any availability" options={DAY_LABELS} value={status} onChange={(v) => show({ status: v })} />}
       </div>
       <Loaded query={calendar}>
@@ -296,7 +316,7 @@ function MonthView({ data, doctors, status, onSelect, onDay }: ViewProps & { onD
 function Legend() {
   const items: [string, string][] = [
     ['bg-ok', 'Working hours'], ['stripes', 'Break'], ['bg-away', 'Leave'], ['bg-secondary', 'Holiday'], ['border-2 border-dashed border-primary', 'Changed day'],
-    ...(Object.keys(APPOINTMENT_LABELS) as CalendarAppointment['status'][]).map((s): [string, string] => [APPOINTMENT_TONES[s], APPOINTMENT_LABELS[s]]),
+    ...CALENDAR_STATUSES.map((s): [string, string] => [APPOINTMENT_TONES[s], APPOINTMENT_LABELS[s]]),
   ]
   return (
     <ul aria-label="Colours" className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm">
