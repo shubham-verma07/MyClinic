@@ -24,7 +24,9 @@ A multi-tenant platform that runs a clinic's schedule: who works where and when,
 
 Patients book on WhatsApp, and those bookings fill the clinic's calendar.
 
-This is the intended position, not a current feature: WhatsApp and appointment booking are not built yet. Do not present them as available. What supports the position today is the scheduling engine, which calculates free times from hours, breaks, leave and holidays, and prevents double booking.
+Staff appointment booking, approval workflows, rescheduling, cancellation and patient merge are built and available.
+WhatsApp Cloud API booking/messaging, Google Calendar OAuth, live e-mail delivery and billing are not built yet—do not
+present them as available.
 
 ## Operating Context
 
@@ -35,11 +37,15 @@ This is the intended position, not a current feature: WhatsApp and appointment b
 
 ## Capabilities and Constraints
 
-Available in the interface: sign-in with two-step verification, clinics, branches, staff, doctors, weekly hours and breaks, leave, holidays, calendar with a read-only list of appointments, patients (add, find, correct, current consent, who has seen a record), activity log.
+Available in the interface: sign-in with two-step verification, clinics, branches, staff (including individual
+`approvesAppointments` access for receptionists), doctors, weekly hours and breaks, leave, holidays, zero-PII calendar,
+appointment booking with holds and idempotency, approvals queue with expiry countdowns, rescheduling, alternative slot
+suggestions, cancellation with reason, appointment history, patients (add, quick-search, duplicate phone warning,
+correct, appointment buckets, merge, current consent, who has seen a record), activity log.
 
 Available as an API only, without screens: recording consent, privacy notices, retention, export and erasure of patient records.
 
-Planned: booking and moving appointments, WhatsApp, Google Calendar, billing. Existing appointments can be seen but not made or moved.
+Planned: WhatsApp Cloud API, Google Calendar OAuth, live e-mail delivery, billing.
 
 Rules that screens must respect:
 

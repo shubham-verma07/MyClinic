@@ -2,8 +2,10 @@
 
 Multi-tenant platform for clinics. Phase 1 covers sign-in, roles, clinics, branches, staff and
 the audit log, plus patient records with consent. Phase 2 adds doctors, working hours, breaks,
-leave, holidays, a calendar and the calculation of free times. Appointment booking, WhatsApp, Google Calendar and billing
-come later; their tables and module boundaries exist, their workflows do not.
+leave, holidays, a calendar and the calculation of free times. Phase 3 adds appointment booking,
+approval workflows, rescheduling, cancellations, patient merge and the `appointment-worker`
+background service. WhatsApp Cloud API, Google Calendar OAuth, live e-mail delivery and billing
+come later; their table foundations exist, their integrations do not.
 
 | Folder | Contents |
 |---|---|
@@ -23,6 +25,13 @@ come later; their tables and module boundaries exist, their workflows do not.
 | `docs/SCHEDULING-ENGINE.md`, `docs/AVAILABILITY-LOGIC.md` | How hours and free times work |
 | `docs/API-REFERENCE.md` | Doctor and scheduling routes, error codes |
 | `docs/PHASE-2-TEST-REPORT.md` | Test, security and performance results |
+| `docs/PHASE-3-IMPLEMENTATION.md` | What Phase 3 contains, schema, worker, screens |
+| `docs/APPOINTMENT-BOOKING-ENGINE.md` | Availability, holds, idempotency, numbering, outbox |
+| `docs/APPOINTMENT-LIFECYCLE.md` | Statuses, transitions, reschedule restore, cancellations |
+| `docs/APPROVAL-WORKFLOW.md` | RBAC, dual-role rules, expiry, reschedule policy |
+| `docs/DOUBLE-BOOKING-PREVENTION.md` | Locking, exclusion constraints, outbox lease fencing |
+| `docs/APPOINTMENT-API.md` | Appointment and Phase 3 routes, masking, error codes |
+| `docs/PHASE-3-TEST-REPORT.md` | Phase 3 test, concurrency, RLS, and E2E results |
 
 ## Run it
 
@@ -47,6 +56,12 @@ Sample accounts, all with that password:
 | `neha@sunrise.example` | Receptionist at Sunrise Family Clinic |
 | `imran@lakeside.example` | Clinic admin at Lakeside Dental |
 | `vikram@doctors.example` | Doctor at both |
+
+### Background worker
+
+`docker-compose.yml` starts `appointment-worker` using the restricted `clinic_app` role. Every
+`APPOINTMENT_WORKER_INTERVAL_SECONDS` (default `30`), it runs `npm run -s appointments:worker` to expire overdue
+approvals and reschedule requests, purge stale holds and idempotency records, and dispatch due `INTERNAL` outbox events.
 
 ### Development with hot reload
 
@@ -113,7 +128,9 @@ All paths start with `/api/v1`.
 | `/clinic/staff/:id/disable`, `/enable`, `/invitation` | Clinic Admin | POST |
 | `/clinic/audit-logs` | Clinic Admin | GET |
 | `/doctors`, `/leaves`, `/holidays`, `/calendar`, `/schedule-…`, `/scheduling-settings` | See `docs/API-REFERENCE.md` | |
-| `/clinic/patients`, `/clinic/patients/:id` | Read: all clinic roles. Write: Clinic Admin, Receptionist | GET, POST / GET, PATCH |
+| `/appointments`, `/appointments/availability`, `/holds`, `/summary`, `/pending-approval`, `/:id`, `/:id/history`, `/:id/approve`, `/reject`, `/complete`, `/no-show`, `/reschedule-request`, `/suggest-alternative`, `/approve-reschedule`, `/cancel` | See `docs/APPOINTMENT-API.md` | |
+| `/clinic/patients`, `/clinic/patients/search`, `/clinic/patients/:id` | Read: all clinic roles. Write: Clinic Admin, Receptionist | GET, POST / GET, PATCH |
+| `/clinic/patients/:id/appointments`, `/clinic/patients/:id/merge` | Read: all clinic roles. Merge: Clinic Admin | GET / POST |
 | `/clinic/patients/:id/consents`, `/erasure-requests` | Same | GET, POST / POST |
 | `/clinic/patients/:id/export`, `/access-log` | Clinic Admin | GET |
 | `/clinic/privacy/notices` | Read: all clinic roles. Write: Clinic Admin | GET, POST |
@@ -132,9 +149,24 @@ The migration `20261228000000_doctors_and_scheduling` runs by itself. It adds ta
 needs the PostgreSQL extension `btree_gist`, which the official image includes. Existing doctors stay active; set
 their weekly hours before booking starts.
 
+## Upgrade from Phase 2
+
+    docker compose up -d --build --wait
+
+The migration `20261229000000_appointments_and_booking` runs automatically and adds five forced-RLS tables
+(`appointment_sequences`, `appointment_status_logs`, `appointment_reschedule_requests`, `appointment_cancellations`,
+`idempotency_records`). Existing data is preserved:
+
+- Existing `clinics` receive a collision-free uppercase alphanumeric `code` (2–10 chars) backfilled from `slug`; once a
+  clinic has any appointment, the `clinics_protect_code` trigger locks `code`.
+- Existing `appointments` with status `REQUESTED` migrate to `PENDING_APPROVAL`, and receive immutable
+  `LEGACY-YYYYMMDD-NNNNNN` numbers protected by `appointments_protect_number`.
+- Compose starts the new `appointment-worker` service automatically (interval configurable via
+  `APPOINTMENT_WORKER_INTERVAL_SECONDS`, default `30`).
+
 ## Known limits
 
-- Appointments can be seen but not made or moved yet: that is Phase 3.
+- WhatsApp Cloud API, Google Calendar OAuth, live e-mail delivery and billing are not built yet.
 - Without an e-mail provider, one-time links are shown to the person who creates them, and doctors and receptionists
   cannot recover a forgotten password.
 - Recording consent, privacy notices, retention, export and erasure have an API but no screens yet.
