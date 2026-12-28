@@ -1,13 +1,21 @@
+import { applyDecorators } from '@nestjs/common';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { IsDefined, IsEmail, IsEnum, IsOptional, IsString, IsUrl, Length, Matches, MaxLength, ValidateIf, ValidateNested } from 'class-validator';
 import { PageQuery } from '../../common/pagination.js';
 import {
-  NormalizeEmail, NullablePhone, NullableText, PatchText, PatchTimeZone, RequiredText,
+  IfPresent, NormalizeEmail, NullablePhone, NullableText, PatchText, PatchTimeZone, RequiredText,
 } from '../../common/validators.js';
 import { ClinicStatus } from '../../generated/prisma/enums.js';
 
 const hasValue = (_o: unknown, v: unknown) => v !== undefined && v !== null;
+
+const PatchClinicCode = () =>
+  applyDecorators(
+    ApiPropertyOptional({ example: 'SUNRISE', description: '2 to 10 uppercase letters or digits; locked once an appointment exists' }),
+    Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim().toUpperCase() : value)),
+    IfPresent(), IsString(), Matches(/^[A-Z0-9]{2,10}$/, { message: 'code must be 2 to 10 uppercase letters or digits' }),
+  );
 
 /** Contact fields shared by registration, platform edits and the clinic's own profile form. */
 export class ClinicContactDto {
@@ -31,6 +39,7 @@ export class ClinicContactDto {
 
 export class UpdateClinicDto extends ClinicContactDto {
   @PatchText(2, 160) name?: string;
+  @PatchClinicCode() code?: string;
 }
 
 export class ClinicAdminDto {
@@ -47,6 +56,8 @@ export class CreateClinicDto extends ClinicContactDto {
   @IsString() @Length(3, 63)
   @Matches(/^[a-z0-9]+(-[a-z0-9]+)*$/, { message: 'slug may contain lower-case letters, digits and single hyphens' })
   slug!: string;
+
+  @PatchClinicCode() code?: string;
 
   @ApiProperty({ type: ClinicAdminDto, description: 'First Clinic Admin; receives an invitation link' })
   @IsDefined() @ValidateNested() @Type(() => ClinicAdminDto)

@@ -73,12 +73,13 @@ export class HolidaysService {
     });
   }
 
-  async updateSettings(ctx: ClinicContext, { halfDayTime, ...dto }: SettingsDto) {
+  async updateSettings(ctx: ClinicContext, { halfDayTime, appointmentTypes, ...dto }: SettingsDto) {
     const { tenantId } = ctx;
     const halfDayMinute = halfDayTime === undefined ? undefined : parseTime(halfDayTime);
     if (halfDayMinute === 0 || halfDayMinute === 1440) throw AppError.badRequest('INVALID_TIME', 'Choose a time during the day.');
+    const normalizedTypes = appointmentTypes?.map(({ code, label, durationMinutes }) => ({ code, label, durationMinutes }));
     await this.db.tenant(ctx, async (tx) => {
-      const data = { ...dto, halfDayMinute };
+      const data = { ...dto, halfDayMinute, appointmentTypes: normalizedTypes };
       await tx.schedulingSettings.upsert({ where: { tenantId }, create: { tenantId, ...data }, update: data });
       await this.audit.record(tx, ctx, { action: 'scheduling.rules_changed', entityType: 'clinic', entityId: tenantId, tenantId });
     });

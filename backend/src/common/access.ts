@@ -37,6 +37,7 @@ export interface PrincipalMembership {
   timezone: string;
   roles: ClinicRole[];
   managesSchedules: boolean;
+  approvesAppointments: boolean;
 }
 
 export interface Principal {

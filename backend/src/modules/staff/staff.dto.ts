@@ -51,6 +51,10 @@ export class InviteStaffDto {
   @ApiPropertyOptional({ description: 'Lets a receptionist change doctors\' schedules, breaks and leave' })
   @IfPresent() @IsBoolean()
   managesSchedules?: boolean;
+
+  @ApiPropertyOptional({ description: 'Lets a receptionist approve, reject, or propose times for appointments' })
+  @IfPresent() @IsBoolean()
+  approvesAppointments?: boolean;
 }
 
 export class UpdateStaffDto {
@@ -72,6 +76,10 @@ export class UpdateStaffDto {
   @ApiPropertyOptional({ description: 'Lets a receptionist change doctors\' schedules, breaks and leave' })
   @IfPresent() @IsBoolean()
   managesSchedules?: boolean;
+
+  @ApiPropertyOptional({ description: 'Lets a receptionist approve, reject, or propose times for appointments' })
+  @IfPresent() @IsBoolean()
+  approvesAppointments?: boolean;
 }
 
 export class StaffQuery extends PageQuery {

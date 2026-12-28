@@ -13,6 +13,7 @@ export interface NewMember {
   phone?: string | null;
   roles: ClinicRole[];
   managesSchedules?: boolean;
+  approvesAppointments?: boolean;
 }
 
 /** Shared by Clinic Admins (own clinic) and Super Admins (first admin of a clinic). */
@@ -24,12 +25,14 @@ export class MembershipInviter {
   ) {}
 
   async invite(tx: Tx, actor: Actor, member: NewMember): Promise<{ membershipId: string; invitation: IssuedLink }> {
-    const { tenantId, email, displayName, phone, roles, managesSchedules } = member;
+    const { tenantId, email, displayName, phone, roles, managesSchedules, approvesAppointments } = member;
     const user = await this.identity.findOrCreateUser(tx, email, displayName);
     const existing = await tx.membership.findFirst({ where: { tenantId, userId: user.id }, select: { id: true } });
     if (existing) throw AppError.conflict('ALREADY_STAFF', 'This person is already on the staff list of this clinic.');
 
-    const membership = await tx.membership.create({ data: { tenantId, userId: user.id, displayName, phone, roles, managesSchedules } });
+    const membership = await tx.membership.create({
+      data: { tenantId, userId: user.id, displayName, phone, roles, managesSchedules, approvesAppointments },
+    });
     await this.audit.record(tx, actor, {
       action: 'staff.invited', entityType: 'membership', entityId: membership.id, tenantId,
       metadata: { name: displayName, roles },

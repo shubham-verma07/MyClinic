@@ -14,7 +14,7 @@ import { saveDoctorProfile, setBranches } from './member-details.js';
 import type { InviteStaffDto, StaffQuery, UpdateStaffDto } from './staff.dto.js';
 
 const staffSelect = {
-  id: true, displayName: true, phone: true, roles: true, managesSchedules: true, status: true, joinedAt: true, createdAt: true,
+  id: true, displayName: true, phone: true, roles: true, managesSchedules: true, approvesAppointments: true, status: true, joinedAt: true, createdAt: true,
   user: { select: { email: true } },
   branches: { select: { branch: { select: { id: true, name: true } } } },
   doctorProfile: {
@@ -78,7 +78,7 @@ export class StaffService {
     const { staff, invitation, clinicName } = await this.db.tenant(ctx, async (tx) => {
       const { membershipId, invitation } = await this.inviter.invite(tx, ctx, {
         tenantId: ctx.tenantId, email: dto.email, displayName: dto.displayName, phone: dto.phone, roles: dto.roles,
-        managesSchedules: dto.managesSchedules,
+        managesSchedules: dto.managesSchedules, approvesAppointments: dto.approvesAppointments,
       });
       if (dto.branchIds) await setBranches(tx, ctx.tenantId, membershipId, dto.branchIds);
       if (dto.roles.includes('DOCTOR')) await saveDoctorProfile(tx, ctx.tenantId, membershipId, dto.doctorProfile);
@@ -95,7 +95,10 @@ export class StaffService {
       }
       await tx.membership.update({
         where: { id, tenantId: ctx.tenantId },
-        data: { displayName: dto.displayName, phone: dto.phone, roles: dto.roles, managesSchedules: dto.managesSchedules },
+        data: {
+          displayName: dto.displayName, phone: dto.phone, roles: dto.roles,
+          managesSchedules: dto.managesSchedules, approvesAppointments: dto.approvesAppointments,
+        },
       });
       if (dto.branchIds) await setBranches(tx, ctx.tenantId, id, dto.branchIds);
       if ((dto.roles ?? before.roles).includes('DOCTOR')) await saveDoctorProfile(tx, ctx.tenantId, id, dto.doctorProfile);

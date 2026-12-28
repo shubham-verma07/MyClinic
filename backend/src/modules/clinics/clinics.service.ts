@@ -5,29 +5,82 @@ import type { Actor } from '../../common/access.js';
 import { AppError } from '../../common/errors.js';
 import { toPage, toSkipTake } from '../../common/pagination.js';
 import { DbService, type Tx } from '../../database/db.service.js';
-import type { Prisma } from '../../generated/prisma/client.js';
+import { Prisma } from '../../generated/prisma/client.js';
 import type { ClinicStatus } from '../../generated/prisma/enums.js';
 import { AuditService } from '../audit/audit.service.js';
-import { IdentityService } from '../identity/identity.service.js';
+import { IdentityService, type IssuedLink } from '../identity/identity.service.js';
 import { PrincipalService } from '../identity/principal.service.js';
 import { Mailer } from '../mail/mailer.service.js';
 import { MembershipInviter } from '../staff/membership-inviter.js';
 import type { ClinicAdminDto, ClinicQuery, CreateClinicDto, UpdateClinicDto } from './clinics.dto.js';
+
+const BASE36 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const MAX_CODE_ATTEMPTS = 24;
 
 /** Derives a clinic code (2-10 uppercase alphanumeric chars) from a slug. */
 export function deriveClinicCode(slug: string): string {
   return slug.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().padEnd(2, 'X').slice(0, 10);
 }
 
-async function uniqueClinicCode(tx: Tx, slug: string): Promise<string> {
-  const base = deriveClinicCode(slug);
-  if (!(await tx.clinic.findUnique({ where: { code: base }, select: { id: true } }))) return base;
-  const prefix = base.slice(0, 8);
-  for (let i = 1; i < 100; i++) {
-    const candidate = `${prefix}${String(i).padStart(2, '0')}`;
-    if (!(await tx.clinic.findUnique({ where: { code: candidate }, select: { id: true } }))) return candidate;
+/** Candidate `attempt`: 0 = bare base, 1..15 = base-36 suffix matching migration backfill, 16.. = random. */
+function clinicCodeCandidate(base: string, attempt: number): string {
+  if (attempt === 0) return base;
+  if (attempt >= 16) return `${base.slice(0, 4)}${randomBytes(3).toString('hex').toUpperCase()}`;
+  let digits = '';
+  let n = attempt;
+  while (n > 0) {
+    digits = BASE36[n % 36] + digits;
+    n = Math.floor(n / 36);
   }
-  return `${base.slice(0, 4)}${randomBytes(3).toString('hex').toUpperCase()}`;
+  const suffix = digits.padStart(2, '0');
+  return `${base.slice(0, 10 - suffix.length)}${suffix}`;
+}
+
+interface DriverCause {
+  originalCode?: string;
+  originalMessage?: string;
+  constraint?: { fields?: string[]; index?: string };
+}
+
+function driverCauseOf(e: unknown): DriverCause | undefined {
+  if (!(e instanceof Prisma.PrismaClientKnownRequestError)) return undefined;
+  return (e.meta as { driverAdapterError?: { cause?: DriverCause } } | undefined)?.driverAdapterError?.cause;
+}
+
+export function isUniqueViolationOn(e: unknown, field: 'code' | 'slug'): boolean {
+  if (!(e instanceof Prisma.PrismaClientKnownRequestError) || e.code !== 'P2002') return false;
+  const meta = (e.meta ?? {}) as Record<string, unknown>;
+  const target = meta.target;
+  if (Array.isArray(target) && target.some((t) => String(t).toLowerCase() === field)) return true;
+  if (typeof target === 'string' && target.toLowerCase().includes(field)) return true;
+  const cause = driverCauseOf(e);
+  if (cause?.constraint?.fields?.some((f) => f.toLowerCase() === field)) return true;
+  if (cause?.constraint?.index?.toLowerCase().includes(`clinics_${field}_key`)) return true;
+  const text = `${cause?.originalMessage ?? ''} ${e.message}`.toLowerCase();
+  return text.includes(`clinics_${field}_key`) || text.includes(`(\`${field}\`)`) || text.includes(`(${field})`);
+}
+
+export function isClinicCodeLockedError(e: unknown): boolean {
+  const cause = driverCauseOf(e);
+  if (cause?.originalCode === '23001') return true;
+  if (e instanceof Prisma.PrismaClientKnownRequestError && (e.meta as { code?: unknown } | undefined)?.code === '23001') {
+    return true;
+  }
+  const msg = `${cause?.originalMessage ?? ''} ${e instanceof Error ? e.message : String(e)}`.toLowerCase();
+  return msg.includes('clinic code cannot be changed');
+}
+
+export function rethrowClinicCodeError(e: unknown): never {
+  if (isClinicCodeLockedError(e)) {
+    throw AppError.conflict('CLINIC_CODE_LOCKED', 'Clinic code cannot be changed after appointments exist.');
+  }
+  if (isUniqueViolationOn(e, 'code')) {
+    throw AppError.conflict('CLINIC_CODE_TAKEN', 'Another clinic already uses this clinic code.');
+  }
+  if (isUniqueViolationOn(e, 'slug')) {
+    throw AppError.conflict('SLUG_TAKEN', 'Another clinic already uses this short name.');
+  }
+  throw e;
 }
 
 /** Super Admin's view of clinics: the registry and its admins, not what happens inside. */
@@ -69,25 +122,47 @@ export class ClinicsService {
   }
 
   async create(actor: Actor, { admin, ...data }: CreateClinicDto) {
-    const created = await this.db.platform(actor.userId, async (tx) => {
-      if (await tx.clinic.findUnique({ where: { slug: data.slug }, select: { id: true } })) {
-        throw AppError.conflict('SLUG_TAKEN', 'Another clinic already uses this short name.');
+    const base = deriveClinicCode(data.slug);
+    const maxAttempts = data.code !== undefined ? 1 : MAX_CODE_ATTEMPTS;
+    let created: { clinic: Awaited<ReturnType<ClinicsService['read']>>; invitation: IssuedLink } | undefined;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const code = data.code ?? clinicCodeCandidate(base, attempt);
+      let creatingClinic = true;
+      try {
+        created = await this.db.platform(actor.userId, async (tx) => {
+          if (await tx.clinic.findUnique({ where: { slug: data.slug }, select: { id: true } })) {
+            throw AppError.conflict('SLUG_TAKEN', 'Another clinic already uses this short name.');
+          }
+          if (data.code !== undefined && await tx.clinic.findUnique({ where: { code }, select: { id: true } })) {
+            throw AppError.conflict('CLINIC_CODE_TAKEN', 'Another clinic already uses this clinic code.');
+          }
+          const clinic = await tx.clinic.create({ data: { ...data, code } });
+          creatingClinic = false;
+          await this.audit.record(tx, actor, {
+            action: 'clinic.created', entityType: 'clinic', entityId: clinic.id, tenantId: clinic.id, metadata: { name: clinic.name },
+          });
+          const { invitation } = await this.inviter.invite(tx, actor, { ...admin, tenantId: clinic.id, roles: ['CLINIC_ADMIN'] });
+          return { clinic: await this.read(tx, clinic.id), invitation };
+        });
+        break;
+      } catch (e) {
+        if (creatingClinic && data.code === undefined && isUniqueViolationOn(e, 'code') && attempt + 1 < maxAttempts) {
+          continue;
+        }
+        rethrowClinicCodeError(e);
       }
-      const code = await uniqueClinicCode(tx, data.slug);
-      const clinic = await tx.clinic.create({ data: { ...data, code } });
-      await this.audit.record(tx, actor, {
-        action: 'clinic.created', entityType: 'clinic', entityId: clinic.id, tenantId: clinic.id, metadata: { name: clinic.name },
-      });
-      const { invitation } = await this.inviter.invite(tx, actor, { ...admin, tenantId: clinic.id, roles: ['CLINIC_ADMIN'] });
-      return { clinic: await this.read(tx, clinic.id), invitation };
-    });
+    }
+    if (!created) throw AppError.conflict('CLINIC_CODE_TAKEN', 'Could not assign a unique clinic code. Please choose one.');
     return { clinic: created.clinic, invitation: await this.mailer.deliver(created.invitation, created.clinic.name) };
   }
 
   async update(actor: Actor, id: string, dto: UpdateClinicDto) {
     const clinic = await this.db.platform(actor.userId, async (tx) => {
+      // Serializes code updates per clinic; Task 5's booking tx locks the clinic row or handles the race via the trigger.
+      await tx.$queryRaw`SELECT id FROM clinics WHERE id = ${id}::uuid FOR UPDATE`;
       await this.read(tx, id);
-      await tx.clinic.update({ where: { id }, data: { ...dto } });
+      await tx.clinic.update({ where: { id }, data: { ...dto } }).catch(rethrowClinicCodeError);
       await this.audit.record(tx, actor, {
         action: 'clinic.updated', entityType: 'clinic', entityId: id, tenantId: id,
         metadata: { fields: Object.entries(dto).filter(([, v]) => v !== undefined).map(([k]) => k) },

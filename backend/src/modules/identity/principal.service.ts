@@ -71,6 +71,7 @@ export class PrincipalService {
           timezone: m.clinic.timezone,
           roles: m.roles,
           managesSchedules: m.managesSchedules,
+          approvesAppointments: m.approvesAppointments,
         })),
       };
     });
