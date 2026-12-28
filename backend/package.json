@@ -21,6 +21,7 @@
     "test": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
     "privacy:retention": "node dist/scripts/retention.js",
+    "appointments:worker": "node dist/scripts/appointment-worker.js",
     "keys:rotate": "node dist/scripts/rotate-keys.js"
   },
   "dependencies": {

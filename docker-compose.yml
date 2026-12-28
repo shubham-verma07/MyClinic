@@ -94,6 +94,18 @@ services:
     networks: [data]
     depends_on: { migrate: { condition: service_completed_successfully } }
 
+  # Periodic: expires overdue approvals/reschedules, purges stale holds/keys, dispatches outbox events
+  appointment-worker:
+    <<: *backend-image
+    restart: unless-stopped
+    init: true
+    command: ["sh", "-c", "while true; do npm run -s appointments:worker || echo 'Appointment worker run failed' >&2; sleep \"$${APPOINTMENT_WORKER_INTERVAL_SECONDS:-30}\"; done"]
+    environment:
+      APP_DATABASE_URL: postgresql://clinic_app:${APP_DB_PASSWORD}@postgres:5432/clinic
+      APPOINTMENT_WORKER_INTERVAL_SECONDS: ${APPOINTMENT_WORKER_INTERVAL_SECONDS:-30}
+    networks: [data]
+    depends_on: { migrate: { condition: service_completed_successfully } }
+
   # docker compose run --rm rotate-keys data|master   (docs/ENCRYPTION-ARCHITECTURE.md)
   rotate-keys:
     <<: *backend-image
