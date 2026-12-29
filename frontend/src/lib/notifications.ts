@@ -68,8 +68,11 @@ export interface NotificationDeliveryItem {
   id: string
   appointmentId: string | null
   appointmentNumber: string | null
+  patientId?: string | null
+  patientName?: string | null
   channel: NotificationChannel
   eventType: string
+  language?: string | null
   recipientType: string
   recipientMasked: string | null
   status: NotificationDeliveryStatus
@@ -113,10 +116,14 @@ export interface NotificationProviderItem {
 
 export interface NotificationProvidersResponse {
   providers: NotificationProviderItem[]
+  whatsappActiveProvider?: 'openwa' | 'meta' | 'none'
   whatsapp: {
     id: string
+    provider?: string
     status: string
     displayPhone: string
+    openwaSessionId?: string | null
+    lastWebhookAt?: string | null
     lastMessageAt: string | null
     lastError: string | null
   } | null
@@ -132,6 +139,21 @@ export const ALLOWED_VARIABLES = [
   'appointment_time',
   'clinic_address',
 ] as const
+
+export const CAMEL_TEMPLATE_VARIABLES = [
+  'patientName',
+  'doctorName',
+  'clinicName',
+  'branchName',
+  'appointmentDate',
+  'appointmentTime',
+  'appointmentNumber',
+] as const
+
+export const LANGUAGE_LABELS: Record<string, string> = {
+  en: 'English',
+  hi: 'हिंदी (Hindi)',
+}
 
 export const CHANNEL_LABELS: Record<NotificationChannel, string> = {
   IN_APP: 'In-app',

@@ -14,12 +14,14 @@ export type AuditAction =
   | 'auth.session_revoked'
   | 'privacy.notice_published' | 'privacy.retention_changed'
   | 'patient.erasure_requested' | 'patient.erasure_rejected' | 'patient.erased' | 'patient.merged'
+  | 'patient.verified' | 'patient.unverified'
   | 'doctor.activated' | 'doctor.deactivated' | 'doctor.photo_changed' | 'doctor.photo_removed'
   | ScheduleAction
   | 'holiday.added' | 'holiday.changed' | 'holiday.removed' | 'scheduling.rules_changed'
   | AppointmentAction
   | GoogleCalendarAction
-  | 'whatsapp.configured' | 'whatsapp.disconnected'
+  | 'whatsapp.configured' | 'whatsapp.disconnected' | 'whatsapp.openwa_session_started' | 'whatsapp.openwa_logged_out'
+  | 'whatsapp.manual_reply_sent' | 'whatsapp.conversation_updated' | 'whatsapp.automation_updated'
   | 'billing.plan_created' | 'billing.plan_updated' | 'billing.subscription_updated'
   | NotificationAction;
 
@@ -54,7 +56,7 @@ export interface AuditEntry {
   entityType: 'clinic' | 'branch' | 'membership' | 'user' | 'session' | 'patient' | 'privacy_notice'
     | 'doctor' | 'schedule' | 'leave' | 'holiday' | 'appointment'
     | 'google_calendar_account' | 'calendar_conflict'
-    | 'whatsapp_account' | 'subscription_plan' | 'subscription'
+    | 'whatsapp_account' | 'whatsapp_conversation' | 'subscription_plan' | 'subscription'
     | 'notification_template' | 'notification_rule' | 'notification_provider' | 'notification_delivery' | 'notification_preference';
   entityId: string;
   tenantId?: string;

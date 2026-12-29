@@ -1,6 +1,6 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import {
-  CalendarClock, CalendarPlus, Check, CheckCircle2, Eye, MoreHorizontal, RefreshCw, UserX, X, XCircle,
+  CalendarClock, CalendarDays, CalendarPlus, Check, CheckCircle2, ExternalLink, Eye, MoreHorizontal, RefreshCw, UserX, X, XCircle,
 } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
@@ -13,6 +13,8 @@ import { BookAppointmentDialog } from '@/components/book-appointment-dialog'
 import {
   Chip, Empty, EmptyState, Filter, Loaded, PageHeader, Pager, Panel, SearchBox, StatusBadge,
 } from '@/components/common'
+import { SidePanel } from '@/components/side-panel'
+import { AnimatedNumber } from '@/components/motion-primitives'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -66,6 +68,7 @@ export function AppointmentsPage() {
 
   const [bookingOpen, setBookingOpen] = useState(false)
   const [activeDialog, setActiveDialog] = useState<ActiveDialog>(null)
+  const [drawerItem, setDrawerItem] = useState<AppointmentListItem | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
 
   const seesAllDoctors = clinic.can('doctor:read-all')
@@ -171,9 +174,15 @@ export function AppointmentsPage() {
     <>
       <PageHeader
         title="Appointments"
-        note={isDoctorScoped ? 'Showing your appointments only.' : undefined}
+        note={isDoctorScoped ? 'Showing your appointments only.' : 'Manage bookings, approvals, reschedules, and visit outcomes.'}
         art="calendar"
       >
+        <Button asChild variant="outline">
+          <Link to={`${base}/calendar`}>
+            <CalendarDays aria-hidden />
+            Calendar
+          </Link>
+        </Button>
         {clinic.can('appointment:approve') && (summary.data?.approvablePendingApproval ?? 0) > 0 && (
           <Button asChild variant="outline">
             <Link to={`${base}/approvals`}>
@@ -212,7 +221,7 @@ export function AppointmentsPage() {
                     </button>
                   ) : kpi.label}
                 </dt>
-                <dd className="font-heading text-2xl font-bold tabular-nums">{kpi.value.toLocaleString('en-IN')}</dd>
+                <dd className="font-heading text-2xl font-bold tabular-nums"><AnimatedNumber value={kpi.value} /></dd>
               </div>
             ))}
           </dl>
@@ -305,42 +314,48 @@ export function AppointmentsPage() {
             )
           ) : (
             <>
-              <div className="hidden md:block">
-                <Table aria-label="Appointments" className="text-base">
+              <div className="hidden overflow-x-auto md:block">
+                <Table aria-label="Appointments" className="text-sm">
                   <TableHeader>
-                    <TableRow className="hover:bg-transparent">
-                      <TableHead className="pl-5">Number</TableHead>
-                      <TableHead>Patient</TableHead>
-                      <TableHead>Date &amp; time</TableHead>
-                      <TableHead>Doctor</TableHead>
-                      <TableHead>Branch</TableHead>
-                      <TableHead>Source</TableHead>
-                      <TableHead>Status</TableHead>
-                      <TableHead className="pr-5 text-right">Actions</TableHead>
+                    <TableRow className="bg-muted/45 hover:bg-muted/45">
+                      <TableHead className="pl-5 text-xs font-semibold text-muted-foreground">Number</TableHead>
+                      <TableHead className="text-xs font-semibold text-muted-foreground">Patient</TableHead>
+                      <TableHead className="text-xs font-semibold text-muted-foreground">Date &amp; time</TableHead>
+                      <TableHead className="text-xs font-semibold text-muted-foreground">Doctor</TableHead>
+                      <TableHead className="text-xs font-semibold text-muted-foreground">Branch</TableHead>
+                      <TableHead className="text-xs font-semibold text-muted-foreground">Source</TableHead>
+                      <TableHead className="text-xs font-semibold text-muted-foreground">Status</TableHead>
+                      <TableHead className="pr-5 text-right text-xs font-semibold text-muted-foreground">Actions</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {data.items.map((item) => {
                       const actions = getAllowedAppointmentActions(item, actorFor(clinic.roles, item.canApprove), nowMs)
                       return (
-                        <TableRow key={item.id}>
-                          <TableCell className="pl-5 font-mono text-sm whitespace-nowrap">
+                        <TableRow key={item.id} className="transition-colors hover:bg-accent/40">
+                          <TableCell className="pl-5 font-mono text-xs whitespace-nowrap">
                             <Link
                               to={`${base}/appointments/${item.id}`}
-                              className="font-medium text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+                              className="font-semibold text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
                             >
                               {item.appointmentNumber}
                             </Link>
                           </TableCell>
                           <TableCell className="whitespace-normal">
-                            <span className="block font-medium">{item.patient.fullName}</span>
-                            <span className="block text-sm text-muted-foreground tabular-nums">{item.patient.phone ?? 'No phone'}</span>
+                            <button
+                              type="button"
+                              onClick={() => setDrawerItem(item)}
+                              className="block text-left font-semibold text-foreground underline-offset-4 hover:text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+                            >
+                              {item.patient.fullName}
+                            </button>
+                            <span className="block font-mono text-xs text-muted-foreground tabular-nums">{item.patient.phone ?? 'No phone'}</span>
                           </TableCell>
                           <TableCell className="whitespace-nowrap tabular-nums">
                             {formatDateTime(item.startsAt, clinic.timezone)}
                           </TableCell>
                           <TableCell>{item.doctor.displayName}</TableCell>
-                          <TableCell>{item.branch.name}</TableCell>
+                          <TableCell className="text-muted-foreground">{item.branch.name}</TableCell>
                           <TableCell>
                             <Chip tone="bg-secondary text-secondary-foreground">{APPOINTMENT_SOURCE_LABELS[item.source]}</Chip>
                           </TableCell>
@@ -350,13 +365,23 @@ export function AppointmentsPage() {
                             </StatusBadge>
                           </TableCell>
                           <TableCell className="pr-5 text-right">
-                            <AppointmentActionsMenu
-                              base={base}
-                              item={item}
-                              actions={actions}
-                              busy={busyId === item.id}
-                              onAction={(action) => handleAction(item, action)}
-                            />
+                            <div className="inline-flex items-center justify-end gap-1">
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label={`Quick view ${item.appointmentNumber}`}
+                                onClick={() => setDrawerItem(item)}
+                              >
+                                <Eye aria-hidden className="size-4 text-muted-foreground" />
+                              </Button>
+                              <AppointmentActionsMenu
+                                base={base}
+                                item={item}
+                                actions={actions}
+                                busy={busyId === item.id}
+                                onAction={(action) => handleAction(item, action)}
+                              />
+                            </div>
                           </TableCell>
                         </TableRow>
                       )
@@ -435,6 +460,124 @@ export function AppointmentsPage() {
         appointment={activeDialog?.appointment ?? null}
         onClose={() => setActiveDialog(null)}
       />
+
+      <SidePanel
+        open={drawerItem !== null}
+        onClose={() => setDrawerItem(null)}
+        title={drawerItem?.appointmentNumber ?? ''}
+        description={drawerItem ? `${drawerItem.doctor.displayName} · ${drawerItem.branch.name}` : undefined}
+        wide
+        footer={drawerItem && (
+          <>
+            <Button asChild variant="outline">
+              <Link to={`${base}/appointments/${drawerItem.id}`}>
+                <ExternalLink aria-hidden />
+                Open full page
+              </Link>
+            </Button>
+            {getAllowedAppointmentActions(drawerItem, actorFor(clinic.roles, drawerItem.canApprove), nowMs)
+              .slice(0, 2)
+              .map((action) => (
+                <Button
+                  key={action}
+                  variant={ACTION_META[action].destructive ? 'outline' : 'default'}
+                  disabled={busyId === drawerItem.id}
+                  onClick={() => {
+                    const target = drawerItem
+                    setDrawerItem(null)
+                    handleAction(target, action)
+                  }}
+                >
+                  {ACTION_META[action].label}
+                </Button>
+              ))}
+          </>
+        )}
+      >
+        {drawerItem && (
+          <div className="grid gap-6">
+            <div className="flex flex-wrap items-center gap-2">
+              <StatusBadge tone={APPOINTMENT_STATUS_TONES[drawerItem.status]}>
+                {APPOINTMENT_STATUS_LABELS[drawerItem.status]}
+              </StatusBadge>
+              <Chip tone="bg-secondary text-secondary-foreground">
+                {APPOINTMENT_SOURCE_LABELS[drawerItem.source]}
+              </Chip>
+              {drawerItem.appointmentType && (
+                <Chip tone="bg-muted text-muted-foreground">{drawerItem.appointmentType}</Chip>
+              )}
+            </div>
+
+            <dl className="divide-y divide-border rounded-xl border border-border bg-background/60 px-4">
+              <div className="flex items-baseline justify-between gap-4 py-3">
+                <dt className="text-muted-foreground">Patient</dt>
+                <dd className="text-right font-semibold text-foreground">
+                  {clinic.can('patient:read') ? (
+                    <Link to={`${base}/patients/${drawerItem.patient.id}`} className="text-primary underline-offset-4 hover:underline">
+                      {drawerItem.patient.fullName}
+                    </Link>
+                  ) : drawerItem.patient.fullName}
+                </dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-4 py-3">
+                <dt className="text-muted-foreground">Phone</dt>
+                <dd className="font-mono text-foreground tabular-nums">{drawerItem.patient.phone ?? 'No phone'}</dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-4 py-3">
+                <dt className="text-muted-foreground">Date &amp; time</dt>
+                <dd className="text-right font-medium text-foreground tabular-nums">
+                  {formatDateTime(drawerItem.startsAt, clinic.timezone)}
+                </dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-4 py-3">
+                <dt className="text-muted-foreground">Doctor</dt>
+                <dd className="text-right font-medium text-foreground">{drawerItem.doctor.displayName}</dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-4 py-3">
+                <dt className="text-muted-foreground">Branch</dt>
+                <dd className="text-right text-foreground">{drawerItem.branch.name}</dd>
+              </div>
+            </dl>
+
+            {drawerItem.notes && (
+              <div>
+                <h3 className="mb-1.5 font-heading text-xs font-semibold text-muted-foreground">Booking notes</h3>
+                <p className="rounded-lg border border-border bg-muted/40 p-3 text-sm text-foreground whitespace-pre-wrap">
+                  {drawerItem.notes}
+                </p>
+              </div>
+            )}
+
+            <div className="grid gap-1.5 border-t border-border pt-4">
+              <p className="text-xs font-semibold text-muted-foreground">Available actions</p>
+              <div className="flex flex-wrap gap-2 pt-1">
+                {getAllowedAppointmentActions(drawerItem, actorFor(clinic.roles, drawerItem.canApprove), nowMs).map((action) => {
+                  const meta = ACTION_META[action]
+                  const Icon = meta.icon
+                  return (
+                    <Button
+                      key={action}
+                      size="sm"
+                      variant={meta.destructive ? 'outline' : 'secondary'}
+                      onClick={() => {
+                        const target = drawerItem
+                        setDrawerItem(null)
+                        handleAction(target, action)
+                      }}
+                    >
+                      <Icon aria-hidden className="size-3.5" />
+                      {meta.label}
+                    </Button>
+                  )
+                })}
+                {getAllowedAppointmentActions(drawerItem, actorFor(clinic.roles, drawerItem.canApprove), nowMs).length === 0 && (
+                  <p className="text-xs text-muted-foreground">No further actions available for this status.</p>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </SidePanel>
     </>
   )
 }

@@ -1,9 +1,24 @@
 import { ALLOWED_TEMPLATE_VARIABLES, type TemplateVariableMap } from '../notification-events.js';
 
 const ALLOW_SET = new Set<string>(ALLOWED_TEMPLATE_VARIABLES);
+const VARIABLE_ALIASES: Readonly<Record<string, keyof TemplateVariableMap>> = {
+  patientName: 'patient_name',
+  doctorName: 'doctor_name',
+  clinicName: 'clinic_name',
+  branchName: 'branch_name',
+  appointmentNumber: 'appointment_number',
+  appointmentDate: 'appointment_date',
+  appointmentTime: 'appointment_time',
+  clinicAddress: 'clinic_address',
+};
 const VARIABLE_PATTERN = /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g;
 const DANGEROUS_MARKUP_PATTERN =
   /<\s*script\b|<\s*iframe\b|<\s*object\b|<\s*embed\b|<\s*style\b|javascript:|vbscript:|data\s*:\s*text\/html|\bon[a-z]+\s*=/i;
+
+export function resolveTemplateVariableKey(rawKey: string): keyof TemplateVariableMap | null {
+  if (ALLOW_SET.has(rawKey)) return rawKey as keyof TemplateVariableMap;
+  return VARIABLE_ALIASES[rawKey] ?? null;
+}
 
 export function escapeHtml(value: string): string {
   return value
@@ -49,10 +64,11 @@ export function validateTemplateContent(input: {
       issues.push({ field, reason: 'Scripts, event handlers, embeds, or javascript: URLs are not allowed.' });
     }
     for (const variable of extractTemplateVariables(value)) {
-      if (!ALLOW_SET.has(variable)) {
+      const canonical = resolveTemplateVariableKey(variable);
+      if (!canonical) {
         issues.push({ field, reason: `Unsupported template variable "{{${variable}}}".` });
       } else {
-        allVars.add(variable);
+        allVars.add(canonical);
       }
     }
   };
@@ -76,14 +92,14 @@ export function renderTemplate(
 
   const replaceText = (raw: string, htmlEscapeValues: boolean): string =>
     raw.replace(VARIABLE_PATTERN, (_whole, rawKey: string) => {
-      if (!ALLOW_SET.has(rawKey)) {
+      const key = resolveTemplateVariableKey(rawKey);
+      if (!key) {
         missing.add(rawKey);
         return '';
       }
-      const key = rawKey as keyof TemplateVariableMap;
       const val = variables[key];
       if (val === undefined || val === null) {
-        missing.add(rawKey);
+        missing.add(key);
         return '';
       }
       const text = String(val);

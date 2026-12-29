@@ -1,22 +1,35 @@
 import { BRAND } from '@/lib/brand'
 import { cn } from '@/lib/utils'
 
-/** The D is a clock face. Same drawing as public/favicon.svg. */
-export function Mark({ className }: { className?: string }) {
+/** Geometric D-dial mark representing a doctor's structured day. Mirrors public/favicon.svg. */
+export function Mark({ className, tone = 'default' }: { className?: string; tone?: 'default' | 'inverse' }) {
+  const bg = tone === 'inverse' ? '#ffffff' : 'var(--navy)'
+  const stroke = tone === 'inverse' ? 'var(--navy)' : '#dfefea'
+  const hand = tone === 'inverse' ? 'var(--teal)' : 'var(--highlight)'
   return (
-    <svg viewBox="0 0 32 32" aria-hidden className={cn('size-8 shrink-0', className)} fill="none" stroke="var(--color-mint)" strokeLinecap="round" strokeLinejoin="round">
-      <rect width="32" height="32" rx="7" fill="var(--action)" stroke="none" />
-      <path d="M8 6.5h7a9.5 9.5 0 0 1 0 19H8Z" strokeWidth="3.4" /><path d="M14.5 11v5.2h4" stroke="var(--highlight)" strokeWidth="2.6" />
+    <svg viewBox="0 0 32 32" aria-hidden className={cn('size-8 shrink-0', className)} fill="none" strokeLinecap="round" strokeLinejoin="round">
+      <rect width="32" height="32" rx="8" fill={bg} />
+      <path d="M9 7.5h6.5a8.5 8.5 0 0 1 0 17H9Z" stroke={stroke} strokeWidth="2.8" />
+      <path d="M14.5 11.5v4.8h3.8" stroke={hand} strokeWidth="2.4" />
     </svg>
   )
 }
 
-export function Wordmark({ className }: { className?: string }) {
+export function Wordmark({ className, tone = 'default' }: { className?: string; tone?: 'default' | 'inverse' }) {
   return (
-    <svg viewBox="2 3 99 25" role="img" aria-label={BRAND.name} className={cn('h-7 w-auto shrink-0', className)} fill="none" stroke="currentColor" strokeWidth="4.5" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M5 7h5a8.5 8.5 0 0 1 0 17H5Z" /><circle cx="31" cy="18.4" r="5.6" /><path d="M53.1 14.4a5.6 5.6 0 1 0 0 8" />
-      <path d="M60.5 7h5a8.5 8.5 0 0 1 0 17h-5Z" /><path d="M81.4 13v11M88.8 13v11M88.8 17.6a4.6 4.6 0 0 1 9.2 0V24" />
-      <g stroke="var(--highlight)"><path d="M10 11.6v4.2h3" strokeWidth="2.2" /><path d="M81.4 6.4v0" strokeWidth="5.4" /></g>
-    </svg>
+    <span
+      role="img"
+      aria-label={BRAND.name}
+      className={cn(
+        'inline-flex shrink-0 items-center gap-2.5 select-none',
+        tone === 'inverse' ? 'text-white' : 'text-foreground',
+        className,
+      )}
+    >
+      <Mark className="size-7.5" tone={tone} />
+      <span aria-hidden className="font-heading text-[1.125rem] font-extrabold tracking-[-0.03em] leading-none">
+        Doc<span className={tone === 'inverse' ? 'text-[#7fd1ca]' : 'text-primary'}>Din</span>
+      </span>
+    </span>
   )
 }

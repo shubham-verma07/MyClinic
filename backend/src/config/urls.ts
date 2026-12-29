@@ -3,6 +3,7 @@
  * and a permanent production domain requires only environment variable changes.
  */
 export const DEFAULT_WHATSAPP_WEBHOOK_PATH = '/api/v1/webhooks/whatsapp';
+export const DEFAULT_OPENWA_WEBHOOK_PATH = '/api/v1/webhooks/openwa';
 export const DEFAULT_GOOGLE_WEBHOOK_PATH = '/api/v1/webhooks/google-calendar';
 export const DEFAULT_GOOGLE_CALLBACK_PATH = '/api/v1/integrations/google/callback';
 
@@ -20,6 +21,16 @@ export function buildWhatsappWebhookUrl(env: {
 }): string {
   const base = env.whatsappWebhookBaseUrl?.trim() || env.appPublicUrl;
   const path = env.whatsappWebhookPath?.trim() || DEFAULT_WHATSAPP_WEBHOOK_PATH;
+  return joinBaseAndPath(base, path);
+}
+
+export function buildOpenWaWebhookUrl(env: {
+  appPublicUrl: string;
+  openwaWebhookBaseUrl?: string;
+  openwaWebhookPath?: string;
+}): string {
+  const base = env.openwaWebhookBaseUrl?.trim() || env.appPublicUrl;
+  const path = env.openwaWebhookPath?.trim() || DEFAULT_OPENWA_WEBHOOK_PATH;
   return joinBaseAndPath(base, path);
 }
 

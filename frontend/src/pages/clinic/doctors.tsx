@@ -1,6 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Plus, Trash2 } from 'lucide-react'
+import * as m from 'motion/react-m'
 import { useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { useFieldArray, useForm } from 'react-hook-form'
@@ -15,6 +16,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { api, query } from '@/lib/api'
 import { showApiError } from '@/lib/forms'
+import { listItem } from '@/lib/motion'
 import { NOW_LABELS, NOW_TONES, rulesQuery, scheduleChanged } from '@/lib/schedule'
 import { useClinic } from '@/lib/session'
 import type { Doctor, Page, SchedulingRules } from '@/lib/types'
@@ -61,8 +63,10 @@ export function DoctorsPage() {
             <>
               <ul className="divide-y">
                 {data.items.map((d) => (
-                  <li key={d.id} className="relative flex items-start gap-4 px-5 py-4 hover:bg-muted">
-                    <DoctorPhoto clinicId={clinicId} doctor={d} />
+                  <m.li key={d.id} {...listItem} className="group relative flex items-start gap-4 px-5 py-4 transition-colors hover:bg-accent/40">
+                    <div className="transition-transform duration-200 group-hover:scale-105">
+                      <DoctorPhoto clinicId={clinicId} doctor={d} />
+                    </div>
                     <div className="min-w-0 grow">
                       <h2 className="flex flex-wrap items-center gap-2 text-lg font-semibold">
                         <Link to={d.id} className="outline-none after:absolute after:inset-0 focus-visible:after:ring-3 focus-visible:after:ring-ring/50 focus-visible:after:ring-inset">{d.displayName}</Link>
@@ -72,7 +76,7 @@ export function DoctorsPage() {
                       <p>{[d.specialization, d.qualification].filter(Boolean).join(', ') || 'No specialization yet'}</p>
                       <p className="text-muted-foreground">{d.branches.map((b) => b.name).join(', ') || 'No branch yet'}</p>
                     </div>
-                  </li>
+                  </m.li>
                 ))}
               </ul>
               <Pager data={data} onPage={setPage} />

@@ -13,13 +13,25 @@ import { AuditService } from '../audit/audit.service.js';
 import { OCCUPYING } from '../scheduling/rules.js';
 import { toDate, toDay } from '../scheduling/time.js';
 import { compareConsentNewestFirst, consentScopeIds, currentConsents } from './consent.js';
+import { normalizeWhatsappPhone } from '../whatsapp/whatsapp.security.js';
 import type {
   CreatePatientDto, MergePatientDto, PatientAppointmentBucket, PatientAppointmentsQuery, PatientQuery,
-  PatientSearchQuery, RecordConsentDto, UpdatePatientDto,
+  PatientSearchQuery, RecordConsentDto, UpdatePatientDto, VerifyPatientDto,
 } from './privacy.dto.js';
 
 const PHONE = 'patients.phone_encrypted';
+const WA_BODY = 'whatsapp_messages.body_encrypted';
 type PatientRow = Prisma.PatientGetPayload<object>;
+
+async function lockTenantPhone(tx: Tx, tenantId: string, phoneIndex: string): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${tenantId}:${phoneIndex}`}, 0))`;
+}
+
+function last4Of(phone: string | null | undefined): string | null {
+  if (!phone) return null;
+  const digits = phone.replace(/\D/g, '');
+  return digits.length >= 4 ? digits.slice(-4) : null;
+}
 
 /** Patient identity and consent. Every read and write leaves an entry in patient_access_logs. */
 @Injectable()
@@ -37,15 +49,49 @@ export class PatientsService {
       erasedAt: null,
       mergedIntoId: null,
       isActive: q.isActive,
+      registrationSource: q.registrationSource,
+      isVerified: q.isVerified,
       fullName: q.search ? { contains: q.search.trim(), mode: 'insensitive' } : undefined,
       phoneIndex: q.phone ? cipher.lookup(PHONE, q.phone) : undefined,
     };
     return this.db.tenant(ctx, async (tx) => {
       const total = await tx.patient.count({ where });
       const rows = await tx.patient.findMany({ where, orderBy: [{ fullName: 'asc' }, { id: 'asc' }], ...toSkipTake(q) });
-      if (rows.length > 0) await this.log(tx, ctx, 'LIST', ...rows.map((r) => r.id));
+      const statsMap = new Map<string, { totalAppointments: number; lastAppointmentAt: Date | null }>();
+      if (rows.length > 0) {
+        const scopeWhere = await appointmentScopeOf(tx, ctx);
+        const grouped = await tx.appointment.groupBy({
+          by: ['patientId'],
+          where: {
+            AND: [
+              { tenantId: ctx.tenantId, patientId: { in: rows.map((r) => r.id) } },
+              scopeWhere,
+            ],
+          },
+          _count: { _all: true },
+          _max: { startsAt: true },
+        });
+        for (const g of grouped) {
+          statsMap.set(g.patientId, {
+            totalAppointments: g._count._all,
+            lastAppointmentAt: g._max.startsAt ?? null,
+          });
+        }
+        await this.log(tx, ctx, 'LIST', ...rows.map((r) => r.id));
+      }
       // Lists show the last digits only; opening one patient shows the number and is logged as such.
-      return toPage(rows.map((r) => toPatient(r, cipher, true)), total, q);
+      return toPage(
+        rows.map((r) => {
+          const stats = statsMap.get(r.id);
+          return {
+            ...toPatient(r, cipher, true),
+            totalAppointments: stats?.totalAppointments ?? 0,
+            lastAppointmentAt: stats?.lastAppointmentAt ?? null,
+          };
+        }),
+        total,
+        q,
+      );
     });
   }
 
@@ -86,8 +132,10 @@ export class PatientsService {
     const cipher = await this.crypto.forTenant(ctx);
     const id = randomUUID();
     const phoneFields = phoneData(cipher, id, dto.phone);
+    const verified = dto.isVerified ?? true;
     return this.db.tenant(ctx, async (tx) => {
       if (phoneFields.phoneIndex && !dto.allowDuplicatePhone) {
+        await lockTenantPhone(tx, ctx.tenantId, phoneFields.phoneIndex);
         const matches = await tx.patient.findMany({
           where: {
             tenantId: ctx.tenantId,
@@ -103,23 +151,121 @@ export class PatientsService {
             matches: matches.map((m) => ({
               id: m.id,
               fullName: m.fullName,
-              phone: maskPhone(decryptPhone(m, cipher)),
+              phone: maskPhone(m.phoneLast4 ?? decryptPhone(m, cipher)),
             })),
           });
         }
       }
+      const now = new Date();
       const row = await tx.patient.create({
         data: {
           id,
           tenantId: ctx.tenantId,
           fullName: dto.fullName,
           isMinor: dto.isMinor,
+          registrationSource: 'MANUAL',
+          isVerified: verified,
+          verifiedAt: verified ? now : null,
+          verifiedBy: verified ? ctx.membershipId : null,
+          internalNotes: dto.internalNotes ?? null,
           ...profileData(dto),
           ...phoneFields,
         },
       });
       await this.log(tx, ctx, 'CREATE', id);
       return { ...toPatient(row, cipher), consents: [] };
+    });
+  }
+
+  /**
+   * Automatic, race-safe patient registration or reuse for WhatsApp self-service booking.
+   * Uses a tenant-scoped advisory lock keyed on (tenantId, phoneIndex) so concurrent bookings
+   * from the same number never create duplicates, while keeping clinics isolated and never
+   * overwriting an existing patient's name, verification status, or registration source.
+   */
+  async findOrCreateFromWhatsapp(params: {
+    tx: Tx;
+    tenantId: string;
+    cipher: TenantCipher;
+    fromPhone: string;
+    phoneIndex: string;
+    fullName: string;
+  }): Promise<{ patientId: string; fullName: string; created: boolean }> {
+    const normalizedPhone = normalizeWhatsappPhone(params.fromPhone);
+    if (!normalizedPhone) {
+      throw AppError.badRequest('INVALID_PHONE', 'A valid phone number is required to register a patient.');
+    }
+    const cleanName = params.fullName.replace(/\s+/g, ' ').trim();
+    if (cleanName.length < 2 || cleanName.length > 160) {
+      throw AppError.badRequest('INVALID_NAME', 'A valid patient name is required (2–160 characters).');
+    }
+
+    await lockTenantPhone(params.tx, params.tenantId, params.phoneIndex);
+
+    const existing = await params.tx.patient.findFirst({
+      where: {
+        tenantId: params.tenantId,
+        phoneIndex: params.phoneIndex,
+        erasedAt: null,
+        isActive: true,
+        mergedIntoId: null,
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+      select: { id: true, fullName: true },
+    });
+    if (existing) {
+      return { patientId: existing.id, fullName: existing.fullName, created: false };
+    }
+
+    const newId = randomUUID();
+    await params.tx.patient.create({
+      data: {
+        id: newId,
+        tenantId: params.tenantId,
+        fullName: cleanName,
+        phoneEncrypted: params.cipher.encrypt(PHONE, newId, normalizedPhone),
+        phoneIndex: params.phoneIndex,
+        phoneLast4: last4Of(normalizedPhone),
+        registrationSource: 'WHATSAPP',
+        isVerified: false,
+        verifiedAt: null,
+        verifiedBy: null,
+        isActive: true,
+      },
+    });
+    await params.tx.patientAccessLog.create({
+      data: {
+        tenantId: params.tenantId,
+        patientId: newId,
+        membershipId: null,
+        action: 'CREATE',
+      },
+    });
+    return { patientId: newId, fullName: cleanName, created: true };
+  }
+
+  async verify(ctx: ClinicContext, id: string, dto: VerifyPatientDto) {
+    const verified = dto.verified ?? true;
+    const cipher = await this.crypto.forTenant(ctx);
+    return this.db.tenant(ctx, async (tx) => {
+      await this.findActive(tx, ctx, id);
+      const row = await tx.patient.update({
+        where: { id, tenantId: ctx.tenantId },
+        data: {
+          isVerified: verified,
+          verifiedAt: verified ? new Date() : null,
+          verifiedBy: verified ? ctx.membershipId : null,
+        },
+      });
+      await this.log(tx, ctx, 'UPDATE', id);
+      await this.audit.record(tx, ctx, {
+        action: verified ? 'patient.verified' : 'patient.unverified',
+        entityType: 'patient',
+        entityId: id,
+        tenantId: ctx.tenantId,
+      });
+      const verifiedByName = verified ? ctx.name : null;
+      return { ...toPatient(row, cipher), verifiedByName, consents: await currentConsents(tx, ctx.tenantId, id) };
     });
   }
 
@@ -132,11 +278,124 @@ export class PatientsService {
         select: { id: true },
         orderBy: { id: 'asc' },
       });
+      const scopeWhere = await appointmentScopeOf(tx, ctx);
+      const now = new Date();
+      const [statusGroups, lastAppt, upcomingCount, noticeExists, verifier] = await Promise.all([
+        tx.appointment.groupBy({
+          by: ['status'],
+          where: { AND: [{ tenantId: ctx.tenantId, patientId: id }, scopeWhere] },
+          _count: { _all: true },
+        }),
+        tx.appointment.findFirst({
+          where: { AND: [{ tenantId: ctx.tenantId, patientId: id }, scopeWhere] },
+          orderBy: { startsAt: 'desc' },
+          select: { startsAt: true },
+        }),
+        tx.appointment.count({
+          where: { AND: [{ tenantId: ctx.tenantId, patientId: id, status: { in: OCCUPYING }, endsAt: { gt: now } }, scopeWhere] },
+        }),
+        tx.privacyNotice.findFirst({ where: { tenantId: ctx.tenantId }, select: { id: true } }),
+        row.verifiedBy
+          ? tx.membership.findFirst({ where: { id: row.verifiedBy, tenantId: ctx.tenantId }, select: { displayName: true } })
+          : Promise.resolve(null),
+      ]);
+      const byStatus = new Map(statusGroups.map((g) => [g.status, g._count._all]));
+      const totalAppointments = [...byStatus.values()].reduce((acc, n) => acc + n, 0);
       await this.log(tx, ctx, 'VIEW', id);
       return {
         ...toPatient(row, cipher),
+        verifiedByName: verifier?.displayName ?? null,
         mergedFromIds: mergedFrom.map((m) => m.id),
+        hasPublishedPrivacyNotice: Boolean(noticeExists),
+        appointmentStats: {
+          total: totalAppointments,
+          upcoming: upcomingCount,
+          pendingApproval: byStatus.get('PENDING_APPROVAL') ?? 0,
+          completed: byStatus.get('COMPLETED') ?? 0,
+          cancelled: (byStatus.get('CANCELLED') ?? 0) + (byStatus.get('REJECTED') ?? 0) + (byStatus.get('EXPIRED') ?? 0),
+          noShow: byStatus.get('NO_SHOW') ?? 0,
+          lastAppointmentAt: lastAppt?.startsAt ?? null,
+        },
         consents: await currentConsents(tx, ctx.tenantId, id),
+      };
+    });
+  }
+
+  async communications(ctx: ClinicContext, id: string, q: PageQuery) {
+    const cipher = await this.crypto.forTenant(ctx);
+    return this.db.tenant(ctx, async (tx) => {
+      await this.find(tx, ctx, id);
+      const patientIds = await consentScopeIds(tx, ctx.tenantId, id);
+      const [waTotal, waRows, deliveryRows] = await Promise.all([
+        tx.whatsappMessage.count({ where: { tenantId: ctx.tenantId, patientId: { in: patientIds } } }),
+        tx.whatsappMessage.findMany({
+          where: { tenantId: ctx.tenantId, patientId: { in: patientIds } },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          ...toSkipTake(q),
+          select: {
+            id: true,
+            conversationId: true,
+            direction: true,
+            messageType: true,
+            templateName: true,
+            phoneLast4: true,
+            summary: true,
+            bodyEncrypted: true,
+            senderMembershipId: true,
+            status: true,
+            errorMessage: true,
+            createdAt: true,
+          },
+        }),
+        tx.notificationDelivery.findMany({
+          where: { tenantId: ctx.tenantId, patientId: { in: patientIds } },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          take: 25,
+          select: {
+            id: true,
+            channel: true,
+            eventType: true,
+            template: { select: { code: true } },
+            status: true,
+            failureReason: true,
+            recipientMasked: true,
+            sentAt: true,
+            deliveredAt: true,
+            readAt: true,
+            createdAt: true,
+          },
+        }),
+      ]);
+      const senderIds = waRows.flatMap((r) => (r.senderMembershipId ? [r.senderMembershipId] : []));
+      const senders = senderIds.length > 0
+        ? await tx.membership.findMany({ where: { tenantId: ctx.tenantId, id: { in: senderIds } }, select: { id: true, displayName: true } })
+        : [];
+      const senderMap = new Map(senders.map((s) => [s.id, s.displayName]));
+      await this.log(tx, ctx, 'VIEW', id);
+      return {
+        whatsapp: toPage(
+          waRows.map((r) => ({
+            id: r.id,
+            conversationId: r.conversationId,
+            direction: r.direction,
+            messageType: r.messageType,
+            templateName: r.templateName,
+            phoneLast4: r.phoneLast4,
+            summary: r.summary,
+            body: r.bodyEncrypted ? safeDecrypt(cipher, WA_BODY, r.id, r.bodyEncrypted) : null,
+            senderName: r.senderMembershipId ? (senderMap.get(r.senderMembershipId) ?? 'Staff') : null,
+            status: r.status,
+            errorMessage: r.errorMessage,
+            createdAt: r.createdAt,
+          })),
+          waTotal,
+          q,
+        ),
+        notifications: deliveryRows.map(({ template, recipientMasked, ...d }) => ({
+          ...d,
+          templateCode: template?.code ?? null,
+          recipientLast4: recipientMasked ? recipientMasked.slice(-4) : null,
+        })),
       };
     });
   }
@@ -151,6 +410,7 @@ export class PatientsService {
           fullName: dto.fullName,
           isMinor: dto.isMinor,
           isActive: dto.isActive,
+          internalNotes: dto.internalNotes,
           ...profileData(dto),
           ...phoneData(cipher, id, dto.phone),
         },
@@ -444,6 +704,14 @@ function bucketFilter(
   }
 }
 
+const safeDecrypt = (cipher: TenantCipher, col: Parameters<TenantCipher['decrypt']>[0], id: string, value: Uint8Array): string | null => {
+  try {
+    return cipher.decrypt(col, id, value);
+  } catch {
+    return null;
+  }
+};
+
 const decryptPhone = (row: PatientRow, cipher: TenantCipher): string | null =>
   row.phoneEncrypted ? cipher.decrypt(PHONE, row.id, row.phoneEncrypted) : null;
 
@@ -462,11 +730,18 @@ function profileData(dto: Pick<CreatePatientDto, 'email' | 'dateOfBirth' | 'gend
 }
 
 function toPatient(row: PatientRow, cipher: TenantCipher, masked = false) {
-  const phone = decryptPhone(row, cipher);
+  const maskedDisplay = masked
+    ? (row.phoneLast4 ? `••••${row.phoneLast4}` : maskPhone(decryptPhone(row, cipher)))
+    : decryptPhone(row, cipher);
   return {
     id: row.id,
     fullName: row.fullName,
-    phone: masked ? maskPhone(phone) : phone,
+    phone: maskedDisplay,
+    phoneLast4: row.phoneLast4 ?? (row.phoneEncrypted ? last4Of(decryptPhone(row, cipher)) : null),
+    registrationSource: row.registrationSource,
+    isVerified: row.isVerified,
+    verifiedAt: row.verifiedAt,
+    ...(masked ? {} : { internalNotes: row.internalNotes }),
     email: row.email,
     dateOfBirth: row.dateOfBirth ? toDay(row.dateOfBirth) : null,
     gender: row.gender,
@@ -486,8 +761,12 @@ function phoneData(
   cipher: TenantCipher,
   id: string,
   phone: string | null | undefined,
-): { phoneEncrypted?: Uint8Array<ArrayBuffer> | null; phoneIndex?: string | null } {
+): { phoneEncrypted?: Uint8Array<ArrayBuffer> | null; phoneIndex?: string | null; phoneLast4?: string | null } {
   if (phone === undefined) return {};
-  if (phone === null) return { phoneEncrypted: null, phoneIndex: null };
-  return { phoneEncrypted: cipher.encrypt(PHONE, id, phone), phoneIndex: cipher.lookup(PHONE, phone) };
+  if (phone === null) return { phoneEncrypted: null, phoneIndex: null, phoneLast4: null };
+  return {
+    phoneEncrypted: cipher.encrypt(PHONE, id, phone),
+    phoneIndex: cipher.lookup(PHONE, phone),
+    phoneLast4: last4Of(phone),
+  };
 }

@@ -8,6 +8,7 @@ import { z } from 'zod'
 import { ConfirmButton, Empty, Filter, LinkDialog, Loaded, PageHeader, Pager, Panel, SearchBox, Status, type IssuedLink } from '@/components/common'
 import { CheckboxField, CheckboxGroup, FormError, SubmitButton, TextField } from '@/components/form'
 import { SidePanel } from '@/components/side-panel'
+import { Avatar } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { api, query } from '@/lib/api'
@@ -65,12 +66,15 @@ export function StaffPage() {
             <>
               <ul className="divide-y">
                 {data.items.map((s) => (
-                  <li key={s.id} className="flex flex-wrap items-start justify-between gap-3 px-5 py-4">
-                    <div className="min-w-0 basis-72 grow">
-                      <h2 className="flex flex-wrap items-center gap-2 text-lg font-semibold"><button type="button" onClick={() => setViewing(s)} className="cursor-pointer rounded text-left underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50">{s.displayName}</button> <Status value={s.status} /></h2>
-                      <p>{listRoles(s.roles)}{s.doctorProfile?.specialization && `, ${s.doctorProfile.specialization}`}</p>
-                      <p className="break-words text-muted-foreground">{[s.email, formatPhone(s.phone)].filter(Boolean).join(', ')}</p>
-                      {s.branches.length > 0 && <p className="text-muted-foreground">{s.branches.map((b) => b.name).join(', ')}</p>}
+                  <li key={s.id} className="flex flex-wrap items-start justify-between gap-3 px-5 py-4 transition-colors hover:bg-accent/35">
+                    <div className="flex min-w-0 basis-72 grow items-start gap-3.5">
+                      <Avatar name={s.displayName} size="lg" tone={s.roles.includes('CLINIC_ADMIN') ? 'navy' : s.roles.includes('DOCTOR') ? 'teal' : 'sage'} />
+                      <div className="min-w-0">
+                        <h2 className="flex flex-wrap items-center gap-2 font-heading text-base font-bold"><button type="button" onClick={() => setViewing(s)} className="cursor-pointer rounded text-left underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50">{s.displayName}</button> <Status value={s.status} /></h2>
+                        <p className="text-sm">{listRoles(s.roles)}{s.doctorProfile?.specialization && `, ${s.doctorProfile.specialization}`}</p>
+                        <p className="text-xs break-words text-muted-foreground">{[s.email, formatPhone(s.phone)].filter(Boolean).join(' · ')}</p>
+                        {s.branches.length > 0 && <p className="mt-0.5 text-xs text-muted-foreground">{s.branches.map((b) => b.name).join(', ')}</p>}
+                      </div>
                     </div>
                     {canManage && (
                       <div className="flex flex-wrap gap-2">

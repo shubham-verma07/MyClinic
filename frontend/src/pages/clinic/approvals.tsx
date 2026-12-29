@@ -1,5 +1,7 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { CalendarClock, Check, Eye, XCircle } from 'lucide-react'
+import { AlertTriangle, CalendarClock, Check, Eye, XCircle } from 'lucide-react'
+import { AnimatePresence } from 'motion/react'
+import * as m from 'motion/react-m'
 import { useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
@@ -14,6 +16,7 @@ import {
   APPOINTMENT_SOURCE_LABELS, createIdempotencyKey, formatExpiryCountdown, invalidateAppointments,
 } from '@/lib/appointments'
 import { formatClock, formatDateTime } from '@/lib/format'
+import { listItem } from '@/lib/motion'
 import { doctorNamesQuery } from '@/lib/schedule'
 import { useClinic } from '@/lib/session'
 import { branchesQuery } from '@/pages/clinic/branches'
@@ -38,6 +41,11 @@ export function ApprovalsPage() {
 
   const branches = useQuery(branchesQuery(clinic.id))
   const doctors = useQuery({ ...doctorNamesQuery(clinic.id), enabled: seesAllDoctors })
+  const privacyNotices = useQuery({
+    queryKey: ['clinic', clinic.id, 'privacy', 'notices'],
+    queryFn: () => api<{ id: string }[]>('/clinic/privacy/notices', { clinicId: clinic.id }),
+  })
+  const missingPrivacyNotice = privacyNotices.isSuccess && privacyNotices.data.length === 0
 
   const queue = useQuery({
     queryKey: ['clinic', clinic.id, 'appointments', 'pending-approval', doctorId, branchId, page],
@@ -85,7 +93,11 @@ export function ApprovalsPage() {
       })
       idempotencyKeysRef.current.delete(item.id)
       await invalidateAppointments(clinic.id)
-      toast.success(`Approved ${item.appointmentNumber}`)
+      if (missingPrivacyNotice) {
+        toast.warning(`Approved ${item.appointmentNumber}, but patient confirmation is skipped until a privacy notice is published.`)
+      } else {
+        toast.success(`Approved ${item.appointmentNumber}`)
+      }
     } catch (err) {
       const msg = appointmentErrorMessage(err)
       setRowErrors((prev) => ({ ...prev, [item.id]: msg }))
@@ -115,6 +127,22 @@ export function ApprovalsPage() {
           <Link to={`${base}/appointments`}>All appointments</Link>
         </Button>
       </PageHeader>
+
+      {missingPrivacyNotice && (
+        <div role="alert" className="mb-4 flex flex-wrap items-start justify-between gap-3 rounded-xl border border-amber-300/70 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-700/60 dark:bg-amber-950/30 dark:text-amber-100">
+          <div className="flex min-w-0 items-start gap-2.5">
+            <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-300" />
+            <p className="min-w-0">
+              No privacy notice is published for this clinic. Patients will <strong>not</strong> receive automated WhatsApp, email, or SMS confirmations after approval until an admin publishes one.
+            </p>
+          </div>
+          {clinic.can('clinic:update') && (
+            <Button asChild size="sm" variant="outline" className="shrink-0">
+              <Link to={`${base}/settings/privacy`}>Publish privacy notice</Link>
+            </Button>
+          )}
+        </div>
+      )}
 
       {(seesAllDoctors || Object.keys(branchOptions).length > 1) && (
         <div className="mb-4 flex flex-wrap gap-3">
@@ -155,6 +183,7 @@ export function ApprovalsPage() {
           ) : (
             <>
               <ul className="divide-y" aria-label="Pending approval queue">
+                <AnimatePresence initial={false}>
                 {data.items.map((item) => {
                   const countdown = formatExpiryCountdown(item.approvalExpiresAt, nowMs)
                   const expired = countdown?.expired ?? false
@@ -163,11 +192,12 @@ export function ApprovalsPage() {
                   const rowError = rowErrors[item.id]
 
                   return (
-                    <li
+                    <m.li
                       key={item.id}
+                      {...listItem}
                       className={cn(
-                        'grid gap-3 p-5',
-                        (urgent || expired) && 'bg-alert/25',
+                        'grid gap-3 border-l-4 border-l-transparent p-5 transition-colors hover:bg-accent/25',
+                        expired ? 'border-l-destructive bg-alert/25' : urgent ? 'border-l-waiting bg-pending/25' : 'border-l-primary/30',
                       )}
                     >
                       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -251,9 +281,10 @@ export function ApprovalsPage() {
                         </div>
                       </div>
                       {rowError && <InlineAlert>{rowError}</InlineAlert>}
-                    </li>
+                    </m.li>
                   )
                 })}
+                </AnimatePresence>
               </ul>
               <Pager data={data} onPage={setPage} />
             </>

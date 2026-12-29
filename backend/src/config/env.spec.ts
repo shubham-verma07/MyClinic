@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { validateEnv } from './env.js';
-import { buildGoogleCallbackUrl, buildGoogleWebhookUrl, buildWhatsappWebhookUrl, DEFAULT_WHATSAPP_WEBHOOK_PATH } from './urls.js';
+import { buildGoogleCallbackUrl, buildGoogleWebhookUrl, buildOpenWaWebhookUrl, buildWhatsappWebhookUrl, DEFAULT_OPENWA_WEBHOOK_PATH, DEFAULT_WHATSAPP_WEBHOOK_PATH } from './urls.js';
 
 const valid = {
   APP_DATABASE_URL: 'postgresql://u:p@db/x', REDIS_URL: 'redis://redis:6379',
@@ -68,6 +68,34 @@ describe('validateEnv', () => {
     expect(bad).toThrow(/WHATSAPP_ACCESS_TOKEN/);
     expect(() => validateEnv({ ...wa, WHATSAPP_API_VERSION: 'bad' })).toThrow(/WHATSAPP_API_VERSION/);
     expect(() => validateEnv({ ...wa, WHATSAPP_APP_SECRET: '' })).toThrow(/WHATSAPP_APP_SECRET/);
+  });
+
+  it('validates WHATSAPP_PROVIDER=openwa without requiring Meta credentials', () => {
+    const openwa = {
+      ...valid,
+      WHATSAPP_PROVIDER: 'openwa',
+      OPENWA_BASE_URL: 'http://openwa-gateway:2785',
+      OPENWA_API_KEY: 'openwa-secret-key-1234567890',
+      OPENWA_WEBHOOK_BASE_URL: 'http://backend:3000',
+      OPENWA_WEBHOOK_SECRET: 'webhook-hmac-secret-1234567890',
+    };
+    const parsed = validateEnv(openwa);
+    expect(parsed.WHATSAPP_PROVIDER).toBe('openwa');
+    expect(parsed.OPENWA_WEBHOOK_PATH).toBe(DEFAULT_OPENWA_WEBHOOK_PATH);
+    expect(parsed.WHATSAPP_ACCESS_TOKEN).toBeUndefined();
+    expect(buildOpenWaWebhookUrl({
+      appPublicUrl: 'http://localhost:8080',
+      openwaWebhookBaseUrl: 'http://backend:3000/',
+      openwaWebhookPath: '/api/v1/webhooks/openwa',
+    })).toBe('http://backend:3000/api/v1/webhooks/openwa');
+    expect(() => validateEnv({ ...openwa, OPENWA_API_KEY: 'short' })).toThrow(/OPENWA_API_KEY/);
+    expect(() => validateEnv({ ...openwa, OPENWA_WEBHOOK_SECRET: '' })).toThrow(/OPENWA_WEBHOOK_SECRET/);
+    expect(() => validateEnv({ ...openwa, OPENWA_API_KEY: 'super-secret-value-not-leaked' })).not.toThrow();
+    try {
+      validateEnv({ ...openwa, OPENWA_WEBHOOK_SECRET: 'short-leak' });
+    } catch (err) {
+      expect((err as Error).message).not.toContain('short-leak');
+    }
   });
 
   it('derives domain-independent URLs cleanly across localhost, ngrok, and production', () => {

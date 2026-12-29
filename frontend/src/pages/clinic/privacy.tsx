@@ -11,6 +11,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Tabs } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { api, ApiError, query } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
@@ -50,24 +51,17 @@ export function PrivacyPage() {
           </p>
         </div>
 
-        <div role="tablist" aria-label="Privacy sections" className="flex w-fit max-w-full flex-wrap gap-1 rounded-lg border bg-card p-1">
-          {([
-            ['erasure', 'Erasure requests'],
-            ['notices', 'Privacy notices'],
-            ['retention', 'Retention policy'],
-          ] as const).map(([key, label]) => (
-            <Button
-              key={key}
-              role="tab"
-              aria-selected={tab === key}
-              variant={tab === key ? 'default' : 'ghost'}
-              size="sm"
-              onClick={() => setTab(key)}
-            >
-              {label}
-            </Button>
-          ))}
-        </div>
+        <Tabs
+          value={tab}
+          onChange={setTab}
+          label="Privacy sections"
+          layoutGroup="privacy-admin"
+          items={[
+            { value: 'erasure', label: 'Erasure requests' },
+            { value: 'notices', label: 'Privacy notices' },
+            { value: 'retention', label: 'Retention policy' },
+          ]}
+        />
 
         {tab === 'erasure' && <ErasureRequestsTab clinicId={clinic.id} timeZone={clinic.timezone} />}
         {tab === 'notices' && <PrivacyNoticesTab clinicId={clinic.id} clinicSlug={clinic.slug} timeZone={clinic.timezone} />}

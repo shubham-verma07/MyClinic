@@ -113,6 +113,11 @@ export class TemplateQuery {
   @IsOptional()
   @IsEnum(TemplateApprovalStatus)
   approvalStatus?: TemplateApprovalStatus;
+
+  @ApiPropertyOptional({ enum: ['en', 'hi'] })
+  @IsOptional()
+  @IsIn(['en', 'hi'])
+  language?: string;
 }
 
 export class CreateTemplateDto {
@@ -134,10 +139,9 @@ export class CreateTemplateDto {
   @MaxLength(160)
   name!: string;
 
-  @ApiPropertyOptional({ example: 'en', default: 'en' })
+  @ApiPropertyOptional({ example: 'en', default: 'en', enum: ['en', 'hi'] })
   @IsOptional()
-  @IsString()
-  @MaxLength(10)
+  @IsIn(['en', 'hi'])
   language?: string;
 
   @ApiPropertyOptional()
@@ -205,6 +209,11 @@ export class UpdateTemplateDto {
   @IsOptional()
   @IsEnum(TemplateApprovalStatus)
   approvalStatus?: TemplateApprovalStatus;
+
+  @ApiPropertyOptional({ enum: ['en', 'hi'] })
+  @IsOptional()
+  @IsIn(['en', 'hi'])
+  language?: string;
 }
 
 export class ActivateTemplateDto {

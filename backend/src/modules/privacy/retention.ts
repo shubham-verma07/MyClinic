@@ -38,6 +38,7 @@ export async function eraseIdentity(tx: Tx, tenantId: string, patientId: string)
       fullName: 'Erased patient',
       phoneEncrypted: null,
       phoneIndex: null,
+      phoneLast4: null,
       email: null,
       dateOfBirth: null,
       gender: null,
@@ -45,8 +46,20 @@ export async function eraseIdentity(tx: Tx, tenantId: string, patientId: string)
       city: null,
       state: null,
       postalCode: null,
+      isVerified: false,
+      verifiedAt: null,
+      verifiedBy: null,
+      internalNotes: null,
       erasedAt: new Date(),
     },
   });
   await tx.consentRecord.updateMany({ where: { tenantId, patientId, guardianName: { not: null } }, data: { guardianName: null } });
+  await tx.whatsappMessage.updateMany({
+    where: { tenantId, patientId, bodyEncrypted: { not: null } },
+    data: { bodyEncrypted: null },
+  });
+  await tx.whatsappConversation.updateMany({
+    where: { tenantId, patientId },
+    data: { phoneEncrypted: null, phoneLast4: null, data: {}, lastMessagePreview: null },
+  });
 }

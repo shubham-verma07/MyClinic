@@ -3,11 +3,16 @@ import { Eye, Plus, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
-import { Chip, Empty, Filter, Loaded, PageHeader, Pager, Panel } from '@/components/common'
+import { Chip, Empty, Filter, Loaded, PageHeader, Pager, Panel, StatusBadge } from '@/components/common'
+import { MotionStagger, ViewCrossfade } from '@/components/motion-primitives'
+import { KpiCard } from '@/components/ui/kpi-card'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Tabs } from '@/components/ui/tabs'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
 import { api, query } from '@/lib/api'
@@ -16,11 +21,13 @@ import {
   ALLOWED_VARIABLES,
   APPROVAL_STATUS_LABELS,
   APPROVAL_STATUS_TONES,
+  CAMEL_TEMPLATE_VARIABLES,
   CHANNEL_LABELS,
   DELIVERY_STATUS_LABELS,
   DELIVERY_STATUS_TONES,
   formatEventLabel,
   formatQuietWindow,
+  LANGUAGE_LABELS,
   type NotificationChannel,
   type NotificationDeliveryItem,
   type NotificationDeliverySummary,
@@ -30,7 +37,6 @@ import {
 } from '@/lib/notifications'
 import { useClinic } from '@/lib/session'
 import type { Page } from '@/lib/types'
-import { cn } from '@/lib/utils'
 
 type AdminTab = 'rules' | 'templates' | 'deliveries' | 'providers'
 
@@ -38,6 +44,11 @@ const CHANNEL_FILTERS = {
   WHATSAPP: 'WhatsApp',
   EMAIL: 'Email',
   SMS: 'SMS',
+}
+
+const LANGUAGE_FILTERS = {
+  en: 'English',
+  hi: 'हिंदी (Hindi)',
 }
 
 const DELIVERY_STATUS_FILTERS = {
@@ -61,14 +72,16 @@ export function NotificationsAdminPage() {
   const [channelFilter, setChannelFilter] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   const [templateChannel, setTemplateChannel] = useState('')
+  const [templateLanguage, setTemplateLanguage] = useState('')
 
   const [previewData, setPreviewData] = useState<{ name: string; subject: string | null; text: string; channel: NotificationChannel; approvalStatus: string } | null>(null)
   const [editingTemplate, setEditingTemplate] = useState<NotificationTemplateItem | null>(null)
   const [tplDraft, setTplDraft] = useState({ name: '', subject: '', bodyText: '', whatsappTemplateName: '' })
   const [createTplOpen, setCreateTplOpen] = useState(false)
   const [newTpl, setNewTpl] = useState({
-    channel: 'EMAIL' as NotificationChannel,
+    channel: 'WHATSAPP' as NotificationChannel,
     eventType: 'appointment.confirmed',
+    language: 'en' as 'en' | 'hi',
     code: '',
     name: '',
     subject: '',
@@ -93,9 +106,12 @@ export function NotificationsAdminPage() {
   })
 
   const templates = useQuery({
-    queryKey: ['clinic', clinicId, 'notifications-admin', 'templates', templateChannel],
+    queryKey: ['clinic', clinicId, 'notifications-admin', 'templates', templateChannel, templateLanguage],
     enabled: tab === 'templates',
-    queryFn: () => api<NotificationTemplateItem[]>(`/notification-templates${query({ channel: templateChannel || undefined })}`, { clinicId }),
+    queryFn: () => api<NotificationTemplateItem[]>(
+      `/notification-templates${query({ channel: templateChannel || undefined, language: templateLanguage || undefined })}`,
+      { clinicId },
+    ),
   })
 
   const deliveries = useQuery({
@@ -162,6 +178,7 @@ export function NotificationsAdminPage() {
       body: {
         channel: newTpl.channel,
         eventType: newTpl.eventType,
+        language: newTpl.language,
         code: newTpl.code.trim(),
         name: newTpl.name.trim(),
         ...(newTpl.subject.trim() ? { subject: newTpl.subject.trim() } : {}),
@@ -262,40 +279,31 @@ export function NotificationsAdminPage() {
 
       <div className="grid min-w-0 gap-6">
         <Loaded query={summary}>
-          {(s) => {
-            const kpis = [
-              { label: 'Total sent', value: s.totalSent, tone: '' },
-              { label: 'Delivered', value: s.delivered, tone: 'text-ok-foreground' },
-              { label: 'Failed', value: s.failed, tone: s.failed > 0 ? 'text-destructive' : '' },
-              { label: 'Pending', value: s.pending, tone: '' },
-              { label: 'Delivery rate', value: `${s.deliveryRate}%`, tone: 'text-primary' },
-            ]
-            return (
-              <section aria-label="Notification delivery metrics" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-                {kpis.map((k) => (
-                  <div key={k.label} className="flex flex-col justify-between rounded-xl border bg-card p-4">
-                    <p className="text-xs text-muted-foreground">{k.label}</p>
-                    <p className={cn('mt-2 font-heading text-2xl font-bold tabular-nums', k.tone)}>{k.value}</p>
-                  </div>
-                ))}
-              </section>
-            )
-          }}
+          {(s) => (
+            <MotionStagger className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+              <KpiCard item={{ label: 'Total sent', value: s.totalSent }} />
+              <KpiCard item={{ label: 'Delivered', value: s.delivered, tone: 'primary' }} />
+              <KpiCard item={{ label: 'Failed', value: s.failed, tone: s.failed > 0 ? 'danger' : 'default' }} />
+              <KpiCard item={{ label: 'Pending', value: s.pending, tone: s.pending > 0 ? 'amber' : 'default' }} />
+              <KpiCard item={{ label: 'Delivery rate', value: `${s.deliveryRate}%`, tone: 'primary' }} />
+            </MotionStagger>
+          )}
         </Loaded>
 
-        <div role="tablist" aria-label="Notifications admin sections" className="flex w-fit max-w-full flex-wrap gap-1 rounded-lg border bg-card p-1">
-          {([
-            ['rules', 'Automation rules'],
-            ['templates', 'Templates'],
-            ['deliveries', 'Delivery logs'],
-            ['providers', 'Providers'],
-          ] as const).map(([key, label]) => (
-            <Button key={key} role="tab" aria-selected={tab === key} variant={tab === key ? 'default' : 'ghost'} size="sm" onClick={() => setTab(key)}>
-              {label}
-            </Button>
-          ))}
-        </div>
+        <Tabs
+          value={tab}
+          onChange={setTab}
+          label="Notifications admin sections"
+          layoutGroup="notifications-admin"
+          items={[
+            { value: 'rules', label: 'Automation rules' },
+            { value: 'templates', label: 'Templates' },
+            { value: 'deliveries', label: 'Delivery logs' },
+            { value: 'providers', label: 'Providers' },
+          ]}
+        />
 
+        <ViewCrossfade viewKey={tab}>
         {tab === 'rules' && (
           <Panel title="Event-condition-action rules" className="min-w-0">
             <Loaded query={rules}>
@@ -362,6 +370,7 @@ export function NotificationsAdminPage() {
             action={
               <div className="flex flex-wrap items-center gap-2">
                 <Filter label="Channel" all="All channels" options={CHANNEL_FILTERS} value={templateChannel} onChange={setTemplateChannel} />
+                <Filter label="Language" all="All languages" options={LANGUAGE_FILTERS} value={templateLanguage} onChange={setTemplateLanguage} />
                 <Button size="sm" onClick={() => setCreateTplOpen(true)}>
                   <Plus aria-hidden className="size-4" />
                   New template
@@ -379,6 +388,7 @@ export function NotificationsAdminPage() {
                       <TableRow>
                         <TableHead>Template</TableHead>
                         <TableHead>Channel</TableHead>
+                        <TableHead>Lang</TableHead>
                         <TableHead>Event</TableHead>
                         <TableHead>Approval</TableHead>
                         <TableHead>Active</TableHead>
@@ -393,6 +403,7 @@ export function NotificationsAdminPage() {
                             <div className="font-mono text-xs text-muted-foreground">{t.code}</div>
                           </TableCell>
                           <TableCell><Chip tone="bg-muted text-muted-foreground">{CHANNEL_LABELS[t.channel]}</Chip></TableCell>
+                          <TableCell><Chip tone="bg-secondary text-secondary-foreground">{LANGUAGE_LABELS[t.language] ?? t.language.toUpperCase()}</Chip></TableCell>
                           <TableCell className="text-sm">{formatEventLabel(t.eventType)}</TableCell>
                           <TableCell><Chip tone={APPROVAL_STATUS_TONES[t.approvalStatus]}>{APPROVAL_STATUS_LABELS[t.approvalStatus]}</Chip></TableCell>
                           <TableCell>{t.isActive ? 'Yes' : 'No'}</TableCell>
@@ -467,26 +478,35 @@ export function NotificationsAdminPage() {
                     <Table>
                       <TableHeader>
                         <TableRow>
-                          <TableHead>Time</TableHead>
+                          <TableHead>Patient</TableHead>
                           <TableHead>Appointment</TableHead>
+                          <TableHead>Type</TableHead>
                           <TableHead>Channel</TableHead>
-                          <TableHead>Recipient</TableHead>
+                          <TableHead>Lang</TableHead>
+                          <TableHead>Scheduled</TableHead>
+                          <TableHead>Sent</TableHead>
                           <TableHead>Status</TableHead>
                           <TableHead>Attempts</TableHead>
-                          <TableHead>Reason</TableHead>
+                          <TableHead>Failure reason</TableHead>
                           <TableHead className="text-right">Action</TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
                         {page.items.map((d) => (
                           <TableRow key={d.id}>
-                            <TableCell className="tabular-nums text-xs text-muted-foreground">{formatDateTime(d.createdAt, clinic.timezone)}</TableCell>
+                            <TableCell className="text-sm">
+                              <div className="font-medium">{d.patientName ?? '—'}</div>
+                              {d.recipientMasked && <div className="font-mono text-xs text-muted-foreground tabular-nums">{d.recipientMasked}</div>}
+                            </TableCell>
                             <TableCell className="font-mono text-xs">{d.appointmentNumber ?? '—'}</TableCell>
+                            <TableCell className="text-sm">{formatEventLabel(d.eventType)}</TableCell>
                             <TableCell>{CHANNEL_LABELS[d.channel]}</TableCell>
-                            <TableCell className="text-sm text-muted-foreground">{d.recipientMasked ?? '—'}</TableCell>
+                            <TableCell className="text-xs font-medium uppercase">{d.language ?? 'en'}</TableCell>
+                            <TableCell className="whitespace-nowrap tabular-nums text-xs text-muted-foreground">{formatDateTime(d.scheduledFor, clinic.timezone)}</TableCell>
+                            <TableCell className="whitespace-nowrap tabular-nums text-xs text-muted-foreground">{d.sentAt ? formatDateTime(d.sentAt, clinic.timezone) : d.acceptedAt ? formatDateTime(d.acceptedAt, clinic.timezone) : '—'}</TableCell>
                             <TableCell><Chip tone={DELIVERY_STATUS_TONES[d.status]}>{DELIVERY_STATUS_LABELS[d.status]}</Chip></TableCell>
                             <TableCell className="tabular-nums">{d.attemptCount}/{d.maxAttempts}</TableCell>
-                            <TableCell className="max-w-xs truncate text-sm text-muted-foreground">{d.failureReason ?? '—'}</TableCell>
+                            <TableCell className="max-w-xs break-words text-sm text-muted-foreground">{d.failureReason ?? '—'}</TableCell>
                             <TableCell className="text-right">
                               {d.status === 'FAILED' && (
                                 <Button size="sm" variant="outline" disabled={retryDelivery.isPending} onClick={() => retryDelivery.mutate(d.id)}>
@@ -514,12 +534,34 @@ export function NotificationsAdminPage() {
               const sms = data.providers.find((p) => p.channel === 'SMS')
               return (
                 <div className="grid gap-4 md:grid-cols-3">
-                  <Panel title="WhatsApp Cloud API" className="min-w-0">
-                    <p className="text-sm text-muted-foreground">
-                      Status: <span className="font-medium text-foreground">{data.whatsapp?.status ?? 'NOT CONNECTED'}</span>
+                  <Panel title="WhatsApp Provider" className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StatusBadge tone={data.whatsapp?.status === 'CONNECTED' ? 'good' : data.whatsapp?.status === 'ERROR' ? 'alert' : 'waiting'}>
+                        {data.whatsappActiveProvider === 'openwa'
+                          ? 'OpenWA (active)'
+                          : data.whatsappActiveProvider === 'meta'
+                            ? 'Meta Cloud API'
+                            : 'Disabled'}
+                      </StatusBadge>
+                      <span className="text-xs font-medium text-muted-foreground">{data.whatsapp?.status ?? 'DISCONNECTED'}</span>
+                    </div>
+                    <p className="mt-2 text-sm text-muted-foreground">
+                      {data.whatsappActiveProvider === 'openwa'
+                        ? 'Self-hosted OpenWA gateway with QR pairing and HMAC-signed webhooks.'
+                        : data.whatsappActiveProvider === 'meta'
+                          ? 'Official Meta WhatsApp Business Cloud API.'
+                          : 'No WhatsApp provider is currently active.'}
                     </p>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      Managed via the existing Phase 4 Meta Business Cloud API integration.
+                    {data.whatsapp?.lastWebhookAt && (
+                      <p className="mt-1 text-xs text-muted-foreground tabular-nums">
+                        Last webhook: {formatDateTime(data.whatsapp.lastWebhookAt, clinic.timezone)}
+                      </p>
+                    )}
+                    {data.whatsapp?.lastError && (
+                      <p className="mt-1 text-xs text-destructive">{data.whatsapp.lastError}</p>
+                    )}
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      Meta Cloud API: <span className="font-medium">Not configured / Coming later</span>
                     </p>
                     <Button asChild size="sm" variant="outline" className="mt-4">
                       <Link to={`/c/${clinicId}/integrations/whatsapp`}>Manage WhatsApp</Link>
@@ -551,6 +593,7 @@ export function NotificationsAdminPage() {
             }}
           </Loaded>
         )}
+        </ViewCrossfade>
       </div>
 
       {/* Preview Dialog */}
@@ -579,8 +622,20 @@ export function NotificationsAdminPage() {
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Edit template</DialogTitle>
-            <DialogDescription>Allowed variables: {ALLOWED_VARIABLES.map((v) => `{{${v}}}`).join(', ')}</DialogDescription>
+            <DialogDescription>Click a variable to insert. Allowed: {ALLOWED_VARIABLES.map((v) => `{{${v}}}`).join(', ')} (or camelCase).</DialogDescription>
           </DialogHeader>
+          <div className="flex flex-wrap gap-1.5">
+            {CAMEL_TEMPLATE_VARIABLES.map((v) => (
+              <button
+                key={v}
+                type="button"
+                onClick={() => setTplDraft((prev) => ({ ...prev, bodyText: `${prev.bodyText}{{${v}}}` }))}
+                className="rounded border bg-muted px-2 py-0.5 font-mono text-xs text-foreground transition-colors hover:bg-accent"
+              >
+                {`{{${v}}}`}
+              </button>
+            ))}
+          </div>
           <div className="grid gap-3">
             <div className="grid gap-1.5">
               <Label htmlFor="tpl-edit-name">Name</Label>
@@ -618,14 +673,27 @@ export function NotificationsAdminPage() {
             <DialogDescription>Scripts and unknown variables are rejected automatically.</DialogDescription>
           </DialogHeader>
           <div className="grid gap-3">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-3 gap-3">
               <div className="grid gap-1.5">
                 <Label htmlFor="tpl-new-channel">Channel</Label>
-                <select id="tpl-new-channel" className="h-9 rounded-md border bg-background px-3 text-sm" value={newTpl.channel} onChange={(e) => setNewTpl({ ...newTpl, channel: e.target.value as NotificationChannel })}>
-                  <option value="EMAIL">Email</option>
-                  <option value="SMS">SMS</option>
-                  <option value="WHATSAPP">WhatsApp</option>
-                </select>
+                <Select value={newTpl.channel} onValueChange={(v) => setNewTpl({ ...newTpl, channel: v as NotificationChannel })}>
+                  <SelectTrigger id="tpl-new-channel"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="EMAIL">Email</SelectItem>
+                    <SelectItem value="SMS">SMS</SelectItem>
+                    <SelectItem value="WHATSAPP">WhatsApp</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="tpl-new-lang">Language</Label>
+                <Select value={newTpl.language} onValueChange={(v) => setNewTpl({ ...newTpl, language: v as 'en' | 'hi' })}>
+                  <SelectTrigger id="tpl-new-lang"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="en">English (en)</SelectItem>
+                    <SelectItem value="hi">हिंदी (hi)</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
               <div className="grid gap-1.5">
                 <Label htmlFor="tpl-new-code">Code</Label>
@@ -684,11 +752,14 @@ export function NotificationsAdminPage() {
             </div>
             <div className="grid gap-1.5">
               <Label htmlFor="smtp-security">Security</Label>
-              <select id="smtp-security" className="h-9 rounded-md border bg-background px-3 text-sm" value={emailForm.smtpSecurity} onChange={(e) => setEmailForm({ ...emailForm, smtpSecurity: e.target.value })}>
-                <option value="starttls">STARTTLS (port 587)</option>
-                <option value="tls">TLS (port 465)</option>
-                <option value="none">None (test only)</option>
-              </select>
+              <Select value={emailForm.smtpSecurity} onValueChange={(v) => setEmailForm({ ...emailForm, smtpSecurity: v })}>
+                <SelectTrigger id="smtp-security"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="starttls">STARTTLS (port 587)</SelectItem>
+                  <SelectItem value="tls">TLS (port 465)</SelectItem>
+                  <SelectItem value="none">None (test only)</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
             <div className="grid gap-1.5">
               <Label htmlFor="smtp-from">From email</Label>
@@ -704,9 +775,9 @@ export function NotificationsAdminPage() {
                 <Input id="smtp-pass" type="password" value={emailForm.smtpPassword} onChange={(e) => setEmailForm({ ...emailForm, smtpPassword: e.target.value })} />
               </div>
             </div>
-            <label className="flex items-center gap-2 text-sm text-muted-foreground">
-              <input type="checkbox" checked={emailForm.rotateWebhookSecret} onChange={(e) => setEmailForm({ ...emailForm, rotateWebhookSecret: e.target.checked })} />
-              Rotate webhook signing secret
+            <label className="flex cursor-pointer items-center gap-2.5 text-sm text-muted-foreground">
+              <Checkbox checked={emailForm.rotateWebhookSecret} onCheckedChange={(v) => setEmailForm({ ...emailForm, rotateWebhookSecret: v === true })} />
+              <span>Rotate webhook signing secret</span>
             </label>
           </div>
           <DialogFooter>
@@ -742,9 +813,9 @@ export function NotificationsAdminPage() {
                 <Input id="sms-dlt" value={smsForm.dltEntityId} onChange={(e) => setSmsForm({ ...smsForm, dltEntityId: e.target.value })} />
               </div>
             </div>
-            <label className="flex items-center gap-2 text-sm text-muted-foreground">
-              <input type="checkbox" checked={smsForm.rotateWebhookSecret} onChange={(e) => setSmsForm({ ...smsForm, rotateWebhookSecret: e.target.checked })} />
-              Rotate webhook signing secret
+            <label className="flex cursor-pointer items-center gap-2.5 text-sm text-muted-foreground">
+              <Checkbox checked={smsForm.rotateWebhookSecret} onCheckedChange={(v) => setSmsForm({ ...smsForm, rotateWebhookSecret: v === true })} />
+              <span>Rotate webhook signing secret</span>
             </label>
           </div>
           <DialogFooter>

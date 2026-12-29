@@ -57,12 +57,22 @@ function matchesConditions(
   return true;
 }
 
-function formatLocalDate(instant: Date, timezone: string): string {
-  return new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: timezone }).format(instant);
+function normalizeSupportedLanguage(raw: string | null | undefined): 'en' | 'hi' | null {
+  if (!raw) return null;
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'hi' || lower.startsWith('hi-') || lower.startsWith('hi_')) return 'hi';
+  if (lower === 'en' || lower.startsWith('en-') || lower.startsWith('en_')) return 'en';
+  return null;
 }
 
-function formatLocalTime(instant: Date, timezone: string): string {
-  return new Intl.DateTimeFormat('en-IN', { timeStyle: 'short', timeZone: timezone }).format(instant);
+function formatLocalDate(instant: Date, timezone: string, language: 'en' | 'hi' = 'en'): string {
+  const locale = language === 'hi' ? 'hi-IN' : 'en-IN';
+  return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: timezone }).format(instant);
+}
+
+function formatLocalTime(instant: Date, timezone: string, language: 'en' | 'hi' = 'en'): string {
+  const locale = language === 'hi' ? 'hi-IN' : 'en-IN';
+  return new Intl.DateTimeFormat(locale, { timeStyle: 'short', timeZone: timezone }).format(instant);
 }
 
 function reminderEventTypeOf(kind: ReminderKind): NotificationEventType {
@@ -98,7 +108,7 @@ export class AutomationService {
     private readonly whatsappAdapter: WhatsappNotificationAdapter,
   ) {}
 
-  /** Idempotently seeds default automation rules and templates for a clinic when none exist yet. */
+  /** Idempotently seeds default automation rules and missing default templates (including HI) for a clinic. */
   async ensureDefaults(tx: Tx, tenantId: string): Promise<void> {
     const ruleCount = await tx.notificationRule.count({ where: { tenantId } });
     if (ruleCount === 0) {
@@ -120,10 +130,17 @@ export class AutomationService {
       });
     }
 
-    const templateCount = await tx.notificationTemplate.count({ where: { tenantId } });
-    if (templateCount === 0) {
+    const existingTemplates = await tx.notificationTemplate.findMany({
+      where: { tenantId },
+      select: { channel: true, code: true, language: true },
+    });
+    const existingKeys = new Set(existingTemplates.map((t) => `${t.channel}:${t.code}:${t.language}`));
+    const missingTemplates = DEFAULT_NOTIFICATION_TEMPLATES.filter(
+      (t) => !existingKeys.has(`${t.channel}:${t.code}:${t.language}`),
+    );
+    if (missingTemplates.length > 0) {
       await tx.notificationTemplate.createMany({
-        data: DEFAULT_NOTIFICATION_TEMPLATES.map((t) => ({
+        data: missingTemplates.map((t) => ({
           tenantId,
           channel: t.channel,
           eventType: t.eventType,
@@ -388,9 +405,10 @@ export class AutomationService {
                 : now;
 
               const templateCode = action.templateCode ?? rule.templateCode ?? null;
+              const language = await this.resolvePatientLanguage(tx, tenantId, appt.patientId);
               for (const channel of action.channels) {
                 if (channel === 'IN_APP') continue;
-                const template = await this.findTemplate(tx, tenantId, channel, eventType, templateCode);
+                const template = await this.findTemplate(tx, tenantId, channel, eventType, templateCode, language);
                 const idempotencyKey = `${job.dedupeKey}:pat:${rule.id}:${channel}`.slice(0, 180);
                 const existing = await tx.notificationDelivery.findUnique({
                   where: { tenantId_idempotencyKey: { tenantId, idempotencyKey } },
@@ -406,6 +424,7 @@ export class AutomationService {
                     templateId: template?.id ?? null,
                     channel,
                     eventType,
+                    language: template?.language ?? language,
                     recipientType: 'PATIENT',
                     status: 'QUEUED',
                     scheduledFor,
@@ -495,9 +514,18 @@ export class AutomationService {
         }
 
         const eventType = reminderEventTypeOf(rem.kind);
-        for (const channel of rem.channels) {
+        const language = await this.resolvePatientLanguage(tx, tenantId, rem.patient_id);
+        // @prisma/adapter-pg returns Postgres enum arrays from $queryRaw as "{WHATSAPP,EMAIL}" strings.
+        const channelList: NotificationChannel[] = Array.isArray(rem.channels)
+          ? rem.channels
+          : String(rem.channels ?? '')
+              .replace(/^\{|\}$/g, '')
+              .split(',')
+              .map((c) => c.trim())
+              .filter(Boolean) as NotificationChannel[];
+        for (const channel of channelList) {
           if (channel === 'IN_APP') continue;
-          const template = await this.findTemplate(tx, tenantId, channel, eventType, rem.template_code);
+          const template = await this.findTemplate(tx, tenantId, channel, eventType, rem.template_code, language);
           const idempotencyKey = `rem:${rem.id}:${channel}`.slice(0, 180);
           const existing = await tx.notificationDelivery.findUnique({
             where: { tenantId_idempotencyKey: { tenantId, idempotencyKey } },
@@ -513,6 +541,7 @@ export class AutomationService {
               templateId: template?.id ?? null,
               channel,
               eventType,
+              language: template?.language ?? language,
               recipientType: 'PATIENT',
               status: 'QUEUED',
               scheduledFor: now,
@@ -684,13 +713,26 @@ export class AutomationService {
         where: { id: tenantId },
         select: { name: true, timezone: true, addressLine: true, city: true, state: true },
       });
-      const template = row.template ?? (await this.findTemplate(tx, tenantId, row.channel, row.eventType, null));
+      await this.ensureDefaults(tx, tenantId);
+      const patientLanguage = await this.resolvePatientLanguage(tx, tenantId, row.patientId);
+      const localizedTemplate = row.template?.isActive && row.template.language === patientLanguage
+        ? row.template
+        : await this.findTemplate(tx, tenantId, row.channel, row.eventType, row.template?.code ?? null, patientLanguage);
+      const template = localizedTemplate ?? row.template;
       if (!template || !template.isActive) {
         await tx.notificationDelivery.update({
           where: { id: row.id },
           data: { status: 'SKIPPED', lockedAt: null, failureCode: 'TEMPLATE_UNAVAILABLE', failureReason: `No active ${row.channel} template for ${row.eventType}.` },
         });
         return { skip: true as const, status: 'SKIPPED' };
+      }
+
+      const effectiveLanguage: 'en' | 'hi' = normalizeSupportedLanguage(template.language) ?? 'en';
+      if (row.language !== effectiveLanguage || row.templateId !== template.id) {
+        await tx.notificationDelivery.update({
+          where: { id: row.id },
+          data: { language: effectiveLanguage, templateId: template.id },
+        });
       }
 
       const timezone = clinic?.timezone ?? 'Asia/Kolkata';
@@ -705,8 +747,8 @@ export class AutomationService {
         clinic_name: clinic?.name ?? 'Clinic',
         branch_name: appt?.branch.name ?? '',
         appointment_number: appt?.appointmentNumber ?? '',
-        appointment_date: appt ? formatLocalDate(appt.startsAt, timezone) : '',
-        appointment_time: appt ? formatLocalTime(appt.startsAt, timezone) : '',
+        appointment_date: appt ? formatLocalDate(appt.startsAt, timezone, effectiveLanguage) : '',
+        appointment_time: appt ? formatLocalTime(appt.startsAt, timezone, effectiveLanguage) : '',
         clinic_address: addressParts.join(', '),
       };
       const phone = patient.phoneEncrypted ? cipher.decrypt('patients.phone_encrypted', patient.id, patient.phoneEncrypted) : null;
@@ -775,12 +817,14 @@ export class AutomationService {
           const val = vars[v as keyof TemplateVariableMap];
           if (val !== undefined) waVars[v] = val;
         }
+        const rendered = renderTemplate({ bodyText: template.bodyText }, vars);
         result = await this.whatsappAdapter.send({
           tenantId,
           patientId: row.patientId ?? undefined,
           appointmentId: row.appointmentId ?? undefined,
           to: phone,
           templateName: template.whatsappTemplateName,
+          renderedBodyText: rendered.text,
           templateApprovalStatus: template.approvalStatus,
           variables: waVars,
           idempotencyKey: row.idempotencyKey,
@@ -836,28 +880,73 @@ export class AutomationService {
     return retryable;
   }
 
-  private async findTemplate(tx: Tx, tenantId: string, channel: NotificationChannel, eventType: string, preferredCode: string | null) {
-    if (preferredCode) {
-      const approved = await tx.notificationTemplate.findFirst({
-        where: { tenantId, channel, code: preferredCode, isActive: true, approvalStatus: 'APPROVED' },
+  /**
+   * Resolves a patient's preferred communication language strictly from explicit choices:
+   * patient NotificationPreference.locale -> Patient.preferredLanguage -> latest WhatsappConversation.language
+   * -> WhatsappAccount.defaultLanguage -> 'en'. Never infers language from name or WhatsApp pushName.
+   */
+  private async resolvePatientLanguage(tx: Tx, tenantId: string, patientId: string): Promise<'en' | 'hi'> {
+    const [pref, patient, conversation, account] = await Promise.all([
+      tx.notificationPreference.findFirst({
+        where: { tenantId, subjectType: 'PATIENT', patientId },
+        select: { locale: true },
+      }),
+      tx.patient.findFirst({
+        where: { id: patientId, tenantId },
+        select: { preferredLanguage: true },
+      }),
+      tx.whatsappConversation.findFirst({
+        where: { tenantId, patientId, language: { not: null } },
+        orderBy: [{ updatedAt: 'desc' }],
+        select: { language: true },
+      }),
+      tx.whatsappAccount.findFirst({
+        where: { tenantId },
+        orderBy: [{ createdAt: 'asc' }],
+        select: { defaultLanguage: true },
+      }),
+    ]);
+    return normalizeSupportedLanguage(patient?.preferredLanguage)
+      ?? normalizeSupportedLanguage(conversation?.language)
+      ?? normalizeSupportedLanguage(pref?.locale)
+      ?? normalizeSupportedLanguage(account?.defaultLanguage)
+      ?? 'en';
+  }
+
+  private async findTemplate(
+    tx: Tx,
+    tenantId: string,
+    channel: NotificationChannel,
+    eventType: string,
+    preferredCode: string | null,
+    language: 'en' | 'hi' = 'en',
+  ) {
+    const languages: string[] = language === 'en' ? ['en'] : [language, 'en'];
+    for (const lang of languages) {
+      if (preferredCode) {
+        const approved = await tx.notificationTemplate.findFirst({
+          where: { tenantId, channel, code: preferredCode, language: lang, isActive: true, approvalStatus: 'APPROVED' },
+          orderBy: [{ updatedAt: 'desc' }],
+        });
+        if (approved) return approved;
+        const byCode = await tx.notificationTemplate.findFirst({
+          where: { tenantId, channel, code: preferredCode, language: lang, isActive: true },
+          orderBy: [{ updatedAt: 'desc' }],
+        });
+        if (byCode) return byCode;
+      }
+      const approvedEvent = await tx.notificationTemplate.findFirst({
+        where: { tenantId, channel, eventType, language: lang, isActive: true, approvalStatus: 'APPROVED' },
         orderBy: [{ updatedAt: 'desc' }],
       });
-      if (approved) return approved;
-      const byCode = await tx.notificationTemplate.findFirst({
-        where: { tenantId, channel, code: preferredCode, isActive: true },
+      if (approvedEvent) return approvedEvent;
+      const byEvent = await tx.notificationTemplate.findFirst({
+        where: { tenantId, channel, eventType, language: lang, isActive: true },
         orderBy: [{ updatedAt: 'desc' }],
       });
-      if (byCode) return byCode;
+      if (byEvent) return byEvent;
     }
-    const approvedEvent = await tx.notificationTemplate.findFirst({
-      where: { tenantId, channel, eventType, isActive: true, approvalStatus: 'APPROVED' },
-      orderBy: [{ updatedAt: 'desc' }],
-    });
-    if (approvedEvent) return approvedEvent;
-    return tx.notificationTemplate.findFirst({
-      where: { tenantId, channel, eventType, isActive: true },
-      orderBy: [{ updatedAt: 'desc' }],
-    });
+    return null;
   }
 
   private async isUserInAppEnabled(tx: Tx, tenantId: string, userId: string): Promise<boolean> {

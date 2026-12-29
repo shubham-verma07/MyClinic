@@ -7,7 +7,7 @@ import {
 import { PageQuery } from '../../common/pagination.js';
 import { IfPresent, NullablePhone, NullableText, PatchText, RequiredText } from '../../common/validators.js';
 import {
-  ConsentAction, ConsentGiver, ConsentMethod, ConsentPurpose, ErasureStatus, PatientGender,
+  ConsentAction, ConsentGiver, ConsentMethod, ConsentPurpose, ErasureStatus, PatientGender, PatientRegistrationSource,
 } from '../../generated/prisma/enums.js';
 
 const hasValue = (_o: unknown, v: unknown) => v !== undefined && v !== null;
@@ -62,6 +62,14 @@ export class PatientQuery extends PageQuery {
   @ApiPropertyOptional({ type: Boolean })
   @IsOptional() @Transform(parseQueryBool) @IsBoolean()
   isActive?: boolean;
+
+  @ApiPropertyOptional({ enum: PatientRegistrationSource })
+  @IsOptional() @IsIn(Object.values(PatientRegistrationSource))
+  registrationSource?: PatientRegistrationSource;
+
+  @ApiPropertyOptional({ type: Boolean })
+  @IsOptional() @Transform(parseQueryBool) @IsBoolean()
+  isVerified?: boolean;
 }
 
 export class PatientSearchQuery {
@@ -85,6 +93,9 @@ export class CreatePatientDto {
   @NullableText(100) state?: string | null;
   @NullableText(12) postalCode?: string | null;
   @ApiPropertyOptional() @IfPresent() @IsBoolean() isMinor?: boolean;
+  @ApiPropertyOptional({ description: 'Whether staff verified identity at registration (defaults to true for manual desk registration)' })
+  @IfPresent() @IsBoolean() isVerified?: boolean;
+  @NullableText(2000) internalNotes?: string | null;
   @ApiPropertyOptional({ default: false, description: 'Allow registering even when another active patient has the same phone number' })
   @IfPresent() @IsBoolean() allowDuplicatePhone?: boolean;
 }
@@ -99,8 +110,15 @@ export class UpdatePatientDto {
   @NullableText(100) city?: string | null;
   @NullableText(100) state?: string | null;
   @NullableText(12) postalCode?: string | null;
+  @NullableText(2000) internalNotes?: string | null;
   @ApiPropertyOptional() @IfPresent() @IsBoolean() isMinor?: boolean;
   @ApiPropertyOptional() @IfPresent() @IsBoolean() isActive?: boolean;
+}
+
+export class VerifyPatientDto {
+  @ApiPropertyOptional({ default: true })
+  @IfPresent() @IsBoolean()
+  verified?: boolean;
 }
 
 export const PATIENT_APPOINTMENT_BUCKETS = ['upcoming', 'history', 'cancelled', 'all'] as const;

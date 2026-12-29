@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Tabs } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { api, query } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
@@ -147,18 +148,18 @@ export function GoogleCalendarAdminPage() {
                 </span>
               </p>
 
-              <div role="tablist" aria-label="Google Calendar views" className="flex max-w-full flex-wrap gap-1 rounded-lg border bg-card p-1 w-fit">
-                {([
-                  ['doctors', 'Doctors'],
-                  ['conflicts', `Conflicts (${s.openConflicts})`],
-                  ['jobs', 'Sync jobs'],
-                  ['logs', 'Sync history'],
-                ] as const).map(([key, label]) => (
-                  <Button key={key} role="tab" aria-selected={tab === key} variant={tab === key ? 'default' : 'ghost'} size="sm" onClick={() => setTab(key)}>
-                    {label}
-                  </Button>
-                ))}
-              </div>
+              <Tabs
+                value={tab}
+                onChange={setTab}
+                label="Google Calendar views"
+                layoutGroup="gcal-admin"
+                items={[
+                  { value: 'doctors', label: 'Doctors' },
+                  { value: 'conflicts', label: 'Conflicts', count: s.openConflicts },
+                  { value: 'jobs', label: 'Sync jobs' },
+                  { value: 'logs', label: 'Sync history' },
+                ]}
+              />
 
               {tab === 'doctors' && (
                 <Panel title="Doctor connections" className="min-w-0" action={<Filter label="Sync status" all="All statuses" options={SYNC_FILTER_OPTIONS} value={syncFilter} onChange={setSyncFilter} />}>

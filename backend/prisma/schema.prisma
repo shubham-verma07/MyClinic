@@ -425,6 +425,13 @@ enum PatientGender {
   PREFER_NOT_TO_SAY
 }
 
+enum PatientRegistrationSource {
+  MANUAL
+  WHATSAPP
+  ONLINE
+  IMPORT
+}
+
 enum NotificationStatus {
   PENDING
   PROCESSING
@@ -469,7 +476,16 @@ model Patient {
   /// AES-256-GCM, see src/crypto. Never select this into an API response undecrypted.
   phoneEncrypted Bytes?         @map("phone_encrypted")
   /// Keyed hash of the normalized number: allows exact lookup without storing it readable.
-  phoneIndex     String?        @map("phone_index") @db.Char(64)
+  phoneIndex         String?                   @map("phone_index") @db.Char(64)
+  /// Last 4 digits only, for masked display in list views without decrypting phone_encrypted.
+  phoneLast4         String?                   @map("phone_last4") @db.VarChar(4)
+  registrationSource PatientRegistrationSource @default(MANUAL) @map("registration_source")
+  preferredLanguage  String?                   @map("preferred_language") @db.VarChar(5)
+  isVerified         Boolean                   @default(false) @map("is_verified")
+  verifiedAt         DateTime?                 @map("verified_at") @db.Timestamptz(3)
+  verifiedBy         String?                   @map("verified_by") @db.Uuid
+  /// Administrative-only notes (never clinical records).
+  internalNotes      String?                   @map("internal_notes") @db.VarChar(2000)
   /// Always stored lower-case (enforced by a CHECK constraint).
   email          String?        @db.VarChar(254)
   dateOfBirth    DateTime?      @map("date_of_birth") @db.Date
@@ -500,6 +516,9 @@ model Patient {
   @@index([tenantId, phoneIndex])
   @@index([tenantId, fullName])
   @@index([tenantId, mergedIntoId])
+  @@index([tenantId, registrationSource])
+  @@index([tenantId, isVerified])
+  @@index([tenantId, createdAt])
   @@map("patients")
 }
 
@@ -557,24 +576,33 @@ model Appointment {
 
 model WhatsappAccount {
   id                   String            @id @default(uuid(7)) @db.Uuid
-  tenantId             String            @map("tenant_id") @db.Uuid
-  wabaId               String            @map("waba_id") @db.VarChar(64)
+  tenantId               String            @map("tenant_id") @db.Uuid
+  provider               String            @default("meta") @db.VarChar(24)
+  wabaId                 String            @map("waba_id") @db.VarChar(64)
   /// Globally unique: inbound webhooks are routed to a clinic by this value.
-  phoneNumberId        String            @unique @map("phone_number_id") @db.VarChar(64)
-  displayPhone         String            @map("display_phone") @db.VarChar(20)
-  accessTokenEncrypted Bytes?            @map("access_token_encrypted")
-  appSecretEncrypted   Bytes?            @map("app_secret_encrypted")
-  verifyTokenHash      String?           @map("verify_token_hash") @db.Char(64)
-  encryptionKeyVersion Int?              @map("encryption_key_version")
-  apiVersion           String            @default("v22.0") @map("api_version") @db.VarChar(20)
-  webhookVerifiedAt    DateTime?         @map("webhook_verified_at") @db.Timestamptz(3)
-  lastMessageAt        DateTime?         @map("last_message_at") @db.Timestamptz(3)
-  lastError            String?           @map("last_error") @db.VarChar(500)
-  connectedAt          DateTime?         @map("connected_at") @db.Timestamptz(3)
-  disconnectedAt       DateTime?         @map("disconnected_at") @db.Timestamptz(3)
-  status               IntegrationStatus @default(PENDING)
-  createdAt            DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt            DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  phoneNumberId          String            @unique @map("phone_number_id") @db.VarChar(64)
+  displayPhone           String            @map("display_phone") @db.VarChar(20)
+  openwaSessionId        String?           @map("openwa_session_id") @db.VarChar(100)
+  openwaSessionName      String?           @map("openwa_session_name") @db.VarChar(80)
+  openwaWebhookId        String?           @map("openwa_webhook_id") @db.VarChar(100)
+  accessTokenEncrypted   Bytes?            @map("access_token_encrypted")
+  appSecretEncrypted     Bytes?            @map("app_secret_encrypted")
+  webhookSecretEncrypted Bytes?            @map("webhook_secret_encrypted")
+  verifyTokenHash        String?           @map("verify_token_hash") @db.Char(64)
+  encryptionKeyVersion   Int?              @map("encryption_key_version")
+  apiVersion             String            @default("v22.0") @map("api_version") @db.VarChar(20)
+  webhookVerifiedAt      DateTime?         @map("webhook_verified_at") @db.Timestamptz(3)
+  lastWebhookAt          DateTime?         @map("last_webhook_at") @db.Timestamptz(3)
+  lastWebhookError       String?           @map("last_webhook_error") @db.VarChar(500)
+  lastMessageAt          DateTime?         @map("last_message_at") @db.Timestamptz(3)
+  lastError              String?           @map("last_error") @db.VarChar(500)
+  connectedAt            DateTime?         @map("connected_at") @db.Timestamptz(3)
+  disconnectedAt         DateTime?         @map("disconnected_at") @db.Timestamptz(3)
+  status                    IntegrationStatus @default(PENDING)
+  defaultLanguage           String            @default("en") @map("default_language") @db.VarChar(5)
+  interactiveBookingEnabled Boolean           @default(true) @map("interactive_booking_enabled")
+  createdAt                 DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt              DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   clinic        Clinic                 @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   messages      WhatsappMessage[]
@@ -587,54 +615,78 @@ model WhatsappAccount {
 
 /// Privacy-preserving log of WhatsApp messages (no raw patient phone numbers or clinical notes).
 model WhatsappMessage {
-  id                String                @id @default(uuid(7)) @db.Uuid
-  tenantId          String                @map("tenant_id") @db.Uuid
-  accountId         String?               @map("account_id") @db.Uuid
-  patientId         String?               @map("patient_id") @db.Uuid
-  appointmentId     String?               @map("appointment_id") @db.Uuid
-  providerMessageId String?               @map("provider_message_id") @db.VarChar(160)
-  direction         WhatsappDirection
-  messageType       WhatsappMessageType   @map("message_type")
-  templateName      String?               @map("template_name") @db.VarChar(80)
-  phoneIndex        String?               @map("phone_index") @db.Char(64)
-  phoneLast4        String?               @map("phone_last4") @db.VarChar(4)
-  summary           String?               @db.VarChar(240)
-  status            WhatsappMessageStatus @default(QUEUED)
-  errorCode         String?               @map("error_code") @db.VarChar(80)
-  errorMessage      String?               @map("error_message") @db.VarChar(500)
-  createdAt         DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt         DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id                 String                @id @default(uuid(7)) @db.Uuid
+  tenantId           String                @map("tenant_id") @db.Uuid
+  accountId          String?               @map("account_id") @db.Uuid
+  conversationId     String?               @map("conversation_id") @db.Uuid
+  patientId          String?               @map("patient_id") @db.Uuid
+  appointmentId      String?               @map("appointment_id") @db.Uuid
+  senderMembershipId String?               @map("sender_membership_id") @db.Uuid
+  providerMessageId  String?               @map("provider_message_id") @db.VarChar(160)
+  direction          WhatsappDirection
+  messageType        WhatsappMessageType   @map("message_type")
+  templateName       String?               @map("template_name") @db.VarChar(80)
+  phoneIndex         String?               @map("phone_index") @db.Char(64)
+  phoneLast4         String?               @map("phone_last4") @db.VarChar(4)
+  summary            String?               @db.VarChar(240)
+  /// AES-256-GCM encrypted message body for authorized inbox display (never plaintext PHI).
+  bodyEncrypted      Bytes?                @map("body_encrypted")
+  isRead             Boolean               @default(true) @map("is_read")
+  status             WhatsappMessageStatus @default(QUEUED)
+  errorCode          String?               @map("error_code") @db.VarChar(80)
+  errorMessage       String?               @map("error_message") @db.VarChar(500)
+  createdAt          DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  account     WhatsappAccount? @relation(fields: [tenantId, accountId], references: [tenantId, id], onDelete: Cascade)
-  patient     Patient?         @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: SetNull)
-  appointment Appointment?     @relation(fields: [tenantId, appointmentId], references: [tenantId, id], onDelete: SetNull)
+  account      WhatsappAccount?      @relation(fields: [tenantId, accountId], references: [tenantId, id], onDelete: Cascade)
+  conversation WhatsappConversation? @relation(fields: [tenantId, conversationId], references: [tenantId, id], onDelete: SetNull)
+  patient      Patient?              @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: SetNull)
+  appointment  Appointment?          @relation(fields: [tenantId, appointmentId], references: [tenantId, id], onDelete: SetNull)
 
   @@index([tenantId, createdAt(sort: Desc)])
   @@index([tenantId, status])
-  @@index([tenantId, patientId])
+  @@index([tenantId, patientId, createdAt(sort: Desc)])
+  @@index([tenantId, conversationId, createdAt])
   @@map("whatsapp_messages")
 }
 
-/// Durable WhatsApp self-service appointment booking conversation state per (clinic, phone).
+/// Durable WhatsApp self-service appointment booking conversation state & inbox thread per (clinic, phone).
 model WhatsappConversation {
-  id         String   @id @default(uuid(7)) @db.Uuid
-  tenantId   String   @map("tenant_id") @db.Uuid
-  accountId  String?  @map("account_id") @db.Uuid
-  patientId  String?  @map("patient_id") @db.Uuid
-  phoneIndex String   @map("phone_index") @db.Char(64)
-  phoneLast4 String?  @map("phone_last4") @db.VarChar(4)
-  state      String   @default("IDLE") @db.VarChar(32)
-  data       Json     @default("{}")
-  expiresAt  DateTime @map("expires_at") @db.Timestamptz(3)
-  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id                   String    @id @default(uuid(7)) @db.Uuid
+  tenantId             String    @map("tenant_id") @db.Uuid
+  accountId            String?   @map("account_id") @db.Uuid
+  patientId            String?   @map("patient_id") @db.Uuid
+  assignedMembershipId String?   @map("assigned_membership_id") @db.Uuid
+  phoneIndex           String    @map("phone_index") @db.Char(64)
+  /// AES-256-GCM encrypted sender phone so authorized staff can reply before registration completes.
+  phoneEncrypted       Bytes?    @map("phone_encrypted")
+  phoneLast4           String?   @map("phone_last4") @db.VarChar(4)
+  /// Booking flow state (IDLE, SELECT_BRANCH, SELECT_DOCTOR, SELECT_DATE, SELECT_SLOT, ENTER_NAME, CONFIRM).
+  state                String    @default("IDLE") @db.VarChar(32)
+  /// Preferred communication language explicitly selected by the patient ('en' or 'hi'; null until chosen).
+  language             String?   @db.VarChar(5)
+  /// Inbox workflow status (OPEN, HANDED_OVER, CLOSED).
+  status               String    @default("OPEN") @db.VarChar(24)
+  automationPaused     Boolean   @default(false) @map("automation_paused")
+  unreadCount          Int       @default(0) @map("unread_count")
+  lastMessageAt        DateTime? @map("last_message_at") @db.Timestamptz(3)
+  lastMessageDirection String?   @map("last_message_direction") @db.VarChar(10)
+  lastMessagePreview   String?   @map("last_message_preview") @db.VarChar(160)
+  data                 Json      @default("{}")
+  expiresAt            DateTime  @map("expires_at") @db.Timestamptz(3)
+  createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  clinic  Clinic           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  account WhatsappAccount? @relation(fields: [tenantId, accountId], references: [tenantId, id], onDelete: SetNull)
-  patient Patient?         @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: SetNull)
+  clinic   Clinic            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  account  WhatsappAccount?  @relation(fields: [tenantId, accountId], references: [tenantId, id], onDelete: SetNull)
+  patient  Patient?          @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: SetNull)
+  messages WhatsappMessage[]
 
+  @@unique([tenantId, id])
   @@unique([tenantId, phoneIndex])
   @@index([tenantId, expiresAt])
+  @@index([tenantId, lastMessageAt(sort: Desc)])
+  @@index([tenantId, assignedMembershipId])
   @@map("whatsapp_conversations")
 }
 
@@ -1727,6 +1779,7 @@ model NotificationDelivery {
   templateId        String?                    @map("template_id") @db.Uuid
   channel           NotificationChannel
   eventType         String                     @map("event_type") @db.VarChar(80)
+  language          String?                    @db.VarChar(10)
   recipientType     String                     @map("recipient_type") @db.VarChar(32)
   recipientMasked   String?                    @map("recipient_masked") @db.VarChar(120)
   status            NotificationDeliveryStatus @default(QUEUED)

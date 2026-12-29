@@ -2,10 +2,11 @@ import { lazy, Suspense } from 'react'
 import { Link, Navigate, Route, Routes } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { ClinicShell, ErrorPage, PlatformShell, RequirePermission, RequireSession } from '@/components/shell'
-import { homePath, useSession } from '@/lib/session'
+import { homePath, useSessionQuery } from '@/lib/session'
 import { LoginPage } from '@/pages/login'
 
-// Only the sign-in page comes with the first load, the rest when somebody opens it
+// Only sign-in loads upfront; landing page and workspace routes split cleanly by chunk
+const LandingPage = lazy(() => import('@/pages/landing').then((p) => ({ default: p.LandingPage })))
 const ClinicActivity = lazy(() => import('@/pages/activity').then((p) => ({ default: p.ClinicActivity })))
 const PlatformActivity = lazy(() => import('@/pages/activity').then((p) => ({ default: p.PlatformActivity })))
 const AppointmentPage = lazy(() => import('@/pages/clinic/appointment').then((p) => ({ default: p.AppointmentPage })))
@@ -31,6 +32,8 @@ const PrivacyPage = lazy(() => import('@/pages/clinic/privacy').then((p) => ({ d
 const WhatsappSettingsPage = lazy(() => import('@/pages/clinic/whatsapp').then((p) => ({ default: p.WhatsappSettingsPage })))
 const PatientPage = lazy(() => import('@/pages/clinic/patient').then((p) => ({ default: p.PatientPage })))
 const PatientsPage = lazy(() => import('@/pages/clinic/patients').then((p) => ({ default: p.PatientsPage })))
+const ClinicAnalyticsPage = lazy(() => import('@/pages/clinic/analytics').then((p) => ({ default: p.ClinicAnalyticsPage })))
+const WhatsappInboxPage = lazy(() => import('@/pages/clinic/whatsapp-inbox').then((p) => ({ default: p.WhatsappInboxPage })))
 const SettingsPage = lazy(() => import('@/pages/clinic/settings').then((p) => ({ default: p.SettingsPage })))
 const StaffPage = lazy(() => import('@/pages/clinic/staff').then((p) => ({ default: p.StaffPage })))
 const ClinicDetailPage = lazy(() => import('@/pages/platform/clinic-detail').then((p) => ({ default: p.ClinicDetailPage })))
@@ -44,71 +47,87 @@ const InvitationPage = lazy(() => import('@/pages/one-time-links').then((p) => (
 const ResetPasswordPage = lazy(() => import('@/pages/one-time-links').then((p) => ({ default: p.ResetPasswordPage })))
 const VerifyEmailPage = lazy(() => import('@/pages/one-time-links').then((p) => ({ default: p.VerifyEmailPage })))
 
-const Home = () => <Navigate to={homePath(useSession())} replace />
+/** Shows the public DocDin landing page to guests, or sends authenticated users straight to their workspace. */
+function RootRoute() {
+  const query = useSessionQuery()
+  if (query.data) return <Navigate to={homePath(query.data)} replace />
+  if (query.data === null || query.isError) return <LandingPage />
+  return <div className="min-h-svh bg-background" role="status" aria-label="Loading" />
+}
 
 export function App() {
   return (
-    <Suspense fallback={<div className="min-h-svh" role="status" aria-label="Loading" />}><Routes>
-      <Route path="/login" element={<LoginPage />} />
-      <Route path="/invite" element={<InvitationPage />} />
-      <Route path="/reset-password" element={<ResetPasswordPage />} />
-      <Route path="/forgot-password" element={<ForgotPasswordPage />} />
-      <Route path="/verify-email" element={<VerifyEmailPage />} />
-      <Route element={<RequireSession />}>
-        <Route index element={<Home />} />
-        <Route path="/clinics" element={<ClinicChooser />} />
-        <Route path="/account" element={<AccountPage />} />
-        <Route path="/platform" element={<PlatformShell />}>
-          <Route index element={<PlatformOverview />} />
-          <Route path="clinics" element={<ClinicsPage />} />
-          <Route path="clinics/:id" element={<ClinicDetailPage />} />
-          <Route path="billing" element={<PlatformBillingPage />} />
-          <Route path="notifications" element={<PlatformNotificationsPage />} />
-          <Route path="activity" element={<PlatformActivity />} />
+    <Suspense fallback={<div className="min-h-svh bg-background" role="status" aria-label="Loading" />}>
+      <Routes>
+        <Route index element={<RootRoute />} />
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/invite" element={<InvitationPage />} />
+        <Route path="/reset-password" element={<ResetPasswordPage />} />
+        <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+        <Route path="/verify-email" element={<VerifyEmailPage />} />
+        <Route element={<RequireSession />}>
+          <Route path="/clinics" element={<ClinicChooser />} />
+          <Route path="/account" element={<AccountPage />} />
+          <Route path="/platform" element={<PlatformShell />}>
+            <Route index element={<PlatformOverview />} />
+            <Route path="clinics" element={<ClinicsPage />} />
+            <Route path="clinics/:id" element={<ClinicDetailPage />} />
+            <Route path="billing" element={<PlatformBillingPage />} />
+            <Route path="notifications" element={<PlatformNotificationsPage />} />
+            <Route path="activity" element={<PlatformActivity />} />
+          </Route>
+          <Route path="/c/:clinicId" element={<ClinicShell />}>
+            <Route index element={<ClinicOverview />} />
+            <Route path="calendar" element={<CalendarPage />} />
+            <Route element={<RequirePermission permission="appointment:read" />}>
+              <Route path="appointments" element={<AppointmentsPage />} />
+              <Route path="appointments/:appointmentId" element={<AppointmentPage />} />
+              <Route path="analytics" element={<ClinicAnalyticsPage />} />
+            </Route>
+            <Route element={<RequirePermission permission="appointment:approve" />}>
+              <Route path="approvals" element={<ApprovalsPage />} />
+            </Route>
+            <Route path="me" element={<MyDoctorPage />} />
+            <Route element={<RequirePermission permission="doctor:read-all" />}>
+              <Route path="doctors" element={<DoctorsPage />} />
+            </Route>
+            <Route path="doctors/:doctorId" element={<DoctorPage />} />
+            <Route path="doctors/:doctorId/hours" element={<HoursPage />} />
+            <Route path="leave" element={<LeavePage />} />
+            <Route path="holidays" element={<HolidaysPage />} />
+            <Route path="branches" element={<BranchesPage />} />
+            <Route path="staff" element={<StaffPage />} />
+            <Route element={<RequirePermission permission="patient:read" />}>
+              <Route path="patients" element={<PatientsPage />} />
+              <Route path="patients/:patientId" element={<PatientPage />} />
+            </Route>
+            <Route path="settings" element={<SettingsPage />} />
+            <Route path="notifications" element={<ClinicNotificationsPage />} />
+            <Route path="settings/billing" element={<ClinicBillingPage />} />
+            <Route path="settings/calendar" element={<GoogleCalendarSettingsPage />} />
+            <Route element={<RequirePermission permission="clinic:update" />}>
+              <Route path="settings/notifications" element={<NotificationsAdminPage />} />
+            </Route>
+            <Route element={<RequirePermission permission="patient:manage" />}>
+              <Route path="inbox" element={<WhatsappInboxPage />} />
+            </Route>
+            <Route element={<RequirePermission permission="doctor:manage" />}>
+              <Route path="integrations/google-calendar" element={<GoogleCalendarAdminPage />} />
+              <Route path="integrations/whatsapp" element={<WhatsappSettingsPage />} />
+            </Route>
+            <Route element={<RequirePermission permission="privacy:manage" />}>
+              <Route path="settings/privacy" element={<PrivacyPage />} />
+            </Route>
+            <Route path="profile" element={<ClinicProfilePage />} />
+            <Route element={<RequirePermission permission="audit:read" />}>
+              <Route path="activity" element={<ClinicActivity />} />
+            </Route>
+          </Route>
         </Route>
-        <Route path="/c/:clinicId" element={<ClinicShell />}>
-          <Route index element={<ClinicOverview />} />
-          <Route path="calendar" element={<CalendarPage />} />
-          <Route element={<RequirePermission permission="appointment:read" />}>
-            <Route path="appointments" element={<AppointmentsPage />} />
-            <Route path="appointments/:appointmentId" element={<AppointmentPage />} />
-          </Route>
-          <Route element={<RequirePermission permission="appointment:approve" />}>
-            <Route path="approvals" element={<ApprovalsPage />} />
-          </Route>
-          <Route path="me" element={<MyDoctorPage />} />
-          <Route element={<RequirePermission permission="doctor:read-all" />}><Route path="doctors" element={<DoctorsPage />} /></Route>
-          <Route path="doctors/:doctorId" element={<DoctorPage />} />
-          <Route path="doctors/:doctorId/hours" element={<HoursPage />} />
-          <Route path="leave" element={<LeavePage />} />
-          <Route path="holidays" element={<HolidaysPage />} />
-          <Route path="branches" element={<BranchesPage />} />
-          <Route path="staff" element={<StaffPage />} />
-          <Route element={<RequirePermission permission="patient:read" />}>
-            <Route path="patients" element={<PatientsPage />} />
-            <Route path="patients/:patientId" element={<PatientPage />} />
-          </Route>
-          <Route path="settings" element={<SettingsPage />} />
-          <Route path="notifications" element={<ClinicNotificationsPage />} />
-          <Route path="settings/billing" element={<ClinicBillingPage />} />
-          <Route path="settings/calendar" element={<GoogleCalendarSettingsPage />} />
-          <Route element={<RequirePermission permission="clinic:update" />}>
-            <Route path="settings/notifications" element={<NotificationsAdminPage />} />
-          </Route>
-          <Route element={<RequirePermission permission="doctor:manage" />}>
-            <Route path="integrations/google-calendar" element={<GoogleCalendarAdminPage />} />
-            <Route path="integrations/whatsapp" element={<WhatsappSettingsPage />} />
-          </Route>
-          <Route element={<RequirePermission permission="privacy:manage" />}>
-            <Route path="settings/privacy" element={<PrivacyPage />} />
-          </Route>
-          <Route path="profile" element={<ClinicProfilePage />} />
-          <Route element={<RequirePermission permission="audit:read" />}><Route path="activity" element={<ClinicActivity />} /></Route>
-        </Route>
-      </Route>
-      <Route path="*" element={
-        <main><ErrorPage title="This page does not exist"><Button asChild className="mt-2"><Link to="/">Go to the start page</Link></Button></ErrorPage></main>
-      } />
-    </Routes></Suspense>
+        <Route path="*" element={
+          <main><ErrorPage title="This page does not exist"><Button asChild className="mt-2"><Link to="/">Go to the start page</Link></Button></ErrorPage></main>
+        } />
+      </Routes>
+    </Suspense>
   )
 }

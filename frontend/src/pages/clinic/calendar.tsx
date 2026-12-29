@@ -2,11 +2,13 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useId, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { Chip, Empty, Filter, Loaded, PageHeader, Pager, Panel, StatusBadge } from '@/components/common'
+import { ViewCrossfade } from '@/components/motion-primitives'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Tabs } from '@/components/ui/tabs'
 import { api, query } from '@/lib/api'
 import { APPOINTMENT_STATUS_LABELS, APPOINTMENT_STATUS_TONES } from '@/lib/appointments'
 import { GOOGLE_STATUS_LABELS, matchesSyncFilter } from '@/lib/google-calendar'
@@ -103,12 +105,14 @@ export function CalendarPage() {
 
   return (
     <>
-      <PageHeader title="Calendar" art="calendar">
-        <div role="group" aria-label="View" className="flex rounded-lg border bg-card p-0.5">
-          {Object.entries(VIEWS).map(([v, label]) => (
-            <Button key={v} variant={v === mode ? 'default' : 'ghost'} aria-pressed={v === mode} onClick={() => show({ view: v })}>{label}</Button>
-          ))}
-        </div>
+      <PageHeader title="Calendar" note="Zero-PII availability calendar with working hours, breaks, leave, and external busy overlays." art="calendar">
+        <Tabs
+          value={mode}
+          onChange={(v) => show({ view: v })}
+          label="Calendar view"
+          layoutGroup="calendar-view"
+          items={(Object.entries(VIEWS) as [Mode, string][]).map(([value, label]) => ({ value, label }))}
+        />
       </PageHeader>
       <div className="mb-4 flex flex-wrap items-center gap-2 sm:gap-3">
         <div className="flex gap-2">
@@ -146,13 +150,15 @@ export function CalendarPage() {
           const views = { data, doctors, status: status as DayStatus | '', eventType, onSelect: setSelected }
           return (
             <>
-              <Panel title={titleOf(view, data)} className={cn(calendar.isPlaceholderData && 'opacity-60')}>
+              <Panel title={titleOf(view, data)} className={cn('transition-opacity duration-200', calendar.isPlaceholderData && 'opacity-60')}>
                 <Holidays data={data} />
-                {mode === 'list' ? <AppointmentList data={data} branchId={branchId} booking={booking} onSelect={setSelected} />
-                  : doctors.length === 0 ? <Empty>{status || branchId || doctorId || eventType || syncFilter ? 'No doctor matches these filters.' : 'No doctors yet.'}</Empty>
-                  : view === 'month' ? <MonthView {...views} onDay={(day) => show({ view: 'day', date: day })} />
-                    : view === 'week' && doctors.length > 1 ? <WeekTable {...views} />
-                      : <Timeline {...views} />}
+                <ViewCrossfade viewKey={`${mode}-${view}-${data.from}`}>
+                  {mode === 'list' ? <AppointmentList data={data} branchId={branchId} booking={booking} onSelect={setSelected} />
+                    : doctors.length === 0 ? <Empty>{status || branchId || doctorId || eventType || syncFilter ? 'No doctor matches these filters.' : 'No doctors yet.'}</Empty>
+                    : view === 'month' ? <MonthView {...views} onDay={(day) => show({ view: 'day', date: day })} />
+                      : view === 'week' && doctors.length > 1 ? <WeekTable {...views} />
+                        : <Timeline {...views} />}
+                </ViewCrossfade>
                 <Pager data={data.doctors} onPage={(p) => show({ page: String(p) })} />
               </Panel>
               {mode !== 'list' && <Legend includeCancelled={fetchCancelled} />}
@@ -388,8 +394,8 @@ function Legend({ includeCancelled }: { includeCancelled: boolean }) {
     ...statuses.map((s): [string, string] => [APPOINTMENT_TONES[s], APPOINTMENT_STATUS_LABELS[s]]),
   ]
   return (
-    <ul aria-label="Colours" className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm">
-      {items.map(([tone, label]) => <li key={label} className="flex items-center gap-2"><span aria-hidden className={cn('size-4 rounded-sm border', tone)} />{label}</li>)}
+    <ul aria-label="Colours" className="mt-4 flex flex-wrap gap-x-5 gap-y-2 rounded-xl border border-border bg-card px-4 py-3 text-xs font-medium text-muted-foreground">
+      {items.map(([tone, label]) => <li key={label} className="flex items-center gap-2"><span aria-hidden className={cn('size-3.5 rounded-sm border', tone)} />{label}</li>)}
     </ul>
   )
 }

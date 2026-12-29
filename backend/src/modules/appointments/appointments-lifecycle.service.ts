@@ -807,6 +807,435 @@ export class AppointmentsLifecycleService {
     return body;
   }
 
+  /**
+   * Patient self-service reschedule from a trusted external channel (e.g. WhatsApp).
+   * Enforces tenant ownership, doctor lock, reschedule policy/limits, slot availability,
+   * outbox `appointment.rescheduled` (cancels old reminders & schedules new ones), and calendar sync.
+   */
+  async rescheduleExternalBooking(
+    tenantId: string,
+    input: {
+      appointmentId: string;
+      patientId: string;
+      branchId: string;
+      startsAt: Date;
+      reason?: string;
+      idempotencyKey: string;
+    },
+  ) {
+    let dispatchJob: { syncJobId: string; doctorProfileId: string; appointmentId: string } | null = null;
+    const { body } = await this.db.tenant({ tenantId, userId: '' }, (tx) =>
+      this.idempotency.run(
+        tx,
+        tenantId,
+        'appointments.external.reschedule',
+        input.idempotencyKey,
+        { appointmentId: input.appointmentId, patientId: input.patientId, branchId: input.branchId, startsAt: input.startsAt.toISOString() },
+        async () => {
+          const initial = await tx.appointment.findFirst({
+            where: { id: input.appointmentId, tenantId, patientId: input.patientId },
+            select: { id: true, doctorProfileId: true },
+          });
+          if (!initial) throw AppError.notFound('Appointment');
+
+          await lockDoctor(tx, tenantId, initial.doctorProfileId);
+          const [locked] = await tx.$queryRaw<{ id: string }[]>`
+            SELECT id FROM appointments
+            WHERE tenant_id = ${tenantId}::uuid AND id = ${input.appointmentId}::uuid AND patient_id = ${input.patientId}::uuid
+            FOR UPDATE
+          `;
+          if (!locked) throw AppError.notFound('Appointment');
+
+          const row = await tx.appointment.findFirst({
+            where: { id: input.appointmentId, tenantId, patientId: input.patientId },
+            select: listSelect,
+          });
+          if (!row) throw AppError.notFound('Appointment');
+          if (row.status !== 'PENDING_APPROVAL' && row.status !== 'CONFIRMED') {
+            throw AppError.conflict('INVALID_TRANSITION', `Cannot reschedule an appointment in status ${row.status}.`);
+          }
+
+          const settings = await settingsOf(tx, tenantId);
+          const timezone = await timezoneOf(tx, tenantId);
+          if (settings.reschedulePolicy === 'NONE') {
+            throw AppError.forbidden('RESCHEDULE_DISABLED', 'Rescheduling is disabled by clinic policy.');
+          }
+          if (row.rescheduleCount >= settings.maxReschedulesPerAppointment) {
+            throw AppError.conflict(
+              'MAX_RESCHEDULES_REACHED',
+              `This appointment has already reached the maximum of ${settings.maxReschedulesPerAppointment} reschedule(s).`,
+            );
+          }
+
+          const now = new Date();
+          const durationMinutes = Math.round((row.endsAt.getTime() - row.startsAt.getTime()) / 60_000);
+          await tx.appointmentHold.deleteMany({
+            where: { tenantId, doctorProfileId: row.doctorProfile.id, expiresAt: { lte: now } },
+          });
+
+          const slot = await this.availabilityService.assertFree(tx, tenantId, {
+            doctorId: row.doctorProfile.id,
+            branchId: input.branchId,
+            startsAt: input.startsAt,
+            durationMinutes,
+            excludeAppointmentId: row.id,
+          });
+
+          if (settings.reschedulePolicy === 'APPROVAL') {
+            assertTransition(row.status, 'RESCHEDULE_REQUESTED');
+            const expiresAt = new Date(now.getTime() + settings.approvalExpiryMinutes * 60_000);
+            const hold = await tx.appointmentHold
+              .create({
+                data: {
+                  tenantId,
+                  doctorProfileId: row.doctorProfile.id,
+                  branchId: slot.branchId,
+                  appointmentId: row.id,
+                  kind: 'RESCHEDULE',
+                  startsAt: slot.startsAt,
+                  endsAt: slot.endsAt,
+                  expiresAt,
+                },
+                select: { id: true },
+              })
+              .catch(rethrowSlotError);
+
+            const rescheduleRequest = await tx.appointmentRescheduleRequest.create({
+              data: {
+                tenantId,
+                appointmentId: row.id,
+                status: 'PENDING',
+                previousStatus: row.status,
+                initiatedByRole: 'PATIENT',
+                requestedBy: null,
+                previousBranchId: row.branch.id,
+                previousStartsAt: row.startsAt,
+                previousEndsAt: row.endsAt,
+                proposedBranchId: slot.branchId,
+                proposedStartsAt: slot.startsAt,
+                proposedEndsAt: slot.endsAt,
+                holdId: hold.id,
+                reason: input.reason ?? 'Patient requested reschedule via WhatsApp',
+                expiresAt,
+              },
+              select: { id: true },
+            });
+
+            const updated = await tx.appointment.update({
+              where: { id: row.id },
+              data: { status: 'RESCHEDULE_REQUESTED' },
+              select: listSelect,
+            });
+            const statusLog = await tx.appointmentStatusLog.create({
+              data: {
+                tenantId,
+                appointmentId: row.id,
+                fromStatus: row.status,
+                toStatus: 'RESCHEDULE_REQUESTED',
+                actorType: 'SYSTEM',
+                actorId: null,
+                actorName: 'WhatsApp Bot',
+                reason: input.reason ?? 'Patient requested reschedule via WhatsApp',
+                metadata: { rescheduleRequestId: rescheduleRequest.id },
+              },
+            });
+            await this.outbox.enqueueAppointmentEvent(tx, {
+              tenantId,
+              appointmentId: row.id,
+              statusLogId: statusLog.id,
+              eventType: 'appointment.reschedule_requested',
+              metadata: {
+                branchId: updated.branch.id,
+                doctorProfileId: updated.doctorProfile.id,
+                appointmentNumber: updated.appointmentNumber,
+                status: 'RESCHEDULE_REQUESTED',
+                fromStatus: row.status,
+                rescheduleRequestId: rescheduleRequest.id,
+              },
+            });
+            await this.audit.record(tx, null, {
+              action: 'appointment.reschedule_requested',
+              entityType: 'appointment',
+              entityId: row.id,
+              tenantId,
+              metadata: { appointmentNumber: updated.appointmentNumber, source: 'WHATSAPP' },
+            });
+            return {
+              statusCode: 200,
+              body: {
+                id: updated.id,
+                appointmentNumber: updated.appointmentNumber,
+                status: updated.status,
+                startsAt: slot.startsAt,
+                endsAt: slot.endsAt,
+                doctorName: updated.doctorProfile.membership.displayName,
+                branchName: updated.branch.name,
+                timezone,
+              },
+            };
+          }
+
+          await tx.appointmentHold.deleteMany({
+            where: { tenantId, appointmentId: row.id },
+          });
+          const nextStatus: AppointmentStatus = row.status === 'CONFIRMED' ? 'CONFIRMED' : 'PENDING_APPROVAL';
+          const rescheduleRequest = await tx.appointmentRescheduleRequest.create({
+            data: {
+              tenantId,
+              appointmentId: row.id,
+              status: 'APPROVED',
+              previousStatus: row.status,
+              initiatedByRole: 'PATIENT',
+              requestedBy: null,
+              previousBranchId: row.branch.id,
+              previousStartsAt: row.startsAt,
+              previousEndsAt: row.endsAt,
+              proposedBranchId: slot.branchId,
+              proposedStartsAt: slot.startsAt,
+              proposedEndsAt: slot.endsAt,
+              holdId: null,
+              reason: input.reason ?? 'Patient rescheduled via WhatsApp',
+              decidedBy: null,
+              decidedAt: now,
+              decisionNote: null,
+              expiresAt: null,
+            },
+            select: { id: true },
+          });
+          const updated = await tx.appointment
+            .update({
+              where: { id: row.id },
+              data: {
+                branchId: slot.branchId,
+                startsAt: slot.startsAt,
+                endsAt: slot.endsAt,
+                status: nextStatus,
+                rescheduleCount: { increment: 1 },
+              },
+              select: listSelect,
+            })
+            .catch(rethrowSlotError);
+          const statusLog = await tx.appointmentStatusLog.create({
+            data: {
+              tenantId,
+              appointmentId: row.id,
+              fromStatus: row.status,
+              toStatus: nextStatus,
+              actorType: 'SYSTEM',
+              actorId: null,
+              actorName: 'WhatsApp Bot',
+              reason: input.reason ?? 'Patient rescheduled via WhatsApp',
+              metadata: {
+                action: 'rescheduled',
+                rescheduleRequestId: rescheduleRequest.id,
+                direct: true,
+                previousStartsAt: row.startsAt.toISOString(),
+                newStartsAt: slot.startsAt.toISOString(),
+              },
+            },
+          });
+          await this.outbox.enqueueAppointmentEvent(tx, {
+            tenantId,
+            appointmentId: row.id,
+            statusLogId: statusLog.id,
+            eventType: 'appointment.rescheduled',
+            metadata: {
+              branchId: updated.branch.id,
+              doctorProfileId: updated.doctorProfile.id,
+              appointmentNumber: updated.appointmentNumber,
+              status: nextStatus,
+              fromStatus: row.status,
+              rescheduleRequestId: rescheduleRequest.id,
+            },
+          });
+          if (nextStatus === 'CONFIRMED') {
+            const syncJobId = await this.calendarQueue.enqueueInTx(tx, {
+              tenantId,
+              doctorProfileId: updated.doctorProfile.id,
+              appointmentId: row.id,
+              jobType: 'EVENT_UPDATE',
+              dedupeKey: `appt-update:${row.id}:${statusLog.id}`,
+              payload: { appointmentNumber: updated.appointmentNumber },
+            });
+            if (syncJobId) {
+              dispatchJob = { syncJobId, doctorProfileId: updated.doctorProfile.id, appointmentId: row.id };
+            }
+          }
+          await this.audit.record(tx, null, {
+            action: 'appointment.rescheduled',
+            entityType: 'appointment',
+            entityId: row.id,
+            tenantId,
+            metadata: { appointmentNumber: updated.appointmentNumber, source: 'WHATSAPP', direct: true },
+          });
+          return {
+            statusCode: 200,
+            body: {
+              id: updated.id,
+              appointmentNumber: updated.appointmentNumber,
+              status: updated.status,
+              startsAt: updated.startsAt,
+              endsAt: updated.endsAt,
+              doctorName: updated.doctorProfile.membership.displayName,
+              branchName: updated.branch.name,
+              timezone,
+            },
+          };
+        },
+      ),
+    );
+
+    this.fireCalendarJob(tenantId, dispatchJob, 'EVENT_UPDATE');
+    return body;
+  }
+
+  /**
+   * Patient self-service cancellation from a trusted external channel (e.g. WhatsApp).
+   * Enforces tenant ownership, doctor lock, patient cancellation cutoff, outbox cancellation
+   * (cancels pending reminders & sends confirmation), calendar sync, and audit logging.
+   */
+  async cancelExternalBooking(
+    tenantId: string,
+    input: {
+      appointmentId: string;
+      patientId: string;
+      reason?: string;
+      idempotencyKey: string;
+    },
+  ) {
+    let dispatchJob: { syncJobId: string; doctorProfileId: string; appointmentId: string } | null = null;
+    const { body } = await this.db.tenant({ tenantId, userId: '' }, (tx) =>
+      this.idempotency.run(
+        tx,
+        tenantId,
+        'appointments.external.cancel',
+        input.idempotencyKey,
+        { appointmentId: input.appointmentId, patientId: input.patientId },
+        async () => {
+          const initial = await tx.appointment.findFirst({
+            where: { id: input.appointmentId, tenantId, patientId: input.patientId },
+            select: { id: true, doctorProfileId: true },
+          });
+          if (!initial) throw AppError.notFound('Appointment');
+
+          await lockDoctor(tx, tenantId, initial.doctorProfileId);
+          const [locked] = await tx.$queryRaw<{ id: string }[]>`
+            SELECT id FROM appointments
+            WHERE tenant_id = ${tenantId}::uuid AND id = ${input.appointmentId}::uuid AND patient_id = ${input.patientId}::uuid
+            FOR UPDATE
+          `;
+          if (!locked) throw AppError.notFound('Appointment');
+
+          const row = await tx.appointment.findFirst({
+            where: { id: input.appointmentId, tenantId, patientId: input.patientId },
+            select: listSelect,
+          });
+          if (!row) throw AppError.notFound('Appointment');
+          if (row.status !== 'PENDING_APPROVAL' && row.status !== 'CONFIRMED' && row.status !== 'RESCHEDULE_REQUESTED') {
+            throw AppError.conflict('INVALID_TRANSITION', `Cannot cancel an appointment in status ${row.status}.`);
+          }
+          assertTransition(row.status, 'CANCELLED');
+
+          const now = new Date();
+          const settings = await settingsOf(tx, tenantId);
+          const timezone = await timezoneOf(tx, tenantId);
+          if (row.startsAt.getTime() - now.getTime() < settings.patientCancelCutoffMinutes * 60_000) {
+            throw AppError.conflict(
+              'CANCEL_CUTOFF_PASSED',
+              `Appointments cannot be cancelled within ${settings.patientCancelCutoffMinutes} minute(s) of start time.`,
+            );
+          }
+
+          const reason = input.reason ?? 'Cancelled by patient via WhatsApp';
+          await tx.appointmentHold.deleteMany({ where: { tenantId, appointmentId: row.id } });
+          await tx.appointmentRescheduleRequest.updateMany({
+            where: { tenantId, appointmentId: row.id, status: 'PENDING' },
+            data: { status: 'CANCELLED', decidedBy: null, decidedAt: now, decisionNote: reason },
+          });
+          const updated = await tx.appointment.update({
+            where: { id: row.id },
+            data: {
+              status: 'CANCELLED',
+              cancelledBy: null,
+              cancelledAt: now,
+              cancellationReason: reason,
+              approvalExpiresAt: null,
+            },
+            select: listSelect,
+          });
+          await tx.appointmentCancellation.create({
+            data: {
+              tenantId,
+              appointmentId: row.id,
+              cancelledByRole: 'PATIENT',
+              cancelledBy: null,
+              reason,
+            },
+          });
+          const statusLog = await tx.appointmentStatusLog.create({
+            data: {
+              tenantId,
+              appointmentId: row.id,
+              fromStatus: row.status,
+              toStatus: 'CANCELLED',
+              actorType: 'SYSTEM',
+              actorId: null,
+              actorName: 'WhatsApp Bot',
+              reason,
+              metadata: { cancelledByRole: 'PATIENT', source: 'WHATSAPP' },
+            },
+          });
+          await this.outbox.enqueueAppointmentEvent(tx, {
+            tenantId,
+            appointmentId: row.id,
+            statusLogId: statusLog.id,
+            eventType: 'appointment.cancelled',
+            metadata: {
+              branchId: updated.branch.id,
+              doctorProfileId: updated.doctorProfile.id,
+              appointmentNumber: updated.appointmentNumber,
+              status: 'CANCELLED',
+              fromStatus: row.status,
+              cancelledByRole: 'PATIENT',
+            },
+          });
+          const syncJobId = await this.calendarQueue.enqueueInTx(tx, {
+            tenantId,
+            doctorProfileId: updated.doctorProfile.id,
+            appointmentId: row.id,
+            jobType: 'EVENT_CANCEL',
+            dedupeKey: `appt-cancel:${row.id}:${statusLog.id}`,
+            payload: { appointmentNumber: updated.appointmentNumber },
+          });
+          if (syncJobId) {
+            dispatchJob = { syncJobId, doctorProfileId: updated.doctorProfile.id, appointmentId: row.id };
+          }
+          await this.audit.record(tx, null, {
+            action: 'appointment.cancelled',
+            entityType: 'appointment',
+            entityId: row.id,
+            tenantId,
+            metadata: { appointmentNumber: updated.appointmentNumber, source: 'WHATSAPP', cancelledByRole: 'PATIENT' },
+          });
+          return {
+            statusCode: 200,
+            body: {
+              id: updated.id,
+              appointmentNumber: updated.appointmentNumber,
+              status: updated.status,
+              startsAt: updated.startsAt,
+              doctorName: updated.doctorProfile.membership.displayName,
+              branchName: updated.branch.name,
+              timezone,
+            },
+          };
+        },
+      ),
+    );
+    this.fireCalendarJob(tenantId, dispatchJob, 'EVENT_CANCEL');
+    return body;
+  }
+
   async cancel(ctx: ClinicContext, id: string, dto: CancelAppointmentDto) {
     const cipher = await this.crypto.forTenant(ctx);
     let dispatchJob: { syncJobId: string; doctorProfileId: string; appointmentId: string } | null = null;

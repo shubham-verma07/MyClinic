@@ -232,6 +232,16 @@ export class NotificationsService {
               ...data,
             },
           });
+      if (dto.patientId && dto.locale !== undefined) {
+        const lower = dto.locale.trim().toLowerCase();
+        const normalizedLang = lower.startsWith('hi') ? 'hi' : lower.startsWith('en') ? 'en' : null;
+        if (normalizedLang) {
+          await tx.patient.update({
+            where: { id: dto.patientId },
+            data: { preferredLanguage: normalizedLang },
+          });
+        }
+      }
       await this.audit.record(tx, ctx, {
         action: 'notification_preferences.updated',
         entityType: 'notification_preference',
@@ -256,8 +266,9 @@ export class NotificationsService {
           ...(q.channel ? { channel: q.channel } : {}),
           ...(q.eventType ? { eventType: q.eventType } : {}),
           ...(q.approvalStatus ? { approvalStatus: q.approvalStatus } : {}),
+          ...(q.language ? { language: q.language } : {}),
         },
-        orderBy: [{ channel: 'asc' }, { eventType: 'asc' }, { code: 'asc' }],
+        orderBy: [{ channel: 'asc' }, { eventType: 'asc' }, { code: 'asc' }, { language: 'asc' }],
       });
     });
   }
@@ -531,6 +542,7 @@ export class NotificationsService {
           patientId: true,
           channel: true,
           eventType: true,
+          language: true,
           recipientType: true,
           recipientMasked: true,
           status: true,
@@ -550,9 +562,18 @@ export class NotificationsService {
           appointment: { select: { appointmentNumber: true } },
         },
       });
+      const patientIds = [...new Set(rows.flatMap((r) => (r.patientId ? [r.patientId] : [])))];
+      const patients = patientIds.length > 0
+        ? await tx.patient.findMany({
+            where: { tenantId: ctx.tenantId, id: { in: patientIds } },
+            select: { id: true, fullName: true },
+          })
+        : [];
+      const patientMap = new Map(patients.map((p) => [p.id, p.fullName]));
       return toPage(
         rows.map(({ appointment, ...r }) => ({
           ...r,
+          patientName: r.patientId ? (patientMap.get(r.patientId) ?? null) : null,
           appointmentNumber: appointment?.appointmentNumber ?? null,
         })),
         total,
@@ -650,7 +671,7 @@ export class NotificationsService {
         }),
         tx.whatsappAccount.findFirst({
           where: { tenantId: ctx.tenantId },
-          select: { id: true, status: true, displayPhone: true, lastMessageAt: true, lastError: true },
+          select: { id: true, provider: true, status: true, displayPhone: true, openwaSessionId: true, lastWebhookAt: true, lastMessageAt: true, lastError: true },
         }),
       ]);
       return {
@@ -660,6 +681,7 @@ export class NotificationsService {
           hasWebhookSecret: Boolean(webhookSecretHash),
         })),
         whatsapp: wa,
+        whatsappActiveProvider: this.config.get('WHATSAPP_PROVIDER', { infer: true }),
       };
     });
   }

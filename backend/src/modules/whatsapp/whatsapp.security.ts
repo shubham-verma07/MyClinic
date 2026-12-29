@@ -23,7 +23,7 @@ export interface ParsedWhatsappWebhook {
   statuses: ParsedWhatsappStatusUpdate[];
 }
 
-export type InboundCommand = 'STOP' | 'START' | 'STATUS' | 'BOOK' | 'CANCEL' | 'HELP' | 'UNKNOWN';
+export type InboundCommand = 'STOP' | 'START' | 'STATUS' | 'BOOK' | 'CANCEL' | 'LANGUAGE' | 'HELP' | 'UNKNOWN';
 
 export function hashVerifyToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
@@ -73,12 +73,13 @@ export function sanitizeWhatsappError(message: string): string {
 export function classifyInboundCommand(text: string | null | undefined): InboundCommand {
   if (!text) return 'UNKNOWN';
   const normalized = text.trim().toLowerCase();
-  if (/^(stop|unsubscribe|opt ?out|dnd)\b/.test(normalized)) return 'STOP';
-  if (/^(start|subscribe|opt ?in)\b/.test(normalized)) return 'START';
-  if (/^(status|my\s+appointments?|appointments?|my\s+visits?|schedule)\b/.test(normalized)) return 'STATUS';
-  if (/^(book|new appointment|appointment)\b/.test(normalized)) return 'BOOK';
-  if (/^(cancel)\b/.test(normalized)) return 'CANCEL';
-  if (/^(help|menu|hi|hello|namaste)\b/.test(normalized)) return 'HELP';
+  if (/^(stop|unsubscribe|opt ?out|dnd|बंद|रोकें)\b/.test(normalized)) return 'STOP';
+  if (/^(start|subscribe|opt ?in|शुरू)\b/.test(normalized)) return 'START';
+  if (/^(lang|language|change language|भाषा|भाषा बदलें)\b/.test(normalized)) return 'LANGUAGE';
+  if (/^(status|my\s+appointments?|appointments?|my\s+visits?|schedule|मेरी अपॉइंटमेंट)\b/.test(normalized)) return 'STATUS';
+  if (/^(book|new appointment|appointment|बुक)\b/.test(normalized)) return 'BOOK';
+  if (/^(cancel|रद्द)\b/.test(normalized)) return 'CANCEL';
+  if (/^(help|menu|hi|hello|namaste|नमस्ते|मेनू|मदद)\b/.test(normalized)) return 'HELP';
   return 'UNKNOWN';
 }
 

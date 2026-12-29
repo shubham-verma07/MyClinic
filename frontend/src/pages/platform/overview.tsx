@@ -36,8 +36,8 @@ export function PlatformOverview() {
           ]} />}
         </Loaded>}
       >
-        <Button asChild><Link to={ADD_CLINIC}><Plus />Add clinic</Link></Button>
-        <Button asChild variant="outline"><Link to="/platform/clinics">View all clinics</Link></Button>
+        <Button asChild className="bg-white text-navy hover:bg-sage"><Link to={ADD_CLINIC}><Plus />Add clinic</Link></Button>
+        <Button asChild variant="outline" className="border-white/25 bg-white/10 text-white hover:bg-white/18 hover:text-white"><Link to="/platform/clinics">View all clinics</Link></Button>
       </Welcome>
 
       <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-x-14 gap-y-12 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
@@ -62,8 +62,8 @@ export function PlatformOverview() {
               )}
             </Loaded>
           </Section>
-          <Section title="Recent activity" action={<Link to="/platform/activity" className="font-medium text-primary underline underline-offset-4">View all activity</Link>}>
-            <div className="-mx-4 lg:-mx-5"><Loaded query={activity}>{(data) => <AuditList entries={data.items} showClinic />}</Loaded></div>
+          <Section title="Recent activity" action={<Link to="/platform/activity" className="text-xs font-semibold text-primary underline underline-offset-4">View all activity</Link>}>
+            <div className="mt-2 overflow-hidden rounded-xl border border-border bg-card shadow-[var(--shadow-card)]"><Loaded query={activity}>{(data) => <AuditList entries={data.items} showClinic />}</Loaded></div>
           </Section>
         </div>
         <div className="grid grid-cols-[minmax(0,1fr)] gap-12">

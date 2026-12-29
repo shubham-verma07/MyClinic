@@ -8,6 +8,7 @@ import { PatientsService } from './patients.service.js';
 import {
   CompleteErasureDto, CreatePatientDto, ErasureQuery, MergePatientDto, NoticeQuery, PatientAppointmentsQuery,
   PatientQuery, PatientSearchQuery, PublishNoticeDto, RecordConsentDto, RejectErasureDto, RetentionDto, UpdatePatientDto,
+  VerifyPatientDto,
 } from './privacy.dto.js';
 import { PrivacyService } from './privacy.service.js';
 
@@ -45,6 +46,18 @@ export class PatientsController {
   @ApiOperation({ summary: 'Update patient details or active status' })
   update(@CurrentClinic() ctx: ClinicContext, @Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdatePatientDto) {
     return this.patients.update(ctx, id, dto);
+  }
+
+  @Post(':id/verify') @HttpCode(200) @RequirePermission('patient:manage')
+  @ApiOperation({ summary: 'Verify or unverify a patient identity' })
+  verify(@CurrentClinic() ctx: ClinicContext, @Param('id', ParseUUIDPipe) id: string, @Body() dto: VerifyPatientDto) {
+    return this.patients.verify(ctx, id, dto);
+  }
+
+  @Get(':id/communications') @RequirePermission('patient:read')
+  @ApiOperation({ summary: 'List patient WhatsApp messages and notification delivery history' })
+  communications(@CurrentClinic() ctx: ClinicContext, @Param('id', ParseUUIDPipe) id: string, @Query() q: PageQuery) {
+    return this.patients.communications(ctx, id, q);
   }
 
   @Get(':id/appointments') @RequirePermission('patient:read')
@@ -151,5 +164,6 @@ export class PublicPrivacyController {
 @Module({
   controllers: [PatientsController, PrivacyController, PublicPrivacyController],
   providers: [PatientsService, PrivacyService],
+  exports: [PatientsService],
 })
 export class PrivacyModule {}

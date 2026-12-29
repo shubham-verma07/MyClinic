@@ -15,12 +15,13 @@ const PUBLIC = new Set([
   'post /auth/mfa/login', 'post /auth/password/forgot', 'post /auth/email/verify', 'get /public/clinics/{slug}/privacy-notice',
   'get /integrations/google/callback', 'post /webhooks/google-calendar',
   'get /webhooks/whatsapp', 'post /webhooks/whatsapp',
+  'post /webhooks/openwa',
   'post /webhooks/email', 'post /webhooks/sms',
 ]);
 const STAFF_READABLE = new Set([
-  'get /clinic/profile', 'get /clinic/billing/subscription', 'get /clinic/branches', 'get /clinic/staff', 'get /clinic/staff/{id}', 'get /clinic/dashboard',
+  'get /clinic/profile', 'get /clinic/billing/subscription', 'get /clinic/branches', 'get /clinic/staff', 'get /clinic/staff/{id}', 'get /clinic/dashboard', 'get /clinic/analytics',
   'get /clinic/patients', 'get /clinic/patients/search', 'get /clinic/patients/{id}',
-  'get /clinic/patients/{id}/appointments', 'get /clinic/patients/{id}/consents', 'get /clinic/privacy/notices',
+  'get /clinic/patients/{id}/appointments', 'get /clinic/patients/{id}/communications', 'get /clinic/patients/{id}/consents', 'get /clinic/privacy/notices',
   'get /doctors', 'get /doctors/me', 'get /doctors/{id}', 'get /doctors/{id}/photo', 'get /doctors/{id}/schedule', 'get /doctors/{id}/availability',
   'get /doctors/{id}/breaks', 'get /doctors/{id}/leaves', 'get /leaves', 'get /holidays', 'get /calendar/day', 'get /calendar/week',
   'get /calendar/month', 'get /scheduling-settings',
@@ -33,7 +34,11 @@ const STAFF_SELF_WRITABLE = new Set([
   'post /notifications/{id}/read', 'post /notifications/read-all', 'put /notification-preferences',
 ]);
 const STAFF_READABLE_REQUIRES_QUERY = new Set(['get /appointments/availability']);
-const RECEPTION_READABLE = new Set(['get /schedule-conflicts']);
+const RECEPTION_READABLE = new Set([
+  'get /schedule-conflicts',
+  'get /integrations/whatsapp/conversations',
+  'get /integrations/whatsapp/conversations/staff',
+]);
 /** Doctors reach these for themselves only; the walk below uses an unknown doctor. */
 const DOCTOR_OWN = new Set([
   'put /doctors/{id}/schedule', 'delete /doctors/{id}/schedule/{scheduleId}', 'post /doctors/{id}/schedule-overrides', 'get /doctors/{id}/schedule-history',
@@ -49,8 +54,10 @@ const DOCTOR_OWN = new Set([
   'post /appointments/{id}/approve-reschedule', 'post /appointments/{id}/cancel',
 ]);
 const RECEPTION_WRITABLE = new Set([
-  'post /clinic/patients', 'patch /clinic/patients/{id}', 'post /clinic/patients/{id}/consents',
+  'post /clinic/patients', 'patch /clinic/patients/{id}', 'post /clinic/patients/{id}/verify', 'post /clinic/patients/{id}/consents',
   'post /clinic/patients/{id}/erasure-requests',
+  'get /integrations/whatsapp/conversations/{id}/messages', 'patch /integrations/whatsapp/conversations/{id}',
+  'post /integrations/whatsapp/conversations/{id}/reply',
   'post /appointments', 'post /appointments/holds', 'delete /appointments/holds/{id}',
   'post /appointments/{id}/complete', 'post /appointments/{id}/no-show',
   'post /appointments/{id}/reschedule-request', 'post /appointments/{id}/cancel',
@@ -93,7 +100,7 @@ it('describes every appointment route and exposes all patient routes in the API 
     for (const op of Object.values(methods)) expect((op as { summary?: string }).summary, path).toBeTruthy();
   }
   const patients = Object.entries(document.paths).filter(([p]) => p.startsWith('/api/v1/clinic/patients'));
-  expect(patients.flatMap(([, methods]) => Object.values(methods)).length).toBe(12);
+  expect(patients.flatMap(([, methods]) => Object.values(methods)).length).toBe(14);
 });
 
 it('describes every Phase 6 notification and automation route in Swagger', () => {

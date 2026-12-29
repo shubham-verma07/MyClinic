@@ -257,9 +257,15 @@ describe('WhatsApp Business Cloud API integration', () => {
     const patientPhone = '919876522222';
     let replies = sentTexts.length;
 
-    // 1. Hi -> Welcome menu
+    // 1. Hi -> Bilingual language prompt
     expect((await sendInboundText(patientPhone, 'Hi')).status).toBe(200);
     let reply = await waitForReply(++replies);
+    expect(reply.body).toContain('English');
+    expect(reply.body).toContain('हिंदी');
+
+    // 1b. Select English (1) -> Welcome menu
+    expect((await sendInboundText(patientPhone, '1')).status).toBe(200);
+    reply = await waitForReply(++replies);
     expect(reply.body).toContain('Book Appointment');
 
     // 2. Select Book Appointment (1) -> auto-selects single branch, lists doctors

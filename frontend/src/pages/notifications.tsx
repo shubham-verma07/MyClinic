@@ -5,6 +5,7 @@ import { Link } from 'react-router'
 import { toast } from 'sonner'
 import { Chip, Empty, Filter, Loaded, PageHeader, Pager, Panel } from '@/components/common'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -151,9 +152,9 @@ function NotificationCenterContent({ clinicId, timezone }: { clinicId?: string; 
             <Empty>{unreadOnly ? 'No unread notifications.' : 'No notifications yet.'}</Empty>
           ) : (
             <>
-              <ul className="divide-y">
+              <ul className="divide-y divide-border">
                 {data.items.map((n) => (
-                  <li key={n.id} className={cn('flex flex-col gap-2 py-4 sm:flex-row sm:items-start sm:justify-between', !n.isRead && 'font-medium')}>
+                  <li key={n.id} className={cn('flex flex-col gap-2 px-5 py-4 transition-colors hover:bg-accent/35 sm:flex-row sm:items-start sm:justify-between', !n.isRead && 'bg-ok/25 font-medium')}>
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         {!n.isRead && (
@@ -206,12 +207,10 @@ function NotificationCenterContent({ clinicId, timezone }: { clinicId?: string; 
                     ['whatsappEnabled', 'WhatsApp notifications'],
                     ['smsEnabled', 'SMS notifications'],
                   ] as const).map(([key, label]) => (
-                    <label key={key} className="flex items-center gap-3 text-sm">
-                      <input
-                        type="checkbox"
-                        className="size-4 accent-primary"
+                    <label key={key} className="flex cursor-pointer items-center gap-3 text-sm">
+                      <Checkbox
                         checked={currentPrefs[key]}
-                        onChange={(e) => setDraft({ ...currentPrefs, [key]: e.target.checked })}
+                        onCheckedChange={(v) => setDraft({ ...currentPrefs, [key]: v === true })}
                       />
                       <span>{label}</span>
                     </label>

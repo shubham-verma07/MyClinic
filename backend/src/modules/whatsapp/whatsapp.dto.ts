@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsBoolean, IsIn, IsObject, IsOptional, IsString, IsUUID, Matches, MaxLength, MinLength } from 'class-validator';
+import { IsBoolean, IsIn, IsObject, IsOptional, IsString, IsUUID, Matches, MaxLength, MinLength, ValidateIf } from 'class-validator';
 import { PageQuery } from '../../common/pagination.js';
 import { RequiredText } from '../../common/validators.js';
 import { WhatsappDirection, WhatsappMessageStatus } from '../../generated/prisma/enums.js';
@@ -57,4 +57,79 @@ export class WhatsappMessageQuery extends PageQuery {
   @ApiPropertyOptional({ enum: WhatsappMessageStatus })
   @IsOptional() @IsIn(Object.values(WhatsappMessageStatus))
   status?: WhatsappMessageStatus;
+}
+
+export class StartOpenWaSessionDto {
+  @ApiPropertyOptional({ description: 'Optional alphanumeric/hyphen OpenWA session name (3-50 chars)' })
+  @IsOptional() @IsString() @MinLength(3) @MaxLength(50) @Matches(/^[a-zA-Z0-9-]+$/)
+  sessionName?: string;
+}
+
+export class DisconnectOpenWaSessionDto {
+  @ApiPropertyOptional({ default: false, description: 'When true, unlinks the WhatsApp device via /logout' })
+  @IsOptional() @IsBoolean()
+  logout?: boolean;
+}
+
+export const WHATSAPP_CONVERSATION_STATUSES = ['OPEN', 'HANDED_OVER', 'CLOSED'] as const;
+export type WhatsappConversationStatus = (typeof WHATSAPP_CONVERSATION_STATUSES)[number];
+
+export class WhatsappConversationQuery extends PageQuery {
+  @ApiPropertyOptional({ enum: WHATSAPP_CONVERSATION_STATUSES })
+  @IsOptional() @IsIn(WHATSAPP_CONVERSATION_STATUSES)
+  status?: WhatsappConversationStatus;
+
+  @ApiPropertyOptional({ description: 'Search by patient name or last 4 phone digits' })
+  @IsOptional() @IsString() @MaxLength(100)
+  search?: string;
+
+  @ApiPropertyOptional({ default: false })
+  @IsOptional() @IsIn(['true', 'false'])
+  unreadOnly?: string;
+
+  @ApiPropertyOptional({ default: false })
+  @IsOptional() @IsIn(['true', 'false'])
+  assignedToMe?: string;
+}
+
+export class UpdateWhatsappConversationDto {
+  @ApiPropertyOptional({ enum: WHATSAPP_CONVERSATION_STATUSES })
+  @IsOptional() @IsIn(WHATSAPP_CONVERSATION_STATUSES)
+  status?: WhatsappConversationStatus;
+
+  @ApiPropertyOptional({ description: 'Pause or resume automated booking bot replies' })
+  @IsOptional() @IsBoolean()
+  automationPaused?: boolean;
+
+  @ApiPropertyOptional({ nullable: true, format: 'uuid', description: 'Assign conversation to an active clinic staff member (null clears)' })
+  @ValidateIf((_o, v) => v !== undefined && v !== null)
+  @IsUUID()
+  assignedMembershipId?: string | null;
+
+  @ApiPropertyOptional({ description: 'Mark all unread inbound messages in this conversation as read' })
+  @IsOptional() @IsBoolean()
+  markRead?: boolean;
+}
+
+export class SendWhatsappReplyDto {
+  @RequiredText(1, 2000)
+  text!: string;
+}
+
+export class UpdateWhatsappAutomationDto {
+  @ApiPropertyOptional({ enum: ['en', 'hi'], description: 'Default WhatsApp communication language when patient has not yet chosen one' })
+  @IsOptional() @IsIn(['en', 'hi'])
+  defaultLanguage?: 'en' | 'hi';
+
+  @ApiPropertyOptional({ description: 'Enable native interactive WhatsApp polls for booking menus (falls back to numbered text on error)' })
+  @IsOptional() @IsBoolean()
+  interactiveBookingEnabled?: boolean;
+
+  @ApiPropertyOptional({ description: 'Enable automatic WhatsApp appointment confirmation when admin approves' })
+  @IsOptional() @IsBoolean()
+  approvalConfirmationEnabled?: boolean;
+
+  @ApiPropertyOptional({ description: 'Enable automatic WhatsApp reminder 2 hours before confirmed appointments' })
+  @IsOptional() @IsBoolean()
+  reminder2hEnabled?: boolean;
 }

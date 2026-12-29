@@ -1,16 +1,17 @@
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query'
-import { Download, GitMerge, History, ShieldPlus } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Download, GitMerge, History, MessageSquare, ShieldAlert, ShieldPlus } from 'lucide-react'
 import { useState, type KeyboardEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { toast } from 'sonner'
 import { MergePatientDialog } from '@/components/appointment-dialogs'
-import { ConfirmButton, Empty, Loaded, PageHeader, Pager, Panel, Section, StatusBadge } from '@/components/common'
+import { Chip, ConfirmButton, Empty, Figures, Loaded, PageHeader, Pager, Panel, Section, StatusBadge } from '@/components/common'
 import { PatientForm } from '@/components/patient-form'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Textarea } from '@/components/ui/textarea'
 import { api, query } from '@/lib/api'
 import { APPOINTMENT_STATUS_LABELS, APPOINTMENT_STATUS_TONES } from '@/lib/appointments'
 import { formatAddress, formatDate, formatDateTime, formatPhone } from '@/lib/format'
@@ -19,7 +20,8 @@ import { queryClient, useClinic } from '@/lib/session'
 import type { NotificationPreferenceItem } from '@/lib/notifications'
 import type {
   ConsentAction, ConsentGiver, ConsentHistoryItem, ConsentMethod, ConsentPurpose, Page, PatientAccess,
-  PatientAppointment, PatientAppointmentBucket, PatientDetail, PatientExport, PatientGender, PrivacyNotice,
+  PatientAppointment, PatientAppointmentBucket, PatientCommunicationsResponse, PatientDetail, PatientExport,
+  PatientGender, PatientRegistrationSource, PrivacyNotice,
 } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
@@ -35,14 +37,21 @@ const GENDER_LABELS: Record<PatientGender, string> = {
   OTHER: 'Other',
   PREFER_NOT_TO_SAY: 'Prefer not to say',
 }
+const SOURCE_LABELS: Record<PatientRegistrationSource, string> = {
+  MANUAL: 'Manual registration',
+  WHATSAPP: 'WhatsApp self-service',
+  ONLINE: 'Online booking',
+  IMPORT: 'Imported',
+}
 const ACCESS: Record<PatientAccess['action'], string> = {
   LIST: 'saw the name in a list', VIEW: 'opened the record', CREATE: 'added the patient', UPDATE: 'changed the record', EXPORT: 'exported the record', ERASE: 'erased the record', MERGE: 'merged the record',
 }
-type AppointmentTab = Exclude<PatientAppointmentBucket, 'all'>
+type AppointmentTab = PatientAppointmentBucket
 const APPOINTMENT_TABS: { value: AppointmentTab; label: string; empty: string }[] = [
   { value: 'upcoming', label: 'Upcoming', empty: 'No upcoming appointments.' },
-  { value: 'history', label: 'History', empty: 'No past appointments yet.' },
-  { value: 'cancelled', label: 'Cancelled', empty: 'No cancelled or declined appointments.' },
+  { value: 'history', label: 'History & no-show', empty: 'No past appointments yet.' },
+  { value: 'cancelled', label: 'Cancelled / rejected', empty: 'No cancelled or declined appointments.' },
+  { value: 'all', label: 'All', empty: 'No appointments yet.' },
 ]
 
 export function PatientPage() {
@@ -67,6 +76,15 @@ export function PatientPage() {
       method: 'PATCH',
       clinicId: clinic.id,
       body: { isActive },
+    })
+    await queryClient.invalidateQueries({ queryKey: ['clinic', clinic.id, 'patients'] })
+  }
+
+  async function setVerified(id: string, verified: boolean) {
+    await api<PatientDetail>(`/clinic/patients/${id}/verify`, {
+      method: 'POST',
+      clinicId: clinic.id,
+      body: { verified },
     })
     await queryClient.invalidateQueries({ queryKey: ['clinic', clinic.id, 'patients'] })
   }
@@ -117,10 +135,39 @@ export function PatientPage() {
                 note={
                   <span className="flex flex-wrap items-center gap-2">
                     <span>Patient since {formatDate(p.createdAt, clinic.timezone)}</span>
+                    <Chip tone={p.registrationSource === 'WHATSAPP' ? 'bg-ok text-ok-foreground' : 'bg-secondary'}>
+                      {SOURCE_LABELS[p.registrationSource ?? 'MANUAL']}
+                    </Chip>
+                    <StatusBadge tone={p.isVerified ? 'good' : 'waiting'}>
+                      {p.isVerified ? 'Identity verified' : 'Unverified identity'}
+                    </StatusBadge>
                     <StatusBadge tone={isActive ? 'good' : 'off'}>{isActive ? 'Active' : 'Inactive'}</StatusBadge>
                   </span>
                 }
               >
+                {canManage && isEditable && (
+                  p.isVerified ? (
+                    <ConfirmButton
+                      key="unverify"
+                      label="Mark unverified"
+                      title={`Mark ${p.fullName} as unverified?`}
+                      description="Use this if identity details need to be re-checked at the reception desk."
+                      confirm="Mark unverified"
+                      done="Marked as unverified"
+                      action={() => setVerified(p.id, false)}
+                    />
+                  ) : (
+                    <ConfirmButton
+                      key="verify"
+                      label="Verify identity"
+                      title={`Verify identity for ${p.fullName}?`}
+                      description="Confirm you have verified this patient's identity (for example, name and DOB at reception) before marking the profile verified."
+                      confirm="Mark verified"
+                      done="Patient identity verified"
+                      action={() => setVerified(p.id, true)}
+                    />
+                  )
+                )}
                 {canManage && isEditable && <Button variant="outline" onClick={() => setEditing(true)}>Edit patient</Button>}
                 {canManage && isEditable && (
                   isActive ? (
@@ -187,8 +234,61 @@ export function PatientPage() {
                     : `${p.mergedFromIds!.length} duplicate patient records have been merged into this record.`}
                 </p>
               )}
-              <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-x-14 gap-y-10 lg:grid-cols-2">
-                <Section title="Profile & contact">
+              {p.hasPublishedPrivacyNotice === false && (
+                <div role="status" className="mb-6 flex items-start gap-3 rounded-lg border border-pending-foreground/25 bg-pending px-4 py-3 text-sm text-pending-foreground">
+                  <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0" />
+                  <p>
+                    <strong>No privacy notice is published yet.</strong> Consent cannot be recorded as granted, and automated WhatsApp reminders remain paused until a clinic admin publishes a notice in{' '}
+                    {canPrivacy
+                      ? <Link to={`/c/${clinic.id}/settings/privacy`} className="font-semibold underline underline-offset-4">Settings → Privacy &amp; data</Link>
+                      : 'Settings → Privacy & data'}.
+                  </p>
+                </div>
+              )}
+              {!p.isVerified && isEditable && (
+                <div role="status" className="mb-6 flex items-start gap-3 rounded-lg border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
+                  <ShieldAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-primary" />
+                  <p>
+                    <strong>Unverified identity.</strong>{' '}
+                    {p.registrationSource === 'WHATSAPP'
+                      ? 'This patient registered automatically via WhatsApp self-service. Do not treat the name or WhatsApp profile name as verified identity until checked at reception.'
+                      : 'Verify this patient’s identity details at reception before disclosing visit history.'}
+                  </p>
+                </div>
+              )}
+              {p.appointmentStats && (
+                <div className="mb-6 overflow-hidden rounded-xl border border-border bg-card shadow-[var(--shadow-card)]">
+                  <Figures
+                    items={[
+                      { label: 'Total appointments', value: p.appointmentStats.total },
+                      { label: 'Upcoming', value: p.appointmentStats.upcoming },
+                      { label: 'Pending approval', value: p.appointmentStats.pendingApproval },
+                      { label: 'Completed', value: p.appointmentStats.completed },
+                      { label: 'Cancelled / rejected', value: p.appointmentStats.cancelled },
+                      { label: 'No-shows', value: p.appointmentStats.noShow },
+                    ]}
+                  />
+                </div>
+              )}
+              <nav aria-label="Patient 360 sections" className="mb-7 flex max-w-full flex-wrap gap-1.5 border-b border-border pb-3">
+                {[
+                  { href: '#patient-info', label: 'Overview' },
+                  { href: '#patient-consent', label: 'Privacy & consent' },
+                  { href: '#patient-appointments', label: 'Appointments' },
+                  { href: '#patient-communications', label: 'Communications' },
+                  ...(canPrivacy ? [{ href: '#patient-access', label: 'Access log' }] : []),
+                ].map((nav) => (
+                  <a
+                    key={nav.href}
+                    href={nav.href}
+                    className="rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-muted-foreground transition-[transform,border-color,color,box-shadow] duration-150 hover:-translate-y-0.5 hover:border-primary/40 hover:text-foreground hover:shadow-[var(--shadow-card)]"
+                  >
+                    {nav.label}
+                  </a>
+                ))}
+              </nav>
+              <div id="patient-info" className="scroll-mt-20 grid grid-cols-[minmax(0,1fr)] items-start gap-x-10 gap-y-8 lg:grid-cols-2">
+                <Section title="Personal & contact information">
                   <dl className="divide-y">
                     <div className="flex justify-between gap-4 py-3"><dt className="text-muted-foreground">Status</dt><dd><StatusBadge tone={isActive ? 'good' : 'off'}>{isActive ? 'Active' : 'Inactive'}</StatusBadge></dd></div>
                     <div className="flex justify-between gap-4 py-3"><dt className="text-muted-foreground">Phone</dt><dd className="tabular-nums">{p.phone ? <a href={`tel:${p.phone}`} className="font-medium text-primary underline underline-offset-4">{formatPhone(p.phone)}</a> : 'Not given'}</dd></div>
@@ -199,8 +299,43 @@ export function PatientPage() {
                     <div className="flex justify-between gap-4 py-3"><dt className="text-muted-foreground">Address</dt><dd className="min-w-0 max-w-xs break-words text-right">{address || 'Not given'}</dd></div>
                   </dl>
                 </Section>
-                <Section
-                  title="Consent"
+                <Section title="Registration & verification">
+                  <dl className="divide-y">
+                    <div className="flex justify-between gap-4 py-3">
+                      <dt className="text-muted-foreground">Registration source</dt>
+                      <dd><Chip tone={p.registrationSource === 'WHATSAPP' ? 'bg-ok text-ok-foreground' : 'bg-secondary'}>{SOURCE_LABELS[p.registrationSource ?? 'MANUAL']}</Chip></dd>
+                    </div>
+                    <div className="flex justify-between gap-4 py-3">
+                      <dt className="text-muted-foreground">Registered on</dt>
+                      <dd className="tabular-nums">{formatDateTime(p.createdAt, clinic.timezone)}</dd>
+                    </div>
+                    <div className="flex justify-between gap-4 py-3">
+                      <dt className="text-muted-foreground">Identity verification</dt>
+                      <dd>
+                        <StatusBadge tone={p.isVerified ? 'good' : 'waiting'}>
+                          {p.isVerified ? 'Verified' : 'Unverified'}
+                        </StatusBadge>
+                      </dd>
+                    </div>
+                    {p.verifiedAt && (
+                      <div className="flex justify-between gap-4 py-3">
+                        <dt className="text-muted-foreground">Verified by</dt>
+                        <dd className="text-right text-sm">
+                          {p.verifiedByName ?? 'Staff'} · <span className="tabular-nums">{formatDateTime(p.verifiedAt, clinic.timezone)}</span>
+                        </dd>
+                      </div>
+                    )}
+                    <div className="flex justify-between gap-4 py-3">
+                      <dt className="text-muted-foreground">Last appointment</dt>
+                      <dd className="tabular-nums">
+                        {p.appointmentStats?.lastAppointmentAt ? formatDateTime(p.appointmentStats.lastAppointmentAt, clinic.timezone) : 'None yet'}
+                      </dd>
+                    </div>
+                  </dl>
+                </Section>
+                <div id="patient-consent" className="scroll-mt-20">
+                  <Section
+                    title="Privacy & consent records"
                   action={(
                     <div className="flex flex-wrap gap-2">
                       <Button variant="outline" size="sm" onClick={() => setHistoryOpen(true)}>
@@ -227,10 +362,20 @@ export function PatientPage() {
                       )
                     })}
                   </dl>
-                </Section>
-                <PatientAppointments key={p.id} patientId={p.id} />
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    Booking consent and notification / marketing consent are tracked separately and require a published privacy notice before granting.
+                  </p>
+                  </Section>
+                </div>
+                <PatientNotes key={`notes-${p.id}-${p.internalNotes ?? ''}`} clinicId={clinic.id} patient={p} canEdit={canManage && isEditable} />
+                <div id="patient-appointments" className="scroll-mt-20 lg:col-span-2">
+                  <PatientAppointments key={p.id} patientId={p.id} />
+                </div>
+                <div id="patient-communications" className="scroll-mt-20 lg:col-span-2">
+                  <PatientCommunications key={`comm-${p.id}`} clinicId={clinic.id} patientId={p.id} timeZone={clinic.timezone} canOpenInbox={canManage} />
+                </div>
                 {canManage && isEditable && <PatientCommunicationPreferences key={`pref-${p.id}`} clinicId={clinic.id} patientId={p.id} />}
-                {canPrivacy && <AccessLog patientId={p.id} />}
+                {canPrivacy && <div id="patient-access" className="scroll-mt-20 lg:col-span-2"><AccessLog patientId={p.id} /></div>}
               </div>
               <Dialog open={editing} onOpenChange={setEditing}>
                 <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-xl">{editing && <PatientForm clinicId={clinic.id} patient={p} onDone={() => setEditing(false)} />}</DialogContent>
@@ -583,6 +728,145 @@ function PatientCommunicationPreferences({ clinicId, patientId }: { clinicId: st
       <p className="mt-2 text-xs text-muted-foreground">
         Appointment messages also require active APPOINTMENT_MESSAGES consent.
       </p>
+    </Section>
+  )
+}
+
+function PatientNotes({ clinicId, patient, canEdit }: { clinicId: string; patient: PatientDetail; canEdit: boolean }) {
+  const [notes, setNotes] = useState(patient.internalNotes ?? '')
+  const save = useMutation({
+    mutationFn: () => api<PatientDetail>(`/clinic/patients/${patient.id}`, {
+      method: 'PATCH',
+      clinicId,
+      body: { internalNotes: notes.trim() || null },
+    }),
+    onSuccess: async () => {
+      toast.success('Administrative notes saved.')
+      await queryClient.invalidateQueries({ queryKey: ['clinic', clinicId, 'patients', 'one', patient.id] })
+    },
+    onError: (err: Error) => toast.error(err.message),
+  })
+  return (
+    <Section title="Internal administrative notes">
+      <p className="mb-3 text-xs text-muted-foreground">
+        For front-desk coordination only (e.g., preferred contact window or verification remarks). Never enter clinical diagnoses or prescriptions here.
+      </p>
+      {canEdit ? (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            save.mutate()
+          }}
+          className="grid gap-3"
+        >
+          <Textarea
+            aria-label="Internal administrative notes"
+            rows={4}
+            maxLength={2000}
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            placeholder="Add administrative notes…"
+          />
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-xs text-muted-foreground tabular-nums">{notes.length}/2000</span>
+            <Button type="submit" size="sm" disabled={save.isPending}>
+              <CheckCircle2 aria-hidden className="size-4" />
+              {save.isPending ? 'Saving…' : 'Save notes'}
+            </Button>
+          </div>
+        </form>
+      ) : (
+        <p className="whitespace-pre-wrap rounded-lg border bg-muted/30 p-3 text-sm text-muted-foreground">
+          {patient.internalNotes || 'No administrative notes recorded.'}
+        </p>
+      )}
+    </Section>
+  )
+}
+
+function PatientCommunications({ clinicId, patientId, timeZone, canOpenInbox }: { clinicId: string; patientId: string; timeZone: string; canOpenInbox: boolean }) {
+  const [page, setPage] = useState(1)
+  const comms = useQuery({
+    queryKey: ['clinic', clinicId, 'patients', 'communications', patientId, page],
+    placeholderData: keepPreviousData,
+    queryFn: () => api<PatientCommunicationsResponse>(
+      `/clinic/patients/${patientId}/communications${query({ page, pageSize: 10 })}`,
+      { clinicId },
+    ),
+  })
+  return (
+    <Section
+      title="Communication history"
+      className="lg:col-span-2"
+      action={canOpenInbox ? (
+        <Button asChild size="sm" variant="outline">
+          <Link to={`/c/${clinicId}/inbox`}>
+            <MessageSquare aria-hidden className="size-4" />
+            Open WhatsApp inbox
+          </Link>
+        </Button>
+      ) : undefined}
+    >
+      <Loaded query={comms}>
+        {(data) => (
+          <div className="grid gap-6">
+            <Panel>
+              <div className="border-b px-5 py-3">
+                <h3 className="text-sm font-semibold">WhatsApp messages</h3>
+              </div>
+              {data.whatsapp.items.length === 0 ? (
+                <Empty>No WhatsApp messages recorded for this patient yet.</Empty>
+              ) : (
+                <>
+                  <ul className="divide-y">
+                    {data.whatsapp.items.map((m) => (
+                      <li key={m.id} className="grid gap-1 px-5 py-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-sm font-medium">
+                            {m.direction === 'INBOUND' ? 'Patient (inbound)' : m.senderName ? `${m.senderName} (staff)` : 'Clinic bot (outbound)'}
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <StatusBadge tone={m.status === 'FAILED' ? 'alert' : m.status === 'SKIPPED_NO_CONSENT' ? 'off' : 'good'}>
+                              {m.status}
+                            </StatusBadge>
+                            <time dateTime={m.createdAt} className="text-xs text-muted-foreground tabular-nums">
+                              {formatDateTime(m.createdAt, timeZone)}
+                            </time>
+                          </div>
+                        </div>
+                        <p className="whitespace-pre-wrap text-sm text-muted-foreground">{m.body ?? m.summary ?? m.templateName ?? '—'}</p>
+                        {m.errorMessage && <p className="text-xs text-destructive">{m.errorMessage}</p>}
+                      </li>
+                    ))}
+                  </ul>
+                  <Pager data={data.whatsapp} onPage={setPage} />
+                </>
+              )}
+            </Panel>
+            {data.notifications.length > 0 && (
+              <Panel>
+                <div className="border-b px-5 py-3">
+                  <h3 className="text-sm font-semibold">Notification deliveries</h3>
+                </div>
+                <ul className="divide-y">
+                  {data.notifications.map((d) => (
+                    <li key={d.id} className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-sm">
+                      <div>
+                        <p className="font-medium">{d.eventType} <span className="font-normal text-muted-foreground">({d.channel})</span></p>
+                        {d.failureReason && <p className="text-xs text-destructive">{d.failureReason}</p>}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <StatusBadge tone={d.status === 'FAILED' ? 'alert' : d.status === 'SKIPPED' ? 'off' : 'good'}>{d.status}</StatusBadge>
+                        <time dateTime={d.createdAt} className="text-xs text-muted-foreground tabular-nums">{formatDateTime(d.createdAt, timeZone)}</time>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </Panel>
+            )}
+          </div>
+        )}
+      </Loaded>
     </Section>
   )
 }

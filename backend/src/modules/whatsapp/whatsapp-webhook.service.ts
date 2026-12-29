@@ -56,6 +56,9 @@ export class WhatsappWebhookService {
    * Returns HTTP 403 for missing parameters, invalid hub.mode, or unrecognized verify tokens.
    */
   async verifyChallenge(mode?: string, token?: string, challenge?: string): Promise<string> {
+    if (this.config.get('WHATSAPP_PROVIDER', { infer: true }) === 'openwa') {
+      throw AppError.conflict('META_PROVIDER_INACTIVE', 'Meta webhook verification is inactive while WHATSAPP_PROVIDER=openwa.');
+    }
     if (mode !== 'subscribe' || !token || !challenge) {
       throw AppError.forbidden('INVALID_WEBHOOK', 'Invalid WhatsApp webhook verification parameters.');
     }
@@ -88,6 +91,9 @@ export class WhatsappWebhookService {
     signatureHeader?: string;
     payload: unknown;
   }): Promise<{ processedMessages: number; processedStatuses: number }> {
+    if (this.config.get('WHATSAPP_PROVIDER', { infer: true }) === 'openwa') {
+      throw AppError.conflict('META_PROVIDER_INACTIVE', 'Meta webhook receiver is inactive while WHATSAPP_PROVIDER=openwa.');
+    }
     const parsed = parseWhatsappWebhook(params.payload);
     const phoneNumberIds = new Set([
       ...parsed.messages.map((m) => m.phoneNumberId),

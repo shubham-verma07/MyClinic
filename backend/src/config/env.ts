@@ -1,8 +1,8 @@
 import { plainToInstance, Type } from 'class-transformer';
 import {
-  IsIn, IsInt, IsNotIn, IsOptional, IsString, IsUrl, Matches, Max, Min, MinLength, ValidateIf, validateSync,
+  IsIn, IsInt, IsNotIn, IsOptional, IsString, IsUrl, Matches, Max, MaxLength, Min, MinLength, ValidateIf, validateSync,
 } from 'class-validator';
-import { DEFAULT_WHATSAPP_WEBHOOK_PATH, isLoopbackHttpUrl } from './urls.js';
+import { DEFAULT_OPENWA_WEBHOOK_PATH, DEFAULT_WHATSAPP_WEBHOOK_PATH, isLoopbackHttpUrl } from './urls.js';
 
 /** Compose passes unset variables as empty strings. */
 const IfSet = () => ValidateIf((_e, value) => value !== undefined && value !== '');
@@ -158,12 +158,42 @@ export class Env {
   @Type(() => Number) @IsInt() @Min(5) @Max(1440)
   GOOGLE_STALE_SYNC_MINUTES = 30;
 
-  // WhatsApp Business Cloud API (Meta Graph API).
-  // Per-clinic encrypted credentials in `whatsapp_accounts` take precedence;
-  // WHATSAPP_PROVIDER=meta enables an optional platform-wide env fallback.
-  @IsIn(['none', 'meta'])
-  WHATSAPP_PROVIDER: 'none' | 'meta' = 'none';
+  // WhatsApp provider selection: 'openwa' (current), 'meta' (future), or 'none' (disabled).
+  // Only the active provider's required variables are validated.
+  @IsIn(['none', 'openwa', 'meta'])
+  WHATSAPP_PROVIDER: 'none' | 'openwa' | 'meta' = 'none';
 
+  // OpenWA self-hosted gateway (https://github.com/rmyndharis/OpenWA, v0.42.1).
+  @ValidateIf((e: Env) => e.WHATSAPP_PROVIDER === 'openwa')
+  @IsUrl({ require_tld: false, require_protocol: true })
+  OPENWA_BASE_URL = 'http://openwa-gateway:2785';
+
+  @ValidateIf((e: Env) => e.WHATSAPP_PROVIDER === 'openwa')
+  @IsString() @MinLength(16)
+  OPENWA_API_KEY?: string;
+
+  /** Optional default OpenWA session ID or name when routing platform fallback webhooks. */
+  @IfSet() @IsString() @MinLength(3) @MaxLength(80)
+  OPENWA_SESSION_ID?: string;
+
+  /** Base URL OpenWA calls back for webhooks (e.g. http://backend:3000 inside Docker). */
+  @IfSet() @IsUrl({ require_tld: false, require_protocol: true })
+  OPENWA_WEBHOOK_BASE_URL?: string;
+
+  @IfSet() @Matches(/^\/[a-zA-Z0-9/_-]+$/)
+  OPENWA_WEBHOOK_PATH = DEFAULT_OPENWA_WEBHOOK_PATH;
+
+  /** HMAC-SHA256 secret used to verify OpenWA `X-OpenWA-Signature` webhook headers. */
+  @ValidateIf((e: Env) => e.WHATSAPP_PROVIDER === 'openwa')
+  @IsString() @MinLength(16)
+  OPENWA_WEBHOOK_SECRET?: string;
+
+  /** Optional clinic UUID receiving OpenWA webhooks when no clinic session row matches. */
+  @IfSet() @Matches(/^[0-9a-f-]{36}$/i)
+  OPENWA_DEFAULT_CLINIC_ID?: string;
+
+  // Meta WhatsApp Business Cloud API (future provider; inactive when WHATSAPP_PROVIDER != 'meta').
+  // Per-clinic encrypted credentials in `whatsapp_accounts` take precedence when active.
   @ValidateIf((e: Env) => e.WHATSAPP_PROVIDER === 'meta') @IsString() @MinLength(1)
   WHATSAPP_ACCESS_TOKEN?: string;
 

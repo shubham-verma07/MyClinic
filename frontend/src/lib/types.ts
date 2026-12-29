@@ -98,11 +98,19 @@ export interface Staff {
 export type PatientGender = 'FEMALE' | 'MALE' | 'OTHER' | 'PREFER_NOT_TO_SAY'
 export type PatientAppointmentBucket = 'upcoming' | 'history' | 'cancelled' | 'all'
 
+export type PatientRegistrationSource = 'MANUAL' | 'WHATSAPP' | 'ONLINE' | 'IMPORT'
+
 /** Lists carry only the last digits of `phone`. */
 export interface Patient {
   id: string
   fullName: string
   phone: string | null
+  phoneLast4?: string | null
+  registrationSource?: PatientRegistrationSource
+  isVerified?: boolean
+  verifiedAt?: string | null
+  totalAppointments?: number
+  lastAppointmentAt?: string | null
   email?: string | null
   dateOfBirth?: Day | null
   gender?: PatientGender | null
@@ -180,9 +188,53 @@ export type WhatsappDirection = 'INBOUND' | 'OUTBOUND'
 export type WhatsappMessageType = 'TEMPLATE' | 'TEXT' | 'INTERACTIVE' | 'SYSTEM'
 export type WhatsappMessageStatus = 'QUEUED' | 'SENT' | 'DELIVERED' | 'READ' | 'FAILED' | 'SKIPPED_NO_CONSENT'
 
-export interface WhatsappStatusResponse {
+export type WhatsappProviderKind = 'openwa' | 'meta' | 'none'
+
+export interface OpenWaSessionStatus {
+  provider: 'openwa'
   configured: boolean
+  status: 'DISCONNECTED' | 'INITIALIZING' | 'QR_READY' | 'AUTHENTICATING' | 'CONNECTED' | 'ACTION_REQUIRED' | 'FAILED'
+  integrationStatus: string
+  sessionId?: string | null
+  sessionName?: string | null
+  displayPhone?: string | null
+  pushName?: string | null
+  qrCode?: string | null
+  gatewayHealthy?: boolean | null
   webhookUrl: string
+  lastWebhookAt: string | null
+  lastWebhookError: string | null
+  lastMessageAt: string | null
+  connectedAt: string | null
+  disconnectedAt: string | null
+  lastError?: string | null
+}
+
+export interface WhatsappAutomationSummary {
+  hasPublishedPrivacyNotice: boolean
+  defaultLanguage: 'en' | 'hi'
+  interactiveBookingEnabled: boolean
+  approvalConfirmationEnabled: boolean
+  reminder2hEnabled: boolean
+  pendingNotificationCount: number
+  skippedNoConsentCount: number
+  failedNotificationCount: number
+  lastSuccessfulMessageAt: string | null
+  lastFailedMessageAt: string | null
+  lastFailedReason: string | null
+}
+
+export interface WhatsappStatusResponse {
+  activeProvider?: WhatsappProviderKind
+  configured: boolean
+  source?: 'clinic' | 'env'
+  webhookUrl: string
+  automation?: WhatsappAutomationSummary
+  openwa?: OpenWaSessionStatus
+  meta?: {
+    status: 'inactive' | 'configured' | 'not_configured'
+    label: string
+  }
   account: {
     id: string
     wabaId: string
@@ -198,7 +250,7 @@ export interface WhatsappStatusResponse {
     lastError: string | null
     connectedAt: string | null
     disconnectedAt: string | null
-    updatedAt: string
+    updatedAt: string | null
   } | null
 }
 
@@ -254,10 +306,150 @@ export interface ClinicBillingOverview {
   }
 }
 
+export interface PatientAppointmentStats {
+  total: number
+  upcoming: number
+  pendingApproval: number
+  completed: number
+  cancelled: number
+  noShow: number
+  lastAppointmentAt: string | null
+}
+
 export interface PatientDetail extends Patient {
   mergedFromIds?: string[]
+  verifiedByName?: string | null
+  internalNotes?: string | null
+  hasPublishedPrivacyNotice?: boolean
+  appointmentStats?: PatientAppointmentStats
   /** The latest answer per purpose. No entry: never asked. */
   consents: ConsentSummary[]
+}
+
+export interface PatientCommunicationWhatsappItem {
+  id: string
+  conversationId: string | null
+  direction: WhatsappDirection
+  messageType: WhatsappMessageType
+  templateName: string | null
+  phoneLast4: string | null
+  summary: string | null
+  body: string | null
+  senderName: string | null
+  status: WhatsappMessageStatus
+  errorMessage: string | null
+  createdAt: string
+}
+
+export interface PatientCommunicationNotificationItem {
+  id: string
+  channel: string
+  eventType: string
+  templateCode: string | null
+  status: string
+  failureReason: string | null
+  recipientLast4: string | null
+  sentAt: string | null
+  deliveredAt: string | null
+  readAt: string | null
+  createdAt: string
+}
+
+export interface PatientCommunicationsResponse {
+  whatsapp: Page<PatientCommunicationWhatsappItem>
+  notifications: PatientCommunicationNotificationItem[]
+}
+
+export type WhatsappConversationStatus = 'OPEN' | 'HANDED_OVER' | 'CLOSED'
+
+export interface WhatsappConversationItem {
+  id: string
+  patientId: string | null
+  patientName: string | null
+  patientVerified: boolean | null
+  patientSource: PatientRegistrationSource | null
+  assignedMembershipId: string | null
+  assignedName: string | null
+  phoneLast4: string | null
+  state: string
+  status: WhatsappConversationStatus
+  automationPaused: boolean
+  unreadCount: number
+  lastMessageAt: string | null
+  lastMessageDirection: WhatsappDirection | null
+  lastMessagePreview: string | null
+  expiresAt?: string
+  updatedAt?: string
+}
+
+export interface WhatsappConversationMessage {
+  id: string
+  direction: WhatsappDirection
+  messageType: WhatsappMessageType
+  templateName: string | null
+  summary: string | null
+  body: string | null
+  senderName: string | null
+  status: WhatsappMessageStatus
+  errorMessage: string | null
+  createdAt: string
+}
+
+export interface WhatsappConversationThreadResponse {
+  conversation: {
+    id: string
+    patientId: string | null
+    patientName: string | null
+    patientVerified: boolean | null
+    patientSource: PatientRegistrationSource | null
+    phoneLast4: string | null
+    state: string
+    status: WhatsappConversationStatus
+    automationPaused: boolean
+    assignedMembershipId: string | null
+    assignedName: string | null
+    unreadCount: number
+    suppressedReason: string | null
+    hasMessageConsent: boolean
+    lastMessageAt: string | null
+  }
+  messages: WhatsappConversationMessage[]
+}
+
+export interface ClinicAnalytics {
+  patients: {
+    scoped: boolean
+    total: number
+    newToday: number
+    newThisMonth: number
+    whatsapp: number
+    manual: number
+    verified: number
+    unverified: number
+  } | null
+  appointments: {
+    total: number
+    pendingApproval: number
+    confirmed: number
+    rescheduled: number
+    completed: number
+    cancelled: number
+    rejected: number
+    expired: number
+    noShow: number
+    noShowRate: number
+  }
+  byDoctor: {
+    doctorId: string
+    displayName: string
+    total: number
+    pendingApproval: number
+    confirmed: number
+    completed: number
+    cancelled: number
+    noShow: number
+  }[]
+  bySource: { source: AppointmentSource; count: number }[]
 }
 export interface PatientAppointment {
   id: string

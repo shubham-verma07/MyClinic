@@ -16,6 +16,7 @@ x-crypto-env: &crypto-env
   ALLOW_LOCAL_KMS: ${ALLOW_LOCAL_KMS:-false}
   # Node sends all outbound HTTPS through the allow-listing proxy
   HTTPS_PROXY: http://egress:3128
+  NO_PROXY: openwa-gateway,localhost,127.0.0.1
   NODE_USE_ENV_PROXY: "1"
 
 services:
@@ -143,6 +144,13 @@ services:
       GOOGLE_SYNC_INTERVAL_SECONDS: ${GOOGLE_SYNC_INTERVAL_SECONDS:-300}
       GOOGLE_STALE_SYNC_MINUTES: ${GOOGLE_STALE_SYNC_MINUTES:-30}
       WHATSAPP_PROVIDER: ${WHATSAPP_PROVIDER:-none}
+      OPENWA_BASE_URL: ${OPENWA_BASE_URL:-http://openwa-gateway:2785}
+      OPENWA_API_KEY: ${OPENWA_API_KEY:-}
+      OPENWA_SESSION_ID: ${OPENWA_SESSION_ID:-}
+      OPENWA_WEBHOOK_BASE_URL: ${OPENWA_WEBHOOK_BASE_URL:-http://backend:3000}
+      OPENWA_WEBHOOK_PATH: ${OPENWA_WEBHOOK_PATH:-/api/v1/webhooks/openwa}
+      OPENWA_WEBHOOK_SECRET: ${OPENWA_WEBHOOK_SECRET:-}
+      OPENWA_DEFAULT_CLINIC_ID: ${OPENWA_DEFAULT_CLINIC_ID:-}
       WHATSAPP_ACCESS_TOKEN: ${WHATSAPP_ACCESS_TOKEN:-}
       WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
       WHATSAPP_BUSINESS_ACCOUNT_ID: ${WHATSAPP_BUSINESS_ACCOUNT_ID:-}
@@ -168,7 +176,7 @@ services:
     restart: unless-stopped
     init: true
     environment: *backend-env
-    networks: [data, web, egress]
+    networks: [data, web, egress, openwa]
     depends_on:
       migrate: { condition: service_completed_successfully }
       egress: { condition: service_healthy }
@@ -194,14 +202,14 @@ services:
       egress: { condition: service_healthy }
       redis: { condition: service_healthy }
 
-  # Dispatches due consent-checked WHATSAPP outbox jobs via Meta Graph API
+  # Dispatches due consent-checked WHATSAPP outbox jobs via active provider (OpenWA / future Meta)
   whatsapp-worker:
     <<: *backend-image
     restart: unless-stopped
     init: true
     command: ["sh", "-c", "trap 'exit 0' TERM INT; while :; do npm run -s whatsapp:worker; sleep \"$${WHATSAPP_WORKER_INTERVAL_SECONDS:-30}\" & wait $$!; done"]
     environment: *backend-env
-    networks: [data, egress]
+    networks: [data, egress, openwa]
     depends_on:
       migrate: { condition: service_completed_successfully }
       egress: { condition: service_healthy }
@@ -214,11 +222,68 @@ services:
     init: true
     command: ["npm", "run", "notifications:worker"]
     environment: *backend-env
-    networks: [data, egress]
+    networks: [data, egress, openwa]
     depends_on:
       migrate: { condition: service_completed_successfully }
       egress: { condition: service_healthy }
       redis: { condition: service_healthy }
+
+  # Self-hosted OpenWA gateway (pinned v0.42.1, Baileys engine). No public ports exposed.
+  # Connects internally to DocDin on the `openwa` network; uses `public` solely for WhatsApp servers.
+  openwa-gateway:
+    image: ghcr.io/rmyndharis/openwa:0.42.1
+    restart: unless-stopped
+    stop_grace_period: 90s
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - KILL
+      - SETGID
+      - SETUID
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m
+    pids_limit: 512
+    mem_limit: 1g
+    expose:
+      - "2785"
+    environment:
+      NODE_ENV: production
+      PORT: "2785"
+      HOME: /tmp
+      XDG_CONFIG_HOME: /tmp/.config
+      XDG_CACHE_HOME: /tmp/.cache
+      DATABASE_TYPE: sqlite
+      DATABASE_NAME: /app/data/openwa.sqlite
+      DATABASE_SYNCHRONIZE: "false"
+      ENGINE_TYPE: baileys
+      SESSION_DATA_PATH: /app/data/sessions
+      STORAGE_TYPE: local
+      STORAGE_LOCAL_PATH: /app/data/media
+      REDIS_ENABLED: "false"
+      QUEUE_ENABLED: "false"
+      CACHE_ENABLED: "false"
+      AUTO_START_SESSIONS: "true"
+      UPDATE_CHECK_ENABLED: "false"
+      API_MASTER_KEY: ${OPENWA_API_KEY:-}
+      WEBHOOK_SSRF_PROTECT: "true"
+      SSRF_ALLOWED_HOSTS: backend,nginx
+      WEBHOOK_TIMEOUT: "10000"
+      WEBHOOK_RETRY_DELAY: "5000"
+    volumes:
+      - openwa-data:/app/data
+    networks: [openwa, public]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:2785/api/health/ready"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
 
   frontend:
     image: clinic-frontend
@@ -251,8 +316,11 @@ networks:
   web: { internal: true }
   # From the backend to the egress proxy
   egress: { internal: true }
-  # The only network with a route to the outside: nginx for visitors, egress for listed hosts
+  # Internal link between DocDin backend/workers and OpenWA gateway (no DB/Redis access)
+  openwa: { internal: true }
+  # The only network with a route to the outside: nginx/egress/openwa-gateway
   public:
 
 volumes:
   postgres-data:
+  openwa-data:
