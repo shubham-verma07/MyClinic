@@ -17,7 +17,26 @@ export type AuditAction =
   | 'doctor.activated' | 'doctor.deactivated' | 'doctor.photo_changed' | 'doctor.photo_removed'
   | ScheduleAction
   | 'holiday.added' | 'holiday.changed' | 'holiday.removed' | 'scheduling.rules_changed'
-  | AppointmentAction;
+  | AppointmentAction
+  | GoogleCalendarAction
+  | 'whatsapp.configured' | 'whatsapp.disconnected'
+  | 'billing.plan_created' | 'billing.plan_updated' | 'billing.subscription_updated'
+  | NotificationAction;
+
+export type GoogleCalendarAction =
+  | 'google_calendar.connected' | 'google_calendar.reconnected' | 'google_calendar.disconnected'
+  | 'google_calendar.calendar_selected' | 'google_calendar.settings_updated'
+  | 'google_calendar.auth_expired' | 'google_calendar.revoked'
+  | 'google_calendar.conflict_detected' | 'google_calendar.conflict_resolved' | 'google_calendar.conflict_dismissed';
+
+export type NotificationAction =
+  | 'notification_template.created' | 'notification_template.updated'
+  | 'notification_template.activated' | 'notification_template.deactivated'
+  | 'notification_rule.created' | 'notification_rule.updated'
+  | 'notification_rule.enabled' | 'notification_rule.disabled'
+  | 'notification_provider.configured' | 'notification_provider.disabled'
+  | 'notification_delivery.retried'
+  | 'notification_preferences.updated';
 
 export type AppointmentAction =
   | 'appointment.created' | 'appointment.approved' | 'appointment.rejected'
@@ -33,7 +52,10 @@ export type ScheduleAction =
 export interface AuditEntry {
   action: AuditAction;
   entityType: 'clinic' | 'branch' | 'membership' | 'user' | 'session' | 'patient' | 'privacy_notice'
-    | 'doctor' | 'schedule' | 'leave' | 'holiday' | 'appointment';
+    | 'doctor' | 'schedule' | 'leave' | 'holiday' | 'appointment'
+    | 'google_calendar_account' | 'calendar_conflict'
+    | 'whatsapp_account' | 'subscription_plan' | 'subscription'
+    | 'notification_template' | 'notification_rule' | 'notification_provider' | 'notification_delivery' | 'notification_preference';
   entityId: string;
   tenantId?: string;
   metadata?: Prisma.InputJsonObject;

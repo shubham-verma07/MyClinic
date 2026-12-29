@@ -56,9 +56,20 @@ export class OutboxService implements NotificationOutbox {
     });
   }
 
-  /** Enqueues one idempotent INTERNAL outbox event row for an appointment transition. */
+  /** Enqueues idempotent INTERNAL and Phase 6 NOTIFY_EVENT outbox rows for an appointment transition. */
   async enqueueAppointmentEvent(tx: Tx, event: AppointmentOutboxEvent): Promise<void> {
     const dedupeKey = `${event.appointmentId}:${event.eventType}:${event.statusLogId}`;
+    const payload = {
+      ...event.metadata,
+      appointmentId: event.appointmentId,
+      statusLogId: event.statusLogId,
+      eventType: event.eventType,
+    };
+    const canonicalEvent = event.eventType === 'appointment.approved'
+      ? 'appointment.confirmed'
+      : event.eventType === 'appointment.created'
+        ? 'appointment.requested'
+        : event.eventType;
     await tx.notificationJob.createMany({
       data: [
         {
@@ -67,12 +78,16 @@ export class OutboxService implements NotificationOutbox {
           template: event.eventType,
           eventType: event.eventType,
           dedupeKey,
-          payload: {
-            ...event.metadata,
-            appointmentId: event.appointmentId,
-            statusLogId: event.statusLogId,
-            eventType: event.eventType,
-          },
+          payload,
+          ...(event.runAt ? { runAt: event.runAt } : {}),
+        },
+        {
+          tenantId: event.tenantId,
+          channel: 'NOTIFY_EVENT',
+          template: canonicalEvent,
+          eventType: canonicalEvent,
+          dedupeKey: `notify:${dedupeKey}`,
+          payload: { ...payload, eventType: canonicalEvent },
           ...(event.runAt ? { runAt: event.runAt } : {}),
         },
       ],

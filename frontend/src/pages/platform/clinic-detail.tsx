@@ -1,20 +1,23 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { Link, useParams } from 'react-router'
 import { toast } from 'sonner'
 import { z } from 'zod'
 import { ClinicProfileForm } from '@/components/clinic-profile-form'
-import { AuditList, ConfirmButton, LinkDialog, Loaded, PageHeader, Panel, Status, type IssuedLink } from '@/components/common'
+import { AuditList, ConfirmButton, LinkDialog, Loaded, PageHeader, Panel, Status, StatusBadge, type IssuedLink } from '@/components/common'
 import { FormError, SubmitButton, TextField } from '@/components/form'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Label } from '@/components/ui/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { api } from '@/lib/api'
 import { formatDate, formatDateTime } from '@/lib/format'
 import { email, requiredText, showApiError } from '@/lib/forms'
 import { queryClient } from '@/lib/session'
-import type { AuditEntry, ClinicAdmin, ClinicDetail, OneTimeLink, Page } from '@/lib/types'
+import type { AuditEntry, ClinicAdmin, ClinicDetail, ClinicSubscription, OneTimeLink, Page, SubscriptionPlan, SubscriptionStatus } from '@/lib/types'
+import { formatMoney } from './billing'
 
 export function ClinicDetailPage() {
   const { id } = useParams()
@@ -82,6 +85,7 @@ export function ClinicDetailPage() {
                 ))}
               </ul>
             </Panel>
+            <SubscriptionPanel clinicId={c.id} />
             <Panel title="Clinic profile">
               <ClinicProfileForm key={c.id} clinic={c} onSave={async (body) => {
                 const next = await api<ClinicDetail>(path, { method: 'PATCH', body })
@@ -124,5 +128,111 @@ function InviteAdminForm({ path, onDone }: { path: string; onDone: (link: Issued
       <TextField form={form} name="email" label="Email" type="email" autoComplete="off" />
       <DialogFooter><SubmitButton form={form} busy="Creating link…">Create invitation link</SubmitButton></DialogFooter>
     </form>
+  )
+}
+
+function SubscriptionPanel({ clinicId }: { clinicId: string }) {
+  const [editing, setEditing] = useState(false)
+  const sub = useQuery({
+    queryKey: ['platform', 'billing', 'clinic', clinicId],
+    queryFn: () => api<ClinicSubscription | null>(`/platform/billing/clinics/${clinicId}/subscription`),
+  })
+  const plans = useQuery({
+    queryKey: ['platform', 'billing', 'plans'],
+    queryFn: () => api<SubscriptionPlan[]>('/platform/billing/plans'),
+  })
+  const [planId, setPlanId] = useState('')
+  const [status, setStatus] = useState<SubscriptionStatus>('ACTIVE')
+
+  const assign = useMutation({
+    mutationFn: () => api<ClinicSubscription>(`/platform/billing/clinics/${clinicId}/subscription`, {
+      method: 'PUT',
+      body: { planId: planId || sub.data?.plan.id || plans.data?.[0]?.id, status },
+    }),
+    onSuccess: async () => {
+      toast.success('Subscription updated.')
+      setEditing(false)
+      await queryClient.invalidateQueries({ queryKey: ['platform', 'billing'] })
+    },
+    onError: (err: Error) => toast.error(err.message),
+  })
+
+  return (
+    <Panel
+      title="Subscription plan"
+      action={(plans.data?.length ?? 0) > 0 && (
+        <Button
+          variant="outline"
+          onClick={() => {
+            setPlanId(sub.data?.plan.id ?? plans.data?.[0]?.id ?? '')
+            setStatus(sub.data?.status ?? 'ACTIVE')
+            setEditing(true)
+          }}
+        >
+          {sub.data ? 'Change plan' : 'Assign plan'}
+        </Button>
+      )}
+    >
+      <Loaded query={sub}>
+        {(current) => current ? (
+          <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
+            <div>
+              <p className="font-semibold">{current.plan.name}</p>
+              <p className="text-sm text-muted-foreground tabular-nums">
+                {formatMoney(current.plan.monthlyPrice, current.plan.currency)} / month · {current.plan.maxBranches ?? '∞'} branches · {current.plan.maxStaff ?? '∞'} staff
+              </p>
+            </div>
+            <StatusBadge tone={current.status === 'ACTIVE' ? 'good' : current.status === 'TRIALING' ? 'waiting' : current.status === 'PAST_DUE' ? 'alert' : 'off'}>
+              {current.status}
+            </StatusBadge>
+          </div>
+        ) : (
+          <p className="px-5 py-4 text-sm text-muted-foreground">No plan assigned. Create plans in Billing to enforce capacity limits.</p>
+        )}
+      </Loaded>
+      <Dialog open={editing} onOpenChange={setEditing}>
+        <DialogContent className="sm:max-w-md">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              assign.mutate()
+            }}
+            className="grid gap-4"
+          >
+            <DialogHeader>
+              <DialogTitle>Assign subscription plan</DialogTitle>
+              <DialogDescription>Limits on branches and staff apply immediately once assigned.</DialogDescription>
+            </DialogHeader>
+            <div className="grid gap-2">
+              <Label htmlFor="sub-plan">Plan</Label>
+              <Select value={planId} onValueChange={setPlanId}>
+                <SelectTrigger id="sub-plan"><SelectValue placeholder="Choose a plan" /></SelectTrigger>
+                <SelectContent>
+                  {(plans.data ?? []).map((p) => (
+                    <SelectItem key={p.id} value={p.id}>{p.name} ({formatMoney(p.monthlyPrice, p.currency)})</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="sub-status">Status</Label>
+              <Select value={status} onValueChange={(v) => setStatus(v as SubscriptionStatus)}>
+                <SelectTrigger id="sub-status"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="TRIALING">Trialing</SelectItem>
+                  <SelectItem value="ACTIVE">Active</SelectItem>
+                  <SelectItem value="PAST_DUE">Past due</SelectItem>
+                  <SelectItem value="CANCELLED">Cancelled</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setEditing(false)}>Cancel</Button>
+              <Button type="submit" disabled={assign.isPending || !planId}>{assign.isPending ? 'Saving…' : 'Save subscription'}</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </Panel>
   )
 }

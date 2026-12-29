@@ -86,8 +86,55 @@ beforeAll(async () => {
              VALUES ($1, $2, 'appointments.create', $3, $4, 201, '{}', now() + interval '1 day')`,
       [randomUUID(), t, randomUUID(), 'a'.repeat(64)]);
     await q(`INSERT INTO whatsapp_accounts (id, tenant_id, waba_id, phone_number_id, display_phone) VALUES ($1, $2, 'w', $3, '1')`, [randomUUID(), t, t]);
-    await q(`INSERT INTO google_calendar_accounts (id, tenant_id, doctor_profile_id, google_email, calendar_id) VALUES ($1, $2, $3, 'g', 'c')`, [randomUUID(), t, f.doctor]);
+    const { rows: [wa] } = await owner.query(`SELECT id FROM whatsapp_accounts WHERE tenant_id = $1`, [t]);
+    await q(`INSERT INTO whatsapp_messages (id, tenant_id, account_id, patient_id, direction, message_type, status)
+             VALUES ($1, $2, $3, $4, 'OUTBOUND', 'TEMPLATE', 'SENT')`, [randomUUID(), t, wa.id, f.patient]);
+    await q(`INSERT INTO google_calendar_accounts (id, tenant_id, doctor_profile_id, google_email, calendar_id) VALUES ($1, $2, $3, 'g', 'c') RETURNING id`, [randomUUID(), t, f.doctor]);
+    const { rows: [gc] } = await owner.query(`SELECT id FROM google_calendar_accounts WHERE tenant_id = $1`, [t]);
+    const extEventId = randomUUID();
+    const syncJobId = randomUUID();
+    await q(`INSERT INTO google_calendar_selections (id, tenant_id, integration_id, doctor_profile_id, google_calendar_id, summary, is_primary, is_selected)
+             VALUES ($1, $2, $3, $4, 'primary', 'Primary', true, true)`, [randomUUID(), t, gc.id, f.doctor]);
+    await q(`INSERT INTO calendar_events (id, tenant_id, integration_id, doctor_profile_id, appointment_id, google_calendar_id, google_event_id)
+             VALUES ($1, $2, $3, $4, $5, 'primary', $6)`, [randomUUID(), t, gc.id, f.doctor, f.appointment, `mc${f.appointment.replaceAll('-', '')}`]);
+    await q(`INSERT INTO external_calendar_events (id, tenant_id, integration_id, doctor_profile_id, google_calendar_id, google_event_id, starts_at, ends_at)
+             VALUES ($1, $2, $3, $4, 'primary', $5, now(), now() + interval '30 minutes')`, [extEventId, t, gc.id, f.doctor, `ext-${extEventId}`]);
+    await q(`INSERT INTO external_calendar_busy_periods (id, tenant_id, integration_id, doctor_profile_id, external_event_id, starts_at, ends_at)
+             VALUES ($1, $2, $3, $4, $5, now(), now() + interval '30 minutes')`, [randomUUID(), t, gc.id, f.doctor, extEventId]);
+    await q(`INSERT INTO calendar_sync_states (id, tenant_id, integration_id, doctor_profile_id, google_calendar_id)
+             VALUES ($1, $2, $3, $4, 'primary')`, [randomUUID(), t, gc.id, f.doctor]);
+    await q(`INSERT INTO calendar_watch_channels (id, tenant_id, integration_id, doctor_profile_id, google_calendar_id, channel_id, channel_token_hash, webhook_address, expires_at)
+             VALUES ($1, $2, $3, $4, 'primary', $5, $6, 'https://example.com/webhook', now() + interval '1 day')`,
+      [randomUUID(), t, gc.id, f.doctor, `ch-${randomUUID()}`, 'b'.repeat(64)]);
+    await q(`INSERT INTO calendar_sync_jobs (id, tenant_id, integration_id, doctor_profile_id, job_type, direction, dedupe_key)
+             VALUES ($1, $2, $3, $4, 'EXTERNAL_SYNC', 'INBOUND', $5)`, [syncJobId, t, gc.id, f.doctor, `dedupe-${syncJobId}`]);
+    await q(`INSERT INTO calendar_conflicts (id, tenant_id, integration_id, doctor_profile_id, appointment_id, external_event_id, appointment_starts_at, appointment_ends_at)
+             VALUES ($1, $2, $3, $4, $5, $6, now(), now() + interval '15 minutes')`, [randomUUID(), t, gc.id, f.doctor, f.appointment, extEventId]);
+    await q(`INSERT INTO calendar_sync_logs (id, tenant_id, integration_id, doctor_profile_id, job_id, direction, action, status)
+             VALUES ($1, $2, $3, $4, $5, 'INBOUND', 'sync.incremental', 'SUCCESS')`, [randomUUID(), t, gc.id, f.doctor, syncJobId]);
     await q(`INSERT INTO notification_jobs (id, tenant_id, channel, template, payload, dedupe_key) VALUES ($1, $2, 'WHATSAPP', 't', '{}', 'k')`, [randomUUID(), t]);
+    const tplId = randomUUID();
+    const ruleId = randomUUID();
+    await q(`INSERT INTO notifications (id, tenant_id, recipient_user_id, event_type, title, body, dedupe_key) VALUES ($1, $2, $3, 'appointment.confirmed', 'T', 'B', $4)`,
+      [randomUUID(), t, f.user, `notif-${t}`]);
+    await q(`INSERT INTO notification_preferences (id, tenant_id, subject_type, user_id) VALUES ($1, $2, 'USER', $3)`,
+      [randomUUID(), t, f.user]);
+    await q(`INSERT INTO notification_templates (id, tenant_id, channel, event_type, code, name, body_text) VALUES ($1, $2, 'EMAIL', 'appointment.confirmed', 'rls_tpl', 'RLS Template', 'Hello')`,
+      [tplId, t]);
+    await q(`INSERT INTO notification_rules (id, tenant_id, code, name, event_type) VALUES ($1, $2, 'rls_rule', 'RLS Rule', 'appointment.confirmed')`,
+      [ruleId, t]);
+    await q(`INSERT INTO notification_deliveries (id, tenant_id, appointment_id, rule_id, template_id, channel, event_type, recipient_type, idempotency_key)
+             VALUES ($1, $2, $3, $4, $5, 'EMAIL', 'appointment.confirmed', 'PATIENT', $6)`,
+      [randomUUID(), t, f.appointment, ruleId, tplId, `del-${t}`]);
+    await q(`INSERT INTO appointment_reminders (id, tenant_id, appointment_id, patient_id, doctor_profile_id, rule_id, kind, offset_minutes, scheduled_for, appointment_starts_at_snapshot, dedupe_key)
+             VALUES ($1, $2, $3, $4, $5, $6, 'H24', 1440, now() + interval '1 day', now() + interval '2 days', $7)`,
+      [randomUUID(), t, f.appointment, f.patient, f.doctor, ruleId, `rem-${t}`]);
+    await q(`INSERT INTO notification_provider_accounts (id, tenant_id, channel, provider_type) VALUES ($1, $2, 'EMAIL', 'smtp')`,
+      [randomUUID(), t]);
+    await q(`INSERT INTO notification_webhook_events (id, tenant_id, channel, provider, external_event_id, event_status) VALUES ($1, $2, 'EMAIL', 'smtp', $3, 'DELIVERED')`,
+      [randomUUID(), t, `evt-${t}`]);
+    await q(`INSERT INTO notification_suppressions (id, tenant_id, channel, address_index, reason, source) VALUES ($1, $2, 'EMAIL', $3, 'BOUNCED', 'webhook')`,
+      [randomUUID(), t, 'c'.repeat(64)]);
     await q(`INSERT INTO subscription_plans (id, code, name, monthly_price) VALUES ($1, $2, 'P', 1)`, [f.plan, `plan-${t}`.slice(0, 40)]);
     await q('INSERT INTO subscriptions (id, tenant_id, plan_id) VALUES ($1, $2, $3)', [randomUUID(), t, f.plan]);
     await q(`INSERT INTO tenant_data_keys (id, tenant_id, purpose, version, wrapped_key, kek_id) VALUES ($1, $2, 'ENCRYPTION', 1, 'x', 'k')`, [randomUUID(), t]);
@@ -144,13 +191,32 @@ describe('configuration', () => {
 describe('every table with a tenant_id', () => {
   it('shows clinic A its own rows and none of clinic B', async () => {
     const tables = await tenantTables();
-    expect(tables.length).toBeGreaterThanOrEqual(33);
+    expect(tables.length).toBeGreaterThanOrEqual(42);
     expect(tables).toEqual(expect.arrayContaining([
       'appointment_sequences',
       'appointment_status_logs',
       'appointment_reschedule_requests',
       'appointment_cancellations',
       'idempotency_records',
+      'google_calendar_selections',
+      'calendar_events',
+      'external_calendar_events',
+      'external_calendar_busy_periods',
+      'calendar_sync_states',
+      'calendar_watch_channels',
+      'calendar_sync_jobs',
+      'calendar_conflicts',
+      'calendar_sync_logs',
+      'whatsapp_messages',
+      'notifications',
+      'notification_preferences',
+      'notification_templates',
+      'notification_rules',
+      'notification_deliveries',
+      'appointment_reminders',
+      'notification_provider_accounts',
+      'notification_webhook_events',
+      'notification_suppressions',
     ]));
     for (const table of tables) {
       const { rows } = await as(inA, `SELECT DISTINCT tenant_id FROM ${table}`);
@@ -284,6 +350,8 @@ describe('an appointment in clinic A', () => {
     await expect(as(inA, 'DELETE FROM appointment_status_logs')).rejects.toThrow(/permission denied/);
     await expect(as(inA, `UPDATE appointment_cancellations SET reason = 'x'`)).rejects.toThrow(/permission denied/);
     await expect(as(inA, 'DELETE FROM appointment_cancellations')).rejects.toThrow(/permission denied/);
+    await expect(as(inA, `UPDATE notification_webhook_events SET event_status = 'x'`)).rejects.toThrow(/permission denied/);
+    await expect(as(inA, 'DELETE FROM notification_webhook_events')).rejects.toThrow(/permission denied/);
   });
   it('cannot be written into clinic B', async () => {
     await expect(book(b.branch, b.doctor, b.patient, B)).rejects.toThrow(/row-level security/);
@@ -319,7 +387,11 @@ describe('sensitive data', () => {
     for (const table of ['patients', 'appointments', 'whatsapp_accounts', 'google_calendar_accounts', 'doctor_profiles', 'tenant_data_keys', 'integration_secrets',
       'consent_records', 'erasure_requests', 'patient_access_logs', 'doctor_photos', 'doctor_schedules', 'doctor_schedule_sessions', 'doctor_breaks',
       'doctor_leaves', 'clinic_holidays', 'schedule_changes', 'appointment_holds', 'scheduling_settings',
-      'appointment_sequences', 'appointment_status_logs', 'appointment_reschedule_requests', 'appointment_cancellations', 'idempotency_records']) {
+      'appointment_sequences', 'appointment_status_logs', 'appointment_reschedule_requests', 'appointment_cancellations', 'idempotency_records',
+      'google_calendar_selections', 'calendar_events', 'external_calendar_events', 'external_calendar_busy_periods',
+      'calendar_sync_states', 'calendar_watch_channels', 'calendar_sync_jobs', 'calendar_conflicts', 'calendar_sync_logs', 'whatsapp_messages',
+      'notifications', 'notification_preferences', 'notification_templates', 'notification_rules',
+      'notification_deliveries', 'appointment_reminders', 'notification_provider_accounts', 'notification_webhook_events', 'notification_suppressions']) {
       expect((await as({ scope: 'platform' }, `SELECT 1 FROM ${table}`)).rowCount, table).toBe(0);
     }
   });
@@ -340,6 +412,20 @@ describe('sensitive data', () => {
   it('stops a clinic from forging audit entries for another', async () => {
     await expect(as(inA, `INSERT INTO audit_logs (id, tenant_id, actor_type, action, entity_type) VALUES ($1, $2, 'USER', 'x', 'clinic')`, [randomUUID(), B]))
       .rejects.toThrow(/row-level security/);
+  });
+
+  it('scopes platform notifications (tenant_id IS NULL) strictly to the addressed Super Admin', async () => {
+    const adminA = randomUUID();
+    const adminB = randomUUID();
+    const alertId = randomUUID();
+    await owner.query(`INSERT INTO users (id, email, full_name, is_super_admin) VALUES ($1, $2, 'SA1', true), ($3, $4, 'SA2', true)`,
+      [adminA, `${adminA}@rls.example`, adminB, `${adminB}@rls.example`]);
+    await owner.query(`INSERT INTO notifications (id, tenant_id, recipient_user_id, event_type, severity, title, body, dedupe_key)
+                       VALUES ($1, NULL, $2, 'clinic.security_alert', 'ALERT', 'Platform', 'Only SA1', $3)`,
+      [alertId, adminA, `plat-${alertId}`]);
+    expect((await as({ scope: 'platform', user: adminA }, 'SELECT id FROM notifications WHERE id = $1', [alertId])).rows).toEqual([{ id: alertId }]);
+    expect((await as({ scope: 'platform', user: adminB }, 'SELECT id FROM notifications WHERE id = $1', [alertId])).rows).toEqual([]);
+    expect((await as(inA, 'SELECT id FROM notifications WHERE id = $1', [alertId])).rows).toEqual([]);
   });
 });
 
@@ -413,6 +499,11 @@ describe('schedules in the database', () => {
   it('keeps the change history append-only', async () => {
     await expect(as(inA, `UPDATE schedule_changes SET action = 'y'`)).rejects.toThrow(/permission denied/);
     await expect(as(inA, 'DELETE FROM schedule_changes')).rejects.toThrow(/permission denied/);
+  });
+
+  it('keeps calendar_sync_logs append-only', async () => {
+    await expect(as(inA, `UPDATE calendar_sync_logs SET action = 'y'`)).rejects.toThrow(/permission denied/);
+    await expect(as(inA, 'DELETE FROM calendar_sync_logs')).rejects.toThrow(/permission denied/);
   });
 });
 

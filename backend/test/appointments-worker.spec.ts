@@ -161,7 +161,7 @@ describe('appointment expiry & outbox worker', () => {
     // Outbox event appointment.expired was emitted, processed to SENT, and contains no raw PII.
     const events = await h.owner.query(
       `SELECT event_type, status, payload, processed_at, locked_at FROM notification_jobs
-       WHERE tenant_id = $1 AND event_type = 'appointment.expired' AND payload->>'appointmentId' = $2`,
+       WHERE tenant_id = $1 AND channel = 'INTERNAL' AND event_type = 'appointment.expired' AND payload->>'appointmentId' = $2`,
       [f.clinic.id, apptId],
     );
     expect(events.rowCount).toBe(1);
@@ -198,7 +198,7 @@ describe('appointment expiry & outbox worker', () => {
       [f.clinic.id, apptId],
     );
     const eventsAfter = await h.owner.query(
-      `SELECT id FROM notification_jobs WHERE tenant_id = $1 AND event_type = 'appointment.expired' AND payload->>'appointmentId' = $2`,
+      `SELECT id FROM notification_jobs WHERE tenant_id = $1 AND channel = 'INTERNAL' AND event_type = 'appointment.expired' AND payload->>'appointmentId' = $2`,
       [f.clinic.id, apptId],
     );
     expect(logsAfter.rowCount).toBe(1);
@@ -329,7 +329,7 @@ describe('appointment expiry & outbox worker', () => {
       [f.clinic.id, stillValid.body.id],
     );
     const ev2 = await h.owner.query(
-      `SELECT id FROM notification_jobs WHERE tenant_id = $1 AND event_type = 'appointment.expired' AND payload->>'appointmentId' = $2`,
+      `SELECT id FROM notification_jobs WHERE tenant_id = $1 AND channel = 'INTERNAL' AND event_type = 'appointment.expired' AND payload->>'appointmentId' = $2`,
       [f.clinic.id, lapsed.body.id],
     );
     expect(ev1.rowCount).toBe(0);

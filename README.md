@@ -2,10 +2,15 @@
 
 Multi-tenant platform for clinics. Phase 1 covers sign-in, roles, clinics, branches, staff and
 the audit log, plus patient records with consent. Phase 2 adds doctors, working hours, breaks,
-leave, holidays, a calendar and the calculation of free times. Phase 3 adds appointment booking,
-approval workflows, rescheduling, cancellations, patient merge and the `appointment-worker`
-background service. WhatsApp Cloud API, Google Calendar OAuth, live e-mail delivery and billing
-come later; their table foundations exist, their integrations do not.
+leave, holidays, a calendar and the calculation of free times. Phase 3 adds appointment booking, approval workflows, rescheduling, cancellations, patient merge
+and the `appointment-worker` background service. Phase 5 adds per-doctor Google OAuth 2.0 and
+Google Calendar two-way synchronization, BullMQ workers (`calendar-worker`), external busy-period
+availability blocking, conflict detection, and Clinic Admin integration monitoring. Phase 6 adds a
+multi-channel Notification, Reminder & Automation Engine (`notification-worker`, in-app center,
+template management, declarative automation rules, 24h/2h/custom reminders, SMTP email adapter,
+extensible SMS adapter with India DLT metadata, WhatsApp adapter reusing Phase 4, and HMAC-signed
+delivery webhooks). Phase 4 WhatsApp Cloud API (`whatsapp-worker`) and Billing plan foundations
+also live in the workspace; live external provider credentials are required before production sending.
 
 | Folder | Contents |
 |---|---|
@@ -32,6 +37,24 @@ come later; their table foundations exist, their integrations do not.
 | `docs/DOUBLE-BOOKING-PREVENTION.md` | Locking, exclusion constraints, outbox lease fencing |
 | `docs/APPOINTMENT-API.md` | Appointment and Phase 3 routes, masking, error codes |
 | `docs/PHASE-3-TEST-REPORT.md` | Phase 3 test, concurrency, RLS, and E2E results |
+| `docs/PHASE-5-IMPLEMENTATION.md` | Phase 5 scope, schema, API endpoints, and worker design |
+| `docs/GOOGLE-OAUTH-ARCHITECTURE.md` | OAuth 2.0 + PKCE security, encryption, and Google Cloud setup |
+| `docs/GOOGLE-CALENDAR-SYNC.md` | Two-way sync, `syncToken` recovery, webhooks, recurrence, availability |
+| `docs/CALENDAR-CONFLICTS.md` | Conflict lifecycle, privacy guarantees, and resolution permissions |
+| `docs/GOOGLE-API-SECURITY.md` | Threat model, webhook verification, and production checklist |
+| `docs/PHASE-5-TEST-REPORT.md` | Phase 5 test, encryption, RLS, and E2E results |
+| `docs/PHASE-5-FINAL-REPORT.md` | Phase 5 summary, screenshots, and remaining production prerequisites |
+| `docs/PHASE-5-VERIFICATION-REPORT.md` | Phase 5 audit findings, fixes, and live-credential limits |
+| `docs/PHASE-6-IMPLEMENTATION.md` | Phase 6 scope, reused boundaries, schema, and API overview |
+| `docs/NOTIFICATION-ARCHITECTURE.md` | Outbox, BullMQ workers, provider adapters, and durability |
+| `docs/AUTOMATION-RULES.md` | Declarative event-condition-action model and 18 events |
+| `docs/REMINDER-ENGINE.md` | 24h/2h/custom scheduling, cancellation, DST/quiet-hours safety |
+| `docs/WHATSAPP-NOTIFICATIONS.md` | Phase 4 reuse, template approval gate, `STOP` suppression |
+| `docs/EMAIL-INTEGRATION.md` | SMTP/SES adapter, HTML escaping, bounce webhooks |
+| `docs/SMS-INTEGRATION.md` | Extensible HTTP SMS adapter, E.164, India DLT notes |
+| `docs/NOTIFICATION-SECURITY.md` | RLS, write-only secrets, XSS prevention, privacy notes |
+| `docs/PHASE-6-TEST-REPORT.md` | Phase 6 static, migration, RLS, unit, integration, and E2E results |
+| `docs/PHASE-6-FINAL-REPORT.md` | Phase 6 summary, provider status, and production prerequisites |
 
 ## Run it
 
@@ -62,6 +85,14 @@ Sample accounts, all with that password:
 `docker-compose.yml` starts `appointment-worker` using the restricted `clinic_app` role. Every
 `APPOINTMENT_WORKER_INTERVAL_SECONDS` (default `30`), it runs `npm run -s appointments:worker` to expire overdue
 approvals and reschedule requests, purge stale holds and idempotency records, and dispatch due `INTERNAL` outbox events.
+
+It also starts `calendar-worker` (`npm run calendar:worker`), a long-running BullMQ worker connected to Redis
+(`noeviction`) and the outbound `egress` allow-list proxy for Google Calendar two-way sync, watch channel renewal,
+token refresh, and periodic reconciliation. Configure `GOOGLE_INTEGRATION_ENABLED=true` and OAuth credentials in `.env`
+(see `docs/GOOGLE-OAUTH-ARCHITECTURE.md`).
+
+It also starts `notification-worker` (`npm run notifications:worker`) for Phase 6 multi-channel event dispatch,
+reminder scheduling, delivery retries, and dead-letter handling (`notifications-dispatch` / `notifications-dlq`).
 
 ### Development with hot reload
 
@@ -129,6 +160,8 @@ All paths start with `/api/v1`.
 | `/clinic/audit-logs` | Clinic Admin | GET |
 | `/doctors`, `/leaves`, `/holidays`, `/calendar`, `/schedule-…`, `/scheduling-settings` | See `docs/API-REFERENCE.md` | |
 | `/appointments`, `/appointments/availability`, `/holds`, `/summary`, `/pending-approval`, `/:id`, `/:id/history`, `/:id/approve`, `/reject`, `/complete`, `/no-show`, `/reschedule-request`, `/suggest-alternative`, `/approve-reschedule`, `/cancel` | See `docs/APPOINTMENT-API.md` | |
+| `/doctors/:id/google/*`, `/integrations/google/*`, `/webhooks/google-calendar`, `/calendar/conflicts*` | See `docs/PHASE-5-IMPLEMENTATION.md` | |
+| `/notifications*`, `/notification-preferences`, `/notification-templates*`, `/automation-rules*`, `/notification-deliveries*`, `/notification-providers`, `/webhooks/email`, `/webhooks/sms` | See `docs/PHASE-6-IMPLEMENTATION.md` | |
 | `/clinic/patients`, `/clinic/patients/search`, `/clinic/patients/:id` | Read: all clinic roles. Write: Clinic Admin, Receptionist | GET, POST / GET, PATCH |
 | `/clinic/patients/:id/appointments`, `/clinic/patients/:id/merge` | Read: all clinic roles. Merge: Clinic Admin | GET / POST |
 | `/clinic/patients/:id/consents`, `/erasure-requests` | Same | GET, POST / POST |
@@ -164,9 +197,19 @@ The migration `20261229000000_appointments_and_booking` runs automatically and a
 - Compose starts the new `appointment-worker` service automatically (interval configurable via
   `APPOINTMENT_WORKER_INTERVAL_SECONDS`, default `30`).
 
+## Upgrade from Phase 3
+
+    docker compose up -d --build --wait
+
+The migration `20261230000000_google_calendar_integration` runs automatically, extending `google_calendar_accounts`
+and `IntegrationStatus` and adding nine forced-RLS tables plus `app.lookup_google_watch_channel(text)`. Existing data
+is preserved. Compose switches Redis to `noeviction` (256 MB) for BullMQ safety and starts `calendar-worker`.
+Leave `GOOGLE_INTEGRATION_ENABLED=false` until Google Cloud OAuth credentials are provisioned.
+
 ## Known limits
 
-- WhatsApp Cloud API, Google Calendar OAuth, live e-mail delivery and billing are not built yet.
+- WhatsApp Cloud API (Phase 4), live e-mail delivery and billing are not built yet.
+- Google Calendar integration requires Google Cloud OAuth credentials (and an HTTPS public URL for push webhooks) before live accounts can connect; scheduled reconciliation handles sync when webhooks are unset.
 - Without an e-mail provider, one-time links are shown to the person who creates them, and doctors and receptionists
   cannot recover a forgotten password.
 - Recording consent, privacy notices, retention, export and erasure have an API but no screens yet.

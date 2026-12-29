@@ -221,7 +221,7 @@ describe('booking, validation, duration precedence & numbering', () => {
 
     // Outbox events written without raw phone or notes
     const { rows: jobs } = await h.owner.query(
-      `SELECT event_type, channel, payload FROM notification_jobs WHERE tenant_id = $1 AND payload->>'appointmentId' = $2 ORDER BY event_type`,
+      `SELECT event_type, channel, payload FROM notification_jobs WHERE tenant_id = $1 AND channel = 'INTERNAL' AND payload->>'appointmentId' = $2 ORDER BY event_type`,
       [f.clinic.id, id],
     );
     expect(jobs.map((j) => j.event_type)).toEqual(['appointment.created', 'appointment.pending_approval']);
@@ -287,7 +287,7 @@ describe('booking, validation, duration precedence & numbering', () => {
     expect(staffBook.body.approvalExpiresAt).toBeNull();
 
     const { rows: staffJobs } = await h.owner.query(
-      `SELECT event_type FROM notification_jobs WHERE tenant_id = $1 AND payload->>'appointmentId' = $2 ORDER BY event_type`,
+      `SELECT event_type FROM notification_jobs WHERE tenant_id = $1 AND channel = 'INTERNAL' AND payload->>'appointmentId' = $2 ORDER BY event_type`,
       [f.clinic.id, staffBook.body.id],
     );
     expect(staffJobs.map((j) => j.event_type)).toEqual(['appointment.approved', 'appointment.created']);

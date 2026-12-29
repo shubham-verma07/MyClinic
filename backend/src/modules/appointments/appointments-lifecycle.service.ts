@@ -6,6 +6,7 @@ import { DbService, type Tx } from '../../database/db.service.js';
 import type { Prisma } from '../../generated/prisma/client.js';
 import type { AppointmentStatus } from '../../generated/prisma/enums.js';
 import { AuditService } from '../audit/audit.service.js';
+import { GoogleCalendarQueueService } from '../google-calendar/google-calendar.queue.js';
 import { OutboxService } from '../notifications/outbox.service.js';
 import { AvailabilityService } from '../scheduling/availability.service.js';
 import { conflictOf, planDay } from '../scheduling/engine.js';
@@ -49,10 +50,12 @@ export class AppointmentsLifecycleService {
     private readonly outbox: OutboxService,
     private readonly availabilityService: AvailabilityService,
     private readonly idempotency: IdempotencyService,
+    private readonly calendarQueue: GoogleCalendarQueueService,
   ) {}
 
   async approve(ctx: ClinicContext, id: string, idempotencyKey?: string) {
     const cipher = await this.crypto.forTenant(ctx);
+    let dispatchJob: { syncJobId: string; doctorProfileId: string; appointmentId: string } | null = null;
     const { body } = await this.db.tenant(ctx, async (tx) => {
       // Authorize before reading idempotency_records so unauthorized callers cannot replay or probe keys.
       const access = await actorAccessOf(tx, ctx);
@@ -135,6 +138,17 @@ export class AppointmentsLifecycleService {
             fromStatus: row.status,
           },
         });
+        const syncJobId = await this.calendarQueue.enqueueInTx(tx, {
+          tenantId: ctx.tenantId,
+          doctorProfileId: updated.doctorProfile.id,
+          appointmentId: row.id,
+          jobType: 'EVENT_CREATE',
+          dedupeKey: `appt-create:${row.id}:${statusLog.id}`,
+          payload: { appointmentNumber: updated.appointmentNumber },
+        });
+        if (syncJobId) {
+          dispatchJob = { syncJobId, doctorProfileId: updated.doctorProfile.id, appointmentId: row.id };
+        }
         await this.audit.record(tx, ctx, {
           action: 'appointment.approved',
           entityType: 'appointment',
@@ -154,6 +168,7 @@ export class AppointmentsLifecycleService {
     if ('expired' in body && body.expired) {
       throw AppError.conflict('APPOINTMENT_EXPIRED', 'This appointment approval window has expired.');
     }
+    this.fireCalendarJob(ctx.tenantId, dispatchJob, 'EVENT_CREATE');
     return body;
   }
 
@@ -326,6 +341,7 @@ export class AppointmentsLifecycleService {
 
   async rescheduleRequest(ctx: ClinicContext, id: string, dto: RescheduleRequestDto) {
     const cipher = await this.crypto.forTenant(ctx);
+    let dispatchJob: { syncJobId: string; doctorProfileId: string; appointmentId: string } | null = null;
     const result = await this.db.tenant(ctx, async (tx) => {
       const access = await actorAccessOf(tx, ctx);
       const row = await this.lockAndRead(tx, ctx, access, id);
@@ -489,6 +505,19 @@ export class AppointmentsLifecycleService {
           rescheduleRequestId: rescheduleRequest.id,
         },
       });
+      if (nextStatus === 'CONFIRMED') {
+        const syncJobId = await this.calendarQueue.enqueueInTx(tx, {
+          tenantId: ctx.tenantId,
+          doctorProfileId: updated.doctorProfile.id,
+          appointmentId: row.id,
+          jobType: 'EVENT_UPDATE',
+          dedupeKey: `appt-update:${row.id}:${statusLog.id}`,
+          payload: { appointmentNumber: updated.appointmentNumber },
+        });
+        if (syncJobId) {
+          dispatchJob = { syncJobId, doctorProfileId: updated.doctorProfile.id, appointmentId: row.id };
+        }
+      }
       await this.audit.record(tx, ctx, {
         action: 'appointment.rescheduled',
         entityType: 'appointment',
@@ -509,6 +538,7 @@ export class AppointmentsLifecycleService {
     if ('expired' in result && result.expired) {
       throw AppError.conflict('APPOINTMENT_EXPIRED', 'This appointment approval window has expired.');
     }
+    this.fireCalendarJob(ctx.tenantId, dispatchJob, 'EVENT_UPDATE');
     return result;
   }
 
@@ -547,6 +577,7 @@ export class AppointmentsLifecycleService {
   async approveReschedule(ctx: ClinicContext, id: string, dto: ApproveRescheduleDto, idempotencyKey?: string) {
     const cipher = await this.crypto.forTenant(ctx);
     const note = dto.note ?? null;
+    let dispatchJob: { syncJobId: string; doctorProfileId: string; appointmentId: string } | null = null;
     const { body } = await this.db.tenant(ctx, async (tx) => {
       // Authorize before reading idempotency_records so unauthorized callers cannot replay or probe keys.
       const access = await actorAccessOf(tx, ctx);
@@ -740,6 +771,17 @@ export class AppointmentsLifecycleService {
               rescheduleRequestId: req.id,
             },
           });
+          const syncJobId = await this.calendarQueue.enqueueInTx(tx, {
+            tenantId: ctx.tenantId,
+            doctorProfileId: updated.doctorProfile.id,
+            appointmentId: row.id,
+            jobType: 'EVENT_UPDATE',
+            dedupeKey: `appt-update:${row.id}:${statusLog.id}`,
+            payload: { appointmentNumber: updated.appointmentNumber },
+          });
+          if (syncJobId) {
+            dispatchJob = { syncJobId, doctorProfileId: updated.doctorProfile.id, appointmentId: row.id };
+          }
           await this.audit.record(tx, ctx, {
             action: 'appointment.rescheduled',
             entityType: 'appointment',
@@ -761,12 +803,14 @@ export class AppointmentsLifecycleService {
     if ('rescheduleExpired' in body && body.rescheduleExpired) {
       throw AppError.conflict('RESCHEDULE_EXPIRED', 'This reschedule request has expired.');
     }
+    this.fireCalendarJob(ctx.tenantId, dispatchJob, 'EVENT_UPDATE');
     return body;
   }
 
   async cancel(ctx: ClinicContext, id: string, dto: CancelAppointmentDto) {
     const cipher = await this.crypto.forTenant(ctx);
-    return this.db.tenant(ctx, async (tx) => {
+    let dispatchJob: { syncJobId: string; doctorProfileId: string; appointmentId: string } | null = null;
+    const cancelled = await this.db.tenant(ctx, async (tx) => {
       const access = await actorAccessOf(tx, ctx);
       const row = await this.lockAndRead(tx, ctx, access, id);
       if (row.status !== 'PENDING_APPROVAL' && row.status !== 'CONFIRMED' && row.status !== 'RESCHEDULE_REQUESTED') {
@@ -847,6 +891,17 @@ export class AppointmentsLifecycleService {
           cancelledByRole,
         },
       });
+      const syncJobId = await this.calendarQueue.enqueueInTx(tx, {
+        tenantId: ctx.tenantId,
+        doctorProfileId: updated.doctorProfile.id,
+        appointmentId: row.id,
+        jobType: 'EVENT_CANCEL',
+        dedupeKey: `appt-cancel:${row.id}:${statusLog.id}`,
+        payload: { appointmentNumber: updated.appointmentNumber },
+      });
+      if (syncJobId) {
+        dispatchJob = { syncJobId, doctorProfileId: updated.doctorProfile.id, appointmentId: row.id };
+      }
       await this.audit.record(tx, ctx, {
         action: 'appointment.cancelled',
         entityType: 'appointment',
@@ -862,6 +917,25 @@ export class AppointmentsLifecycleService {
 
       return formatListRow(updated, cipher, access);
     });
+    this.fireCalendarJob(ctx.tenantId, dispatchJob, 'EVENT_CANCEL');
+    return cancelled;
+  }
+
+  private fireCalendarJob(
+    tenantId: string,
+    job: { syncJobId: string; doctorProfileId: string; appointmentId: string } | null,
+    jobType: 'EVENT_CREATE' | 'EVENT_UPDATE' | 'EVENT_CANCEL',
+  ): void {
+    if (!job) return;
+    void this.calendarQueue
+      .dispatchToBullMq({
+        syncJobId: job.syncJobId,
+        tenantId,
+        doctorProfileId: job.doctorProfileId,
+        appointmentId: job.appointmentId,
+        jobType,
+      })
+      .catch(() => {});
   }
 
   private async resolveTargetBranchAndDuration(

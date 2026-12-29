@@ -208,8 +208,8 @@ describe('IdempotencyService.run', () => {
 describe('OutboxService', () => {
   const outbox = new OutboxService();
 
-  it('enqueues an INTERNAL appointment event with deterministic dedupeKey and skipDuplicates', async () => {
-    const createMany = vi.fn().mockResolvedValue({ count: 1 });
+  it('enqueues INTERNAL and NOTIFY_EVENT appointment events with deterministic dedupeKeys and skipDuplicates', async () => {
+    const createMany = vi.fn().mockResolvedValue({ count: 2 });
     const tx = { notificationJob: { createMany } } as unknown as Tx;
     const runAt = new Date('2026-12-28T12:00:00.000Z');
 
@@ -238,6 +238,20 @@ describe('OutboxService', () => {
             appointmentId: 'apt-1',
             statusLogId: 'log-1',
             eventType: 'appointment.created',
+          },
+          runAt,
+        },
+        {
+          tenantId: 'tenant-1',
+          channel: 'NOTIFY_EVENT',
+          template: 'appointment.requested',
+          eventType: 'appointment.requested',
+          dedupeKey: 'notify:apt-1:appointment.created:log-1',
+          payload: {
+            branchId: 'br-1',
+            appointmentId: 'apt-1',
+            statusLogId: 'log-1',
+            eventType: 'appointment.requested',
           },
           runAt,
         },

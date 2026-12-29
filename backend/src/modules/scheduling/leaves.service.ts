@@ -5,6 +5,7 @@ import { toPage, toSkipTake } from '../../common/pagination.js';
 import { DbService, type Tx } from '../../database/db.service.js';
 import type { Prisma } from '../../generated/prisma/client.js';
 import type { RequestStatus } from '../../generated/prisma/enums.js';
+import { NotificationEventsService } from '../notifications/notification-events.service.js';
 import { AvailabilityService } from './availability.service.js';
 import { ScheduleHistory } from './history.service.js';
 import { lockDoctor, todayOf } from './rules.js';
@@ -29,6 +30,7 @@ export class LeavesService {
     private readonly db: DbService,
     private readonly history: ScheduleHistory,
     private readonly availability: AvailabilityService,
+    private readonly events: NotificationEventsService,
   ) {}
 
   list(ctx: ClinicContext, q: ClinicLeaveQuery) {
@@ -116,6 +118,13 @@ export class LeavesService {
         data: { status: approve ? 'APPROVED' : 'REJECTED', decidedBy: ctx.membershipId, decidedAt: new Date(), decisionNote: note },
       });
       await this.history.record(tx, ctx, doctor, approve ? 'leave.approved' : 'leave.rejected', leaveId, toLeave(row, true));
+      await this.events.emitInTx(tx, {
+        tenantId,
+        eventType: approve ? 'doctor.leave_approved' : 'doctor.leave_rejected',
+        dedupeKey: `leave-decision:${leaveId}:${approve ? 'approved' : 'rejected'}`,
+        doctorProfileId: doctor.id,
+        metadata: { leaveId },
+      });
       return this.withConflicts(tx, ctx, row);
     });
   }

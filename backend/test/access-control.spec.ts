@@ -13,16 +13,24 @@ const PUBLIC = new Set([
   'post /auth/login', 'post /auth/refresh', 'post /auth/logout', 'post /auth/invitations/preview',
   'post /auth/invitations/accept', 'post /auth/password/reset', 'get /health/live', 'get /health/ready',
   'post /auth/mfa/login', 'post /auth/password/forgot', 'post /auth/email/verify', 'get /public/clinics/{slug}/privacy-notice',
+  'get /integrations/google/callback', 'post /webhooks/google-calendar',
+  'get /webhooks/whatsapp', 'post /webhooks/whatsapp',
+  'post /webhooks/email', 'post /webhooks/sms',
 ]);
 const STAFF_READABLE = new Set([
-  'get /clinic/profile', 'get /clinic/branches', 'get /clinic/staff', 'get /clinic/staff/{id}', 'get /clinic/dashboard',
+  'get /clinic/profile', 'get /clinic/billing/subscription', 'get /clinic/branches', 'get /clinic/staff', 'get /clinic/staff/{id}', 'get /clinic/dashboard',
   'get /clinic/patients', 'get /clinic/patients/search', 'get /clinic/patients/{id}',
   'get /clinic/patients/{id}/appointments', 'get /clinic/patients/{id}/consents', 'get /clinic/privacy/notices',
   'get /doctors', 'get /doctors/me', 'get /doctors/{id}', 'get /doctors/{id}/photo', 'get /doctors/{id}/schedule', 'get /doctors/{id}/availability',
   'get /doctors/{id}/breaks', 'get /doctors/{id}/leaves', 'get /leaves', 'get /holidays', 'get /calendar/day', 'get /calendar/week',
   'get /calendar/month', 'get /scheduling-settings',
+  'get /calendar/conflicts', 'get /calendar/conflicts/{id}',
   'get /appointments', 'get /appointments/summary', 'get /appointments/pending-approval',
   'get /appointments/{id}', 'get /appointments/{id}/history',
+  'get /notifications', 'get /notifications/unread-count', 'get /notification-preferences',
+]);
+const STAFF_SELF_WRITABLE = new Set([
+  'post /notifications/{id}/read', 'post /notifications/read-all', 'put /notification-preferences',
 ]);
 const STAFF_READABLE_REQUIRES_QUERY = new Set(['get /appointments/availability']);
 const RECEPTION_READABLE = new Set(['get /schedule-conflicts']);
@@ -31,6 +39,10 @@ const DOCTOR_OWN = new Set([
   'put /doctors/{id}/schedule', 'delete /doctors/{id}/schedule/{scheduleId}', 'post /doctors/{id}/schedule-overrides', 'get /doctors/{id}/schedule-history',
   'post /doctors/{id}/breaks', 'patch /doctors/{id}/breaks/{breakId}', 'delete /doctors/{id}/breaks/{breakId}',
   'post /doctors/{id}/leaves', 'patch /doctors/{id}/leaves/{leaveId}', 'delete /doctors/{id}/leaves/{leaveId}',
+  'get /doctors/{id}/google/connect', 'get /doctors/{id}/google/status', 'delete /doctors/{id}/google',
+  'get /doctors/{id}/google/calendars', 'put /doctors/{id}/google/calendar', 'patch /doctors/{id}/google/settings',
+  'post /doctors/{id}/google/sync', 'get /doctors/{id}/google/sync-status',
+  'post /calendar/conflicts/{id}/resolve', 'post /calendar/conflicts/{id}/dismiss',
   'post /appointments/{id}/approve', 'post /appointments/{id}/reject',
   'post /appointments/{id}/complete', 'post /appointments/{id}/no-show',
   'post /appointments/{id}/reschedule-request', 'post /appointments/{id}/suggest-alternative',
@@ -59,14 +71,18 @@ afterAll(() => h.stop());
 
 it('finds the routes', () => {
   expect(routes.length).toBeGreaterThan(60);
-  for (const p of [...PUBLIC, ...STAFF_READABLE, ...STAFF_READABLE_REQUIRES_QUERY, ...RECEPTION_WRITABLE, ...RECEPTION_READABLE, ...DOCTOR_OWN]) expect(routes.map(key)).toContain(p);
+  for (const p of [...PUBLIC, ...STAFF_READABLE, ...STAFF_SELF_WRITABLE, ...STAFF_READABLE_REQUIRES_QUERY, ...RECEPTION_WRITABLE, ...RECEPTION_READABLE, ...DOCTOR_OWN]) expect(routes.map(key)).toContain(p);
 });
 
 it('describes every doctor and scheduling route in the API documentation', () => {
   const document = SwaggerModule.createDocument(h.app, new DocumentBuilder().build());
   const described = Object.entries(document.paths).filter(([p]) => /\/(doctors|leaves|holidays|calendar|schedul)/.test(p));
-  expect(described.flatMap(([, methods]) => Object.values(methods)).length).toBe(40);
+  // 40 Phase 2 routes + 8 /doctors/:id/google/* + 4 /calendar/conflicts*
+  expect(described.flatMap(([, methods]) => Object.values(methods)).length).toBe(52);
   for (const [path, methods] of described) for (const op of Object.values(methods)) expect((op as { summary?: string }).summary, path).toBeTruthy();
+  const gcal = Object.entries(document.paths).filter(([p]) => p.includes('/integrations/google') || p.includes('/webhooks/google-calendar'));
+  expect(gcal.flatMap(([, methods]) => Object.values(methods)).length).toBe(5);
+  for (const [path, methods] of gcal) for (const op of Object.values(methods)) expect((op as { summary?: string }).summary, path).toBeTruthy();
 });
 
 it('describes every appointment route and exposes all patient routes in the API documentation', () => {
@@ -78,6 +94,16 @@ it('describes every appointment route and exposes all patient routes in the API 
   }
   const patients = Object.entries(document.paths).filter(([p]) => p.startsWith('/api/v1/clinic/patients'));
   expect(patients.flatMap(([, methods]) => Object.values(methods)).length).toBe(12);
+});
+
+it('describes every Phase 6 notification and automation route in Swagger', () => {
+  const document = SwaggerModule.createDocument(h.app, new DocumentBuilder().build());
+  const notifyRoutes = Object.entries(document.paths).filter(([p]) =>
+    /\/(notifications|notification-preferences|notification-templates|automation-rules|notification-deliveries|notification-providers|webhooks\/email|webhooks\/sms)/.test(p));
+  expect(notifyRoutes.flatMap(([, methods]) => Object.values(methods)).length).toBe(26);
+  for (const [path, methods] of notifyRoutes) {
+    for (const op of Object.values(methods)) expect((op as { summary?: string }).summary, path).toBeTruthy();
+  }
 });
 
 it('hides another doctor\'s appointment availability from a DOCTOR (404)', async () => {
@@ -113,7 +139,7 @@ it('lets doctors read and receptionists also keep the patient register, and noth
   for (const r of routes.filter((r) => !PUBLIC.has(key(r)) && !/^\/(auth|platform)/.test(r.path))) {
     for (const client of [doctor, receptionist]) {
       const { status } = await client.call(r.method, concrete(r.path));
-      if (STAFF_READABLE.has(key(r)) || (client === receptionist && RECEPTION_READABLE.has(key(r)))) expect([200, 404], key(r)).toContain(status);
+      if (STAFF_READABLE.has(key(r)) || STAFF_SELF_WRITABLE.has(key(r)) || (client === receptionist && RECEPTION_READABLE.has(key(r)))) expect([200, 404], key(r)).toContain(status);
       else if (STAFF_READABLE_REQUIRES_QUERY.has(key(r))) expect([400, 404], key(r)).toContain(status);
       else if (client === doctor && DOCTOR_OWN.has(key(r))) expect([400, 404], key(r)).toContain(status);
       else if (client === receptionist && RECEPTION_WRITABLE.has(key(r))) expect([400, 404], key(r)).toContain(status);

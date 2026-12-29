@@ -352,8 +352,10 @@ async function processOutboxForClinic(
   let failedEvents = 0;
   let deadEvents = 0;
   const staleBefore = new Date(now.getTime() - STALE_LOCK_MS);
-  // Without a custom handler, leave WHATSAPP rows untouched for the channel delivery phase.
-  const channelFilter = deliver ? Prisma.empty : Prisma.sql`AND channel = 'INTERNAL'`;
+  // Leave WHATSAPP rows for the WhatsApp worker (unless custom handler) and never claim Phase 6 NOTIFY_EVENT rows.
+  const channelFilter = deliver
+    ? Prisma.sql`AND channel <> 'NOTIFY_EVENT'`
+    : Prisma.sql`AND channel = 'INTERNAL'`;
   const handler: OutboxDeliveryHandler = deliver ?? (async () => {});
 
   for (;;) {

@@ -1,6 +1,6 @@
 import type { Tx } from '../../database/db.service.js';
 import type { Prisma } from '../../generated/prisma/client.js';
-import type { AppointmentStatus } from '../../generated/prisma/enums.js';
+import type { AppointmentStatus, CalendarUnavailablePolicy, IntegrationStatus } from '../../generated/prisma/enums.js';
 import type { DoctorRules, ScheduleRule } from './engine.js';
 import { addDays, localDay, toDate, toDay, type Day } from './time.js';
 
@@ -87,6 +87,14 @@ export async function loadRules(
     },
     select,
   });
+  const externalBusyRows = await tx.externalCalendarBusyPeriod.findMany({
+    where: {
+      tenantId,
+      doctorProfileId,
+      ...near,
+    },
+    select,
+  });
 
   const holidayRules = holidays.map((h) => ({ id: h.id, name: h.name, branchId: h.branchId, date: toDay(h.date), isAnnual: h.isAnnual }));
   const occupied = [...appointments, ...holds];
@@ -96,7 +104,65 @@ export async function loadRules(
     schedules: schedules.filter((x) => x.doctorProfileId === id).map(toRule),
     leaves: leaves.filter((x) => x.doctorProfileId === id).map((l) => ({ id: l.id, from: toDay(l.startDate), to: toDay(l.endDate), start: l.startMinute, end: l.endMinute })),
     busy: occupied.filter((x) => x.doctorProfileId === id).map((b) => ({ start: b.startsAt, end: b.endsAt })),
+    externalBusy: externalBusyRows.filter((x) => x.doctorProfileId === id).map((b) => ({ start: b.startsAt, end: b.endsAt })),
   }]));
+}
+
+export interface CalendarSyncMetadata {
+  status: IntegrationStatus | 'NOT_CONNECTED';
+  lastSyncAt: Date | null;
+  isStale: boolean;
+  unavailablePolicy: CalendarUnavailablePolicy;
+  warning: string | null;
+}
+
+/** Reads lightweight Google sync health directly inside a tenant tx (no circular module deps). */
+export async function calendarSyncHealthOf(
+  tx: Tx,
+  tenantId: string,
+  doctorIds: string[],
+  staleMinutes = 30,
+  now = new Date(),
+): Promise<Map<string, CalendarSyncMetadata>> {
+  const rows = doctorIds.length === 0 ? [] : await tx.googleCalendarAccount.findMany({
+    where: { tenantId, doctorProfileId: { in: doctorIds } },
+    select: {
+      doctorProfileId: true,
+      status: true,
+      lastSyncAt: true,
+      autoSyncEnabled: true,
+      unavailablePolicy: true,
+    },
+  });
+  const byDoc = new Map(rows.map((r) => [r.doctorProfileId, r]));
+  const staleMs = staleMinutes * 60_000;
+
+  return new Map<string, CalendarSyncMetadata>(doctorIds.map((doctorId) => {
+    const a = byDoc.get(doctorId);
+    if (!a || a.status === 'DISCONNECTED' || a.status === 'PENDING') {
+      return [doctorId, {
+        status: a ? a.status : 'NOT_CONNECTED',
+        lastSyncAt: a?.lastSyncAt ?? null,
+        isStale: false,
+        unavailablePolicy: a?.unavailablePolicy ?? 'WARN',
+        warning: null,
+      }];
+    }
+    const isError = a.status === 'ERROR' || a.status === 'AUTH_EXPIRED' || a.status === 'PERMISSION_REVOKED';
+    const isStale = isError || (a.autoSyncEnabled && (!a.lastSyncAt || now.getTime() - a.lastSyncAt.getTime() > staleMs));
+    let warning: string | null = null;
+    if (a.status === 'AUTH_EXPIRED') warning = 'Google Calendar authorization expired; external busy times may be outdated.';
+    else if (a.status === 'PERMISSION_REVOKED') warning = 'Google Calendar permission revoked; external busy times are unavailable.';
+    else if (a.status === 'ERROR') warning = 'Google Calendar sync failed; external busy times may be outdated.';
+    else if (isStale) warning = 'Google Calendar sync is stale; confirm external availability before booking.';
+    return [doctorId, {
+      status: a.status,
+      lastSyncAt: a.lastSyncAt,
+      isStale,
+      unavailablePolicy: a.unavailablePolicy,
+      warning,
+    }];
+  }));
 }
 
 /** Changes to one doctor's time run one after another. Take this lock before reading what you are going to rely on. */

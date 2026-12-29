@@ -37,8 +37,8 @@ services:
   redis:
     image: redis:8-alpine
     restart: unless-stopped
-    # Cache and rate-limit counters only; losing them is harmless
-    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "volatile-lru"]
+    # Cache, rate limits, and BullMQ queues (noeviction prevents queue key eviction under pressure)
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
     networks: [data]
     healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 5s, timeout: 3s, retries: 20 }
 
@@ -130,6 +130,19 @@ services:
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       SMTP_PROXY: http://egress:3128
+      GOOGLE_INTEGRATION_ENABLED: ${GOOGLE_INTEGRATION_ENABLED:-false}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-}
+      GOOGLE_WEBHOOK_BASE_URL: ${GOOGLE_WEBHOOK_BASE_URL:-}
+      GOOGLE_SYNC_INTERVAL_SECONDS: ${GOOGLE_SYNC_INTERVAL_SECONDS:-300}
+      GOOGLE_STALE_SYNC_MINUTES: ${GOOGLE_STALE_SYNC_MINUTES:-30}
+      NOTIFICATION_WORKER_INTERVAL_SECONDS: ${NOTIFICATION_WORKER_INTERVAL_SECONDS:-30}
+      SMS_PROVIDER: ${SMS_PROVIDER:-none}
+      SMS_API_URL: ${SMS_API_URL:-}
+      SMS_API_KEY: ${SMS_API_KEY:-}
+      SMS_SENDER_ID: ${SMS_SENDER_ID:-}
+      SMS_DLT_ENTITY_ID: ${SMS_DLT_ENTITY_ID:-}
     networks: [data, egress]
     depends_on:
       migrate: { condition: service_completed_successfully }
@@ -152,6 +165,45 @@ services:
       retries: 10
       start_period: 20s
       start_interval: 1s
+
+  # Long-running BullMQ worker for Google Calendar two-way sync, watch renewal, and token refresh
+  calendar-worker:
+    <<: *backend-image
+    restart: unless-stopped
+    init: true
+    command: ["npm", "run", "calendar:worker"]
+    environment: *backend-env
+    networks: [data, egress]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      egress: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  # Dispatches due consent-checked WHATSAPP outbox jobs via Meta Graph API
+  whatsapp-worker:
+    <<: *backend-image
+    restart: unless-stopped
+    init: true
+    command: ["sh", "-c", "trap 'exit 0' TERM INT; while :; do npm run -s whatsapp:worker; sleep \"$${WHATSAPP_WORKER_INTERVAL_SECONDS:-30}\" & wait $$!; done"]
+    environment: *backend-env
+    networks: [data, egress]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      egress: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  # Long-running BullMQ worker for multi-channel notifications, reminders, retries, and webhooks
+  notification-worker:
+    <<: *backend-image
+    restart: unless-stopped
+    init: true
+    command: ["npm", "run", "notifications:worker"]
+    environment: *backend-env
+    networks: [data, egress]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      egress: { condition: service_healthy }
+      redis: { condition: service_healthy }
 
   frontend:
     image: clinic-frontend

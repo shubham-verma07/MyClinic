@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import type { ClinicContext } from '../../common/access.js';
 import { AppError } from '../../common/errors.js';
 import { toPage, toSkipTake } from '../../common/pagination.js';
@@ -6,6 +6,7 @@ import { DbService, type Tx } from '../../database/db.service.js';
 import type { Prisma } from '../../generated/prisma/client.js';
 import { RateLimiter } from '../../redis/rate-limiter.js';
 import { AuditService } from '../audit/audit.service.js';
+import { ENTITLEMENTS, type Entitlements } from '../billing/billing.port.js';
 import { IdentityService } from '../identity/identity.service.js';
 import { PrincipalService } from '../identity/principal.service.js';
 import { Mailer } from '../mail/mailer.service.js';
@@ -45,6 +46,7 @@ export class StaffService {
     private readonly inviter: MembershipInviter,
     private readonly mailer: Mailer,
     private readonly limiter: RateLimiter,
+    @Inject(ENTITLEMENTS) private readonly entitlements: Entitlements,
   ) {}
 
   list(ctx: ClinicContext, q: StaffQuery) {
@@ -75,7 +77,14 @@ export class StaffService {
 
   async invite(ctx: ClinicContext, dto: InviteStaffDto) {
     await this.limitInvitations(ctx);
+    const limits = await this.entitlements.limitsFor(ctx.tenantId);
     const { staff, invitation, clinicName } = await this.db.tenant(ctx, async (tx) => {
+      if (limits.maxStaff !== null) {
+        const count = await tx.membership.count({ where: { tenantId: ctx.tenantId, status: { in: ['ACTIVE', 'INVITED'] } } });
+        if (count >= limits.maxStaff) {
+          throw AppError.conflict('PLAN_LIMIT_REACHED', `Your current plan allows up to ${limits.maxStaff} active or invited staff members.`);
+        }
+      }
       const { membershipId, invitation } = await this.inviter.invite(tx, ctx, {
         tenantId: ctx.tenantId, email: dto.email, displayName: dto.displayName, phone: dto.phone, roles: dto.roles,
         managesSchedules: dto.managesSchedules, approvesAppointments: dto.approvesAppointments,

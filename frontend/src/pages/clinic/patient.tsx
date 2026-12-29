@@ -1,24 +1,32 @@
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { GitMerge } from 'lucide-react'
+import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query'
+import { Download, GitMerge, History, ShieldPlus } from 'lucide-react'
 import { useState, type KeyboardEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
+import { toast } from 'sonner'
 import { MergePatientDialog } from '@/components/appointment-dialogs'
 import { ConfirmButton, Empty, Loaded, PageHeader, Pager, Panel, Section, StatusBadge } from '@/components/common'
 import { PatientForm } from '@/components/patient-form'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { api, query } from '@/lib/api'
 import { APPOINTMENT_STATUS_LABELS, APPOINTMENT_STATUS_TONES } from '@/lib/appointments'
 import { formatAddress, formatDate, formatDateTime, formatPhone } from '@/lib/format'
 import { formatDay } from '@/lib/schedule'
 import { queryClient, useClinic } from '@/lib/session'
 import type {
-  ConsentPurpose, Page, PatientAccess, PatientAppointment, PatientAppointmentBucket, PatientDetail, PatientGender,
+  ConsentAction, ConsentGiver, ConsentHistoryItem, ConsentMethod, ConsentPurpose, Page, PatientAccess,
+  PatientAppointment, PatientAppointmentBucket, PatientDetail, PatientExport, PatientGender, PrivacyNotice,
 } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
 const PURPOSES: Record<ConsentPurpose, string> = {
   TREATMENT: 'Treatment', APPOINTMENT_MESSAGES: 'Messages about appointments', RECORD_SHARING: 'Sharing the record', MARKETING: 'News and offers',
+}
+const CONSENT_METHODS: Record<ConsentMethod, string> = {
+  IN_PERSON: 'In person', PHONE: 'Phone', WHATSAPP: 'WhatsApp', WEB: 'Web',
 }
 const GENDER_LABELS: Record<PatientGender, string> = {
   FEMALE: 'Female',
@@ -42,8 +50,12 @@ export function PatientPage() {
   const { patientId } = useParams()
   const [editing, setEditing] = useState(false)
   const [merging, setMerging] = useState(false)
+  const [consentOpen, setConsentOpen] = useState(false)
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [exporting, setExporting] = useState(false)
   const canManage = clinic.can('patient:manage')
   const canMerge = clinic.can('patient:merge')
+  const canPrivacy = clinic.can('privacy:manage')
   const patient = useQuery({
     queryKey: ['clinic', clinic.id, 'patients', 'one', patientId],
     queryFn: () => api<PatientDetail>(`/clinic/patients/${patientId}`, { clinicId: clinic.id }),
@@ -56,6 +68,31 @@ export function PatientPage() {
       body: { isActive },
     })
     await queryClient.invalidateQueries({ queryKey: ['clinic', clinic.id, 'patients'] })
+  }
+
+  async function requestErasure(id: string) {
+    await api(`/clinic/patients/${id}/erasure-requests`, { method: 'POST', clinicId: clinic.id })
+    await queryClient.invalidateQueries({ queryKey: ['clinic', clinic.id, 'privacy', 'erasure'] })
+  }
+
+  async function exportData(id: string) {
+    setExporting(true)
+    try {
+      const payload = await api<PatientExport>(`/clinic/patients/${id}/export`, { clinicId: clinic.id })
+      // Data URL avoids blob: URLs blocked by the strict Content-Security-Policy.
+      const link = document.createElement('a')
+      link.href = `data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(payload, null, 2))}`
+      link.download = `patient-${id.slice(0, 8)}-export.json`
+      document.body.append(link)
+      link.click()
+      link.remove()
+      toast.success('Patient export downloaded.')
+      await queryClient.invalidateQueries({ queryKey: ['clinic', clinic.id, 'patients', 'access', id] })
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not export patient data.')
+    } finally {
+      setExporting(false)
+    }
   }
 
   return (
@@ -114,6 +151,23 @@ export function PatientPage() {
                     Merge duplicate
                   </Button>
                 )}
+                {canPrivacy && (
+                  <Button variant="outline" disabled={exporting} onClick={() => void exportData(p.id)}>
+                    <Download aria-hidden />
+                    {exporting ? 'Exporting…' : 'Export data'}
+                  </Button>
+                )}
+                {canManage && isEditable && (
+                  <ConfirmButton
+                    key="erasure"
+                    label="Request erasure"
+                    title={`Request erasure for ${p.fullName}?`}
+                    description="Creates a pending erasure request for a clinic admin to review. No data is deleted yet."
+                    confirm="Submit request"
+                    done="Erasure request submitted"
+                    action={() => requestErasure(p.id)}
+                  />
+                )}
               </PageHeader>
               {p.erasedAt && <p role="status" className="mb-6 rounded-lg bg-pending px-4 py-3 text-pending-foreground">The name and phone number were erased on {formatDate(p.erasedAt, clinic.timezone)}.</p>}
               {p.mergedIntoId && (
@@ -144,7 +198,23 @@ export function PatientPage() {
                     <div className="flex justify-between gap-4 py-3"><dt className="text-muted-foreground">Address</dt><dd className="min-w-0 max-w-xs break-words text-right">{address || 'Not given'}</dd></div>
                   </dl>
                 </Section>
-                <Section title="Consent">
+                <Section
+                  title="Consent"
+                  action={(
+                    <div className="flex flex-wrap gap-2">
+                      <Button variant="outline" size="sm" onClick={() => setHistoryOpen(true)}>
+                        <History aria-hidden className="size-4" />
+                        History
+                      </Button>
+                      {canManage && isEditable && (
+                        <Button size="sm" onClick={() => setConsentOpen(true)}>
+                          <ShieldPlus aria-hidden className="size-4" />
+                          Record consent
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                >
                   <dl className="divide-y">
                     {(Object.keys(PURPOSES) as ConsentPurpose[]).map((purpose) => {
                       const consent = p.consents.find((c) => c.purpose === purpose)
@@ -158,10 +228,26 @@ export function PatientPage() {
                   </dl>
                 </Section>
                 <PatientAppointments key={p.id} patientId={p.id} />
-                {clinic.can('privacy:manage') && <AccessLog patientId={p.id} />}
+                {canPrivacy && <AccessLog patientId={p.id} />}
               </div>
               <Dialog open={editing} onOpenChange={setEditing}>
                 <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-xl">{editing && <PatientForm clinicId={clinic.id} patient={p} onDone={() => setEditing(false)} />}</DialogContent>
+              </Dialog>
+              <Dialog open={consentOpen} onOpenChange={setConsentOpen}>
+                <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-lg">
+                  {consentOpen && (
+                    <RecordConsentDialog
+                      clinicId={clinic.id}
+                      patient={p}
+                      onDone={() => setConsentOpen(false)}
+                    />
+                  )}
+                </DialogContent>
+              </Dialog>
+              <Dialog open={historyOpen} onOpenChange={setHistoryOpen}>
+                <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-2xl">
+                  {historyOpen && <ConsentHistoryDialog clinicId={clinic.id} patientId={p.id} patientName={p.fullName} timeZone={clinic.timezone} />}
+                </DialogContent>
               </Dialog>
               {canMerge && isEditable && (
                 <MergePatientDialog
@@ -304,5 +390,185 @@ function AccessLog({ patientId }: { patientId: string }) {
         )}
       </Loaded>
     </Section>
+  )
+}
+
+function RecordConsentDialog({ clinicId, patient, onDone }: { clinicId: string; patient: PatientDetail; onDone: () => void }) {
+  const notices = useQuery({
+    queryKey: ['clinic', clinicId, 'privacy', 'notices'],
+    queryFn: () => api<PrivacyNotice[]>('/clinic/privacy/notices', { clinicId }),
+  })
+  const [purpose, setPurpose] = useState<ConsentPurpose>('APPOINTMENT_MESSAGES')
+  const [action, setAction] = useState<ConsentAction>('GRANTED')
+  const [method, setMethod] = useState<ConsentMethod>('IN_PERSON')
+  const [givenBy, setGivenBy] = useState<ConsentGiver>(patient.isMinor ? 'GUARDIAN' : 'PATIENT')
+  const [guardianName, setGuardianName] = useState('')
+  const [noticeId, setNoticeId] = useState('')
+  const [error, setError] = useState<string | null>(null)
+
+  const selectedNoticeId = noticeId || notices.data?.[0]?.id || ''
+
+  const save = useMutation({
+    mutationFn: () => api(`/clinic/patients/${patient.id}/consents`, {
+      method: 'POST',
+      clinicId,
+      body: {
+        purpose,
+        action,
+        method,
+        givenBy,
+        guardianName: givenBy === 'GUARDIAN' ? guardianName.trim() : null,
+        noticeId: action === 'GRANTED' ? selectedNoticeId : (selectedNoticeId || undefined),
+      },
+    }),
+    onSuccess: async () => {
+      toast.success(action === 'GRANTED' ? 'Consent recorded.' : 'Withdrawal recorded.')
+      await queryClient.invalidateQueries({ queryKey: ['clinic', clinicId, 'patients', 'one', patient.id] })
+      await queryClient.invalidateQueries({ queryKey: ['clinic', clinicId, 'patients', 'consents', patient.id] })
+      onDone()
+    },
+    onError: (err: Error) => setError(err.message),
+  })
+
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        setError(null)
+        if (givenBy === 'GUARDIAN' && !guardianName.trim()) {
+          setError("Enter the parent's or guardian's name.")
+          return
+        }
+        if (action === 'GRANTED' && !selectedNoticeId) {
+          setError('Publish a privacy notice in Settings → Privacy & data before granting consent.')
+          return
+        }
+        save.mutate()
+      }}
+      className="grid gap-4"
+    >
+      <DialogHeader>
+        <DialogTitle>Record consent</DialogTitle>
+        <DialogDescription>Consent records are append-only. Recording a new choice keeps the full history for {patient.fullName}.</DialogDescription>
+      </DialogHeader>
+      {error && <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-2">
+          <Label htmlFor="consent-purpose">Purpose</Label>
+          <Select value={purpose} onValueChange={(v) => setPurpose(v as ConsentPurpose)}>
+            <SelectTrigger id="consent-purpose"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {(Object.keys(PURPOSES) as ConsentPurpose[]).map((p) => (
+                <SelectItem key={p} value={p}>{PURPOSES[p]}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="grid gap-2">
+          <Label htmlFor="consent-action">Decision</Label>
+          <Select value={action} onValueChange={(v) => setAction(v as ConsentAction)}>
+            <SelectTrigger id="consent-action"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="GRANTED">Grant consent</SelectItem>
+              <SelectItem value="WITHDRAWN">Withdraw consent</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="grid gap-2">
+          <Label htmlFor="consent-method">Method</Label>
+          <Select value={method} onValueChange={(v) => setMethod(v as ConsentMethod)}>
+            <SelectTrigger id="consent-method"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {(Object.keys(CONSENT_METHODS) as ConsentMethod[]).map((m) => (
+                <SelectItem key={m} value={m}>{CONSENT_METHODS[m]}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="grid gap-2">
+          <Label htmlFor="consent-giver">Given by</Label>
+          <Select value={givenBy} onValueChange={(v) => setGivenBy(v as ConsentGiver)}>
+            <SelectTrigger id="consent-giver"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="PATIENT" disabled={patient.isMinor && action === 'GRANTED'}>Patient</SelectItem>
+              <SelectItem value="GUARDIAN">Parent / guardian</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+      </div>
+      {givenBy === 'GUARDIAN' && (
+        <div className="grid gap-2">
+          <Label htmlFor="consent-guardian">Parent or guardian name</Label>
+          <Input id="consent-guardian" maxLength={160} value={guardianName} onChange={(e) => setGuardianName(e.target.value)} />
+        </div>
+      )}
+      {action === 'GRANTED' && (
+        <div className="grid gap-2">
+          <Label htmlFor="consent-notice">Privacy notice shown</Label>
+          {notices.isPending ? (
+            <p className="text-sm text-muted-foreground">Loading notices…</p>
+          ) : (notices.data?.length ?? 0) === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              No privacy notices are published yet. Ask a clinic admin to publish one in Settings → Privacy &amp; data.
+            </p>
+          ) : (
+            <Select value={selectedNoticeId} onValueChange={setNoticeId}>
+              <SelectTrigger id="consent-notice"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {notices.data!.map((n) => (
+                  <SelectItem key={n.id} value={n.id}>{n.language} · v{n.version}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </div>
+      )}
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onDone}>Cancel</Button>
+        <Button type="submit" disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save consent'}</Button>
+      </DialogFooter>
+    </form>
+  )
+}
+
+function ConsentHistoryDialog({ clinicId, patientId, patientName, timeZone }: { clinicId: string; patientId: string; patientName: string; timeZone: string }) {
+  const history = useQuery({
+    queryKey: ['clinic', clinicId, 'patients', 'consents', patientId],
+    queryFn: () => api<ConsentHistoryItem[]>(`/clinic/patients/${patientId}/consents`, { clinicId }),
+  })
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>Consent history</DialogTitle>
+        <DialogDescription>Immutable record of consent decisions for {patientName}.</DialogDescription>
+      </DialogHeader>
+      <Loaded query={history}>
+        {(items) => items.length === 0 ? (
+          <Empty>No consent decisions recorded yet.</Empty>
+        ) : (
+          <ul className="divide-y">
+            {items.map((item, idx) => (
+              <li key={`${item.purpose}-${item.createdAt}-${idx}`} className="flex flex-wrap items-start justify-between gap-x-6 gap-y-1 py-3">
+                <div className="min-w-0">
+                  <p className="font-medium">{PURPOSES[item.purpose]}</p>
+                  <p className="text-sm text-muted-foreground">
+                    {CONSENT_METHODS[item.method]} · {item.givenBy === 'GUARDIAN' ? `Guardian${item.guardianName ? ` (${item.guardianName})` : ''}` : 'Patient'}
+                    {item.notice ? ` · Notice ${item.notice.language} v${item.notice.version}` : ''}
+                  </p>
+                </div>
+                <div className="text-right">
+                  <StatusBadge tone={item.action === 'GRANTED' ? 'good' : 'off'}>
+                    {item.action === 'GRANTED' ? 'Given' : 'Withdrawn'}
+                  </StatusBadge>
+                  <time dateTime={item.createdAt} className="mt-1 block text-xs text-muted-foreground tabular-nums">
+                    {formatDateTime(item.createdAt, timeZone)}
+                  </time>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Loaded>
+    </>
   )
 }

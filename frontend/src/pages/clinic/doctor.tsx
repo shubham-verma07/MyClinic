@@ -54,6 +54,7 @@ function DoctorView({ doctor: d, title }: { doctor: Doctor; title: string }) {
     <>
       <PageHeader title={title}>
         <Button asChild variant="outline"><Link to={`/c/${clinicId}/calendar?doctor=${d.id}`}>Calendar</Link></Button>
+        {title === 'My schedule' && <Button asChild variant="outline"><Link to={`/c/${clinicId}/settings/calendar`}>Google Calendar</Link></Button>}
         {canManage && <Button variant="outline" onClick={() => setEditing(true)}>Edit profile</Button>}
         {canManage && (d.isActive ? (
           <ConfirmButton

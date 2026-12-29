@@ -1,8 +1,10 @@
+import type { IncomingMessage } from 'node:http';
 import { ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import cookieParser from 'cookie-parser';
+import { json } from 'express';
 import helmet from 'helmet';
 import { BRAND } from './common/brand.js';
 import { PHOTO_MAX_BYTES, PHOTO_TYPES } from './modules/doctors/doctors.dto.js';
@@ -15,7 +17,19 @@ export function configureApp(app: NestExpressApplication): void {
   app.setGlobalPrefix('api/v1');
   app.use(helmet());
   app.use(cookieParser());
-  app.useBodyParser('json', { limit: '100kb' });
+  app.use(json({
+    limit: '100kb',
+    verify: (req: IncomingMessage & { originalUrl?: string; rawBody?: Buffer }, _res: unknown, buf: Buffer) => {
+      // Only capture raw bytes for HMAC-SHA256 webhook signature verification.
+      if (
+        req.originalUrl?.startsWith('/api/v1/webhooks/whatsapp')
+        || req.originalUrl?.startsWith('/api/v1/webhooks/email')
+        || req.originalUrl?.startsWith('/api/v1/webhooks/sms')
+      ) {
+        req.rawBody = Buffer.from(buf);
+      }
+    },
+  }));
   app.useBodyParser('raw', { type: PHOTO_TYPES, limit: PHOTO_MAX_BYTES });
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
   app.enableShutdownHooks();

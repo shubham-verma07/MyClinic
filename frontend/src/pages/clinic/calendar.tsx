@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { api, query } from '@/lib/api'
 import { APPOINTMENT_STATUS_LABELS, APPOINTMENT_STATUS_TONES } from '@/lib/appointments'
+import { GOOGLE_STATUS_LABELS, matchesSyncFilter } from '@/lib/google-calendar'
 import {
   addDays, addMonths, BREAK_LABELS, DAY_LABELS, DAY_TONES, describeDay, formatDay, formatTime, formatTimes, minutesOf, todayIn, useDoctorNames, weekdayOf, WEEKDAYS,
 } from '@/lib/schedule'
@@ -26,6 +27,17 @@ const CALENDAR_STATUSES = [...ACTIVE_CALENDAR_STATUSES, 'CANCELLED'] as const sa
 const FILTER_APPOINTMENT_LABELS: Record<string, string> = Object.fromEntries(
   CALENDAR_STATUSES.map((s) => [s, APPOINTMENT_STATUS_LABELS[s]]),
 )
+const EVENT_TYPE_OPTIONS = {
+  APPOINTMENTS: 'Appointments',
+  EXTERNAL: 'External busy',
+  CONFLICTS: 'Conflicts',
+}
+const SYNC_STATUS_OPTIONS = {
+  CONNECTED: 'Connected',
+  ISSUE: 'Stale / Error',
+  DISCONNECTED: 'Not connected',
+}
+const CONFLICT_RING = 'ring-2 ring-destructive'
 const APPOINTMENT_TONES: Record<CalendarAppointment['status'], string> = {
   PENDING_APPROVAL: 'bg-waiting',
   RESCHEDULE_REQUESTED: 'bg-waiting ring-1 ring-inset ring-highlight-foreground/70',
@@ -54,7 +66,14 @@ export function CalendarPage() {
   const fetchCancelled = includeCancelled || (mode === 'list' && booking === 'CANCELLED')
   const today = todayIn(clinic.timezone)
   const date = /^20\d\d-\d\d-\d\d$/.test(params.get('date') ?? '') ? params.get('date')! : today
-  const [doctorId, branchId, status, page] = [params.get('doctor') ?? '', params.get('branch') ?? '', params.get('status') ?? '', Number(params.get('page') ?? 1)]
+  const [doctorId, branchId, status, eventType, syncFilter, page] = [
+    params.get('doctor') ?? '',
+    params.get('branch') ?? '',
+    params.get('status') ?? '',
+    params.get('eventType') ?? '',
+    params.get('sync') ?? '',
+    Number(params.get('page') ?? 1),
+  ]
   const [selected, setSelected] = useState<Selected | null>(null)
   const names = useDoctorNames(clinicId, seesAll)
   const branches = useQuery(branchesQuery(clinicId))
@@ -103,6 +122,8 @@ export function CalendarPage() {
         {mode === 'list'
           ? <Filter label="Appointment status" all="Any status" options={FILTER_APPOINTMENT_LABELS} value={booking} onChange={(v) => show({ booking: v })} />
           : <Filter label="Availability" all="Any availability" options={DAY_LABELS} value={status} onChange={(v) => show({ status: v })} />}
+        <Filter label="Event type" all="All events" options={EVENT_TYPE_OPTIONS} value={eventType} onChange={(v) => show({ eventType: v })} />
+        <Filter label="Sync status" all="All sync states" options={SYNC_STATUS_OPTIONS} value={syncFilter} onChange={(v) => show({ sync: v })} />
         <Label htmlFor={cancelledToggleId} className="flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border bg-card px-3 py-1.5 text-sm font-normal">
           <Checkbox
             id={cancelledToggleId}
@@ -115,14 +136,20 @@ export function CalendarPage() {
       <Loaded query={calendar}>
         {(data) => {
           // A doctor stays if at least one day matches. shortcut: filters the loaded page, move it to the API if clinics page through 50 doctors
-          const doctors = data.doctors.items.filter((d) => mode === 'list' || !status || d.days.some((day) => day.status === status))
-          const views = { data, doctors, status: status as DayStatus | '', onSelect: setSelected }
+          const doctors = data.doctors.items.filter((d) => {
+            if (syncFilter && !matchesSyncFilter(d.googleSync?.status, syncFilter, d.googleSync?.isStale)) return false
+            if (eventType === 'EXTERNAL' && !d.days.some((day) => (day.externalBusyCount ?? day.externalBusy?.length ?? 0) > 0)) return false
+            if (eventType === 'CONFLICTS' && !d.days.some((day) => (day.conflictCount ?? day.conflicts?.length ?? 0) > 0)) return false
+            if (eventType === 'APPOINTMENTS' && !d.days.some((day) => day.appointmentCount > 0)) return false
+            return mode === 'list' || !status || d.days.some((day) => day.status === status)
+          })
+          const views = { data, doctors, status: status as DayStatus | '', eventType, onSelect: setSelected }
           return (
             <>
               <Panel title={titleOf(view, data)} className={cn(calendar.isPlaceholderData && 'opacity-60')}>
                 <Holidays data={data} />
                 {mode === 'list' ? <AppointmentList data={data} branchId={branchId} booking={booking} onSelect={setSelected} />
-                  : doctors.length === 0 ? <Empty>{status || branchId || doctorId ? 'No doctor matches these filters.' : 'No doctors yet.'}</Empty>
+                  : doctors.length === 0 ? <Empty>{status || branchId || doctorId || eventType || syncFilter ? 'No doctor matches these filters.' : 'No doctors yet.'}</Empty>
                   : view === 'month' ? <MonthView {...views} onDay={(day) => show({ view: 'day', date: day })} />
                     : view === 'week' && doctors.length > 1 ? <WeekTable {...views} />
                       : <Timeline {...views} />}
@@ -194,15 +221,17 @@ function BranchName({ id }: { id: string }) {
   return name ? <span className="text-muted-foreground">, {name}</span> : null
 }
 
-interface ViewProps { data: Calendar; doctors: CalendarDoctor[]; status: DayStatus | ''; onSelect: OnSelect }
+interface ViewProps { data: Calendar; doctors: CalendarDoctor[]; status: DayStatus | ''; eventType: string; onSelect: OnSelect }
 const cell = 'outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset'
 const faded = (status: DayStatus | '', day: CalendarDay) => status !== '' && day.status !== status && 'opacity-35'
 
 /** One bar per row, all on the same hours: many doctors on one day, or the days of one doctor. */
-function Timeline({ data, doctors, status, onSelect }: ViewProps) {
+function Timeline({ data, doctors, status, eventType, onSelect }: ViewProps) {
   const rows = doctors.flatMap((doctor) => doctor.days.map((day) => ({ doctor, day })))
   const single = data.from !== data.to
-  const times = rows.flatMap(({ day }) => [...day.sessions, ...day.appointments])
+  const times = rows.flatMap(({ day }) => [...day.sessions, ...day.appointments, ...(day.externalBusy ?? [])])
+  const showAppointments = !eventType || eventType === 'APPOINTMENTS' || eventType === 'CONFLICTS'
+  const showExternal = !eventType || eventType === 'EXTERNAL' || eventType === 'CONFLICTS'
   const first = Math.floor(Math.min(...times.map((t) => minutesOf(t.start)), times.length ? Infinity : 540) / 60)
   const last = Math.ceil(Math.max(...times.map((t) => minutesOf(t.end)), times.length ? 0 : 1080) / 60)
   const share = (minutes: number) => ((Math.min(Math.max(minutes, first * 60), last * 60) - first * 60) / ((last - first) * 60)) * 100
@@ -240,7 +269,19 @@ function Timeline({ data, doctors, status, onSelect }: ViewProps) {
                   ))}
                   {day.sessions.flatMap((s) => s.breaks).map((b) => <span key={b.start} style={place(b)} className="stripes absolute inset-y-0" />)}
                   {day.leaves.map((l) => <span key={l.start} style={place(l)} className="absolute inset-y-0 bg-away" />)}
-                  {day.appointments.map((a) => <span key={a.id} style={place(a)} className={cn('absolute inset-y-1.5 rounded-sm border-r-2 border-card', APPOINTMENT_TONES[a.status])} />)}
+                  {showExternal && (day.externalBusy ?? []).map((b) => (
+                    <span key={b.id} style={place(b)} className="hatched absolute inset-y-1 rounded-sm border border-dashed border-foreground/45 opacity-90" />
+                  ))}
+                  {showAppointments && day.appointments.map((a) => {
+                    const hasConflict = (day.conflicts ?? []).some((c) => c.appointmentId === a.id && c.status === 'OPEN')
+                    return (
+                      <span
+                        key={a.id}
+                        style={place(a)}
+                        className={cn('absolute inset-y-1.5 rounded-sm border-r-2 border-card', APPOINTMENT_TONES[a.status], hasConflict && CONFLICT_RING)}
+                      />
+                    )
+                  })}
                 </span>
               </button>
             </li>
@@ -281,6 +322,8 @@ function WeekTable({ data, doctors, status, onSelect }: ViewProps) {
                       {day.status === 'WORKING' ? day.sessions.filter((s) => !s.holiday).map((s) => <span key={s.start}>{shortTimes(s)}</span>) : <span>{DAY_LABELS[day.status]}</span>}
                       {day.status === 'WORKING' && day.leaves.length > 0 && <span className="font-medium">Partly on leave</span>}
                       {day.appointmentCount > 0 && <span className="font-semibold">{day.appointmentCount} booked</span>}
+                      {(day.externalBusyCount ?? 0) > 0 && <span className="text-xs text-muted-foreground">{day.externalBusyCount} Google busy</span>}
+                      {(day.conflictCount ?? 0) > 0 && <span className="text-xs font-semibold text-destructive">{day.conflictCount} conflict{(day.conflictCount ?? 0) > 1 ? 's' : ''}</span>}
                     </span>
                   </button>
                 </td>
@@ -340,6 +383,8 @@ function Legend({ includeCancelled }: { includeCancelled: boolean }) {
   const statuses = includeCancelled ? CALENDAR_STATUSES : ACTIVE_CALENDAR_STATUSES
   const items: [string, string][] = [
     ['bg-ok', 'Working hours'], ['stripes', 'Break'], ['bg-away', 'Leave'], ['bg-secondary', 'Holiday'], ['border-2 border-dashed border-primary', 'Changed day'],
+    ['hatched border border-dashed border-foreground/45', 'External busy (Google)'],
+    ['ring-2 ring-destructive bg-alert', 'Calendar conflict'],
     ...statuses.map((s): [string, string] => [APPOINTMENT_TONES[s], APPOINTMENT_STATUS_LABELS[s]]),
   ]
   return (
@@ -408,6 +453,40 @@ function DayDetails({
         {list('Working hours', day.sessions.map((s) => `${formatTimes(s)}, ${s.branch.name}${s.holiday ? ` (closed: ${s.holiday})` : ''}`))}
         {list('Breaks', day.sessions.flatMap((s) => s.breaks).map((b) => `${formatTimes(b)}, ${b.label || BREAK_LABELS[b.kind]}`))}
         {list('Leave', day.leaves.map((l) => (l.start === '00:00' && l.end === '24:00' ? 'All day' : formatTimes(l))))}
+        {doctor.googleSync && doctor.googleSync.status !== 'NOT_CONNECTED' && (
+          <p className="text-xs text-muted-foreground">
+            Google Calendar: <span className="font-medium text-foreground">{GOOGLE_STATUS_LABELS[doctor.googleSync.status]}</span>
+            {doctor.googleSync.warning && <span className="block text-destructive">{doctor.googleSync.warning}</span>}
+          </p>
+        )}
+        {(day.externalBusy?.length ?? 0) > 0 && (
+          <section>
+            <h3 className="mb-1.5 font-semibold">External busy (Google Calendar)</h3>
+            <ul className="divide-y rounded-lg border">
+              {day.externalBusy!.map((b) => (
+                <li key={b.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
+                  <span className="font-medium tabular-nums">{b.isAllDay ? 'All day' : formatTimes(b)}</span>
+                  <span className="text-muted-foreground break-words">{b.label}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+        {(day.conflicts?.length ?? 0) > 0 && (
+          <section>
+            <h3 className="mb-1.5 font-semibold text-destructive">Open calendar conflicts</h3>
+            <ul className="divide-y rounded-lg border border-destructive/40 bg-alert/30">
+              {day.conflicts!.map((c) => (
+                <li key={c.id} className="px-3 py-2 text-sm">
+                  <span className="font-medium text-alert-foreground">Overlap with external Google busy event</span>
+                  {c.externalStart && c.externalEnd && (
+                    <span className="block text-xs text-muted-foreground tabular-nums">{formatTimes({ start: c.externalStart, end: c.externalEnd })}</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
         {full.isError ? (
           <p role="alert">{full.error.message}</p>
         ) : appointments.length > 0 && (

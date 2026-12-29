@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Injectable, Module, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Get, Inject, Injectable, Module, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
 import { ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
 import { IsBoolean } from 'class-validator';
 import { CurrentClinic, RequirePermission } from '../../common/access.js';
@@ -7,6 +7,7 @@ import { AppError } from '../../common/errors.js';
 import { IfPresent, NullablePhone, NullableText, PatchText, RequiredText } from '../../common/validators.js';
 import { DbService, type Tx } from '../../database/db.service.js';
 import { AuditService } from '../audit/audit.service.js';
+import { ENTITLEMENTS, type Entitlements } from '../billing/billing.port.js';
 
 /** Safety cap: the list is not paginated because clinics have a handful of branches. */
 const MAX_BRANCHES = 100;
@@ -35,6 +36,7 @@ export class BranchesService {
   constructor(
     private readonly db: DbService,
     private readonly audit: AuditService,
+    @Inject(ENTITLEMENTS) private readonly entitlements: Entitlements,
   ) {}
 
   list(ctx: ClinicContext) {
@@ -49,10 +51,18 @@ export class BranchesService {
     });
   }
 
-  create(ctx: ClinicContext, dto: CreateBranchDto) {
+  async create(ctx: ClinicContext, dto: CreateBranchDto) {
+    const limits = await this.entitlements.limitsFor(ctx.tenantId);
     return this.db.tenant(ctx, async (tx) => {
-      if ((await tx.branch.count({ where: { tenantId: ctx.tenantId } })) >= MAX_BRANCHES) {
+      const totalBranches = await tx.branch.count({ where: { tenantId: ctx.tenantId } });
+      if (totalBranches >= MAX_BRANCHES) {
         throw AppError.conflict('BRANCH_LIMIT', `A clinic can have up to ${MAX_BRANCHES} branches.`);
+      }
+      if (limits.maxBranches !== null) {
+        const activeBranches = await tx.branch.count({ where: { tenantId: ctx.tenantId, isActive: true } });
+        if (activeBranches >= limits.maxBranches) {
+          throw AppError.conflict('PLAN_LIMIT_REACHED', `Your current plan allows up to ${limits.maxBranches} active branches.`);
+        }
       }
       await this.assertNameFree(tx, ctx, dto.name);
       const branch = await tx.branch.create({ data: { ...dto, tenantId: ctx.tenantId } });

@@ -1,11 +1,13 @@
 import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import type { ClinicContext } from '../../common/access.js';
 import { AppError } from '../../common/errors.js';
 import { toPage, toSkipTake } from '../../common/pagination.js';
+import type { Env } from '../../config/env.js';
 import { DbService } from '../../database/db.service.js';
 import type { AppointmentStatus } from '../../generated/prisma/enums.js';
 import { holidayFallsOn, planDay } from './engine.js';
-import { loadRules, OCCUPYING, timezoneOf } from './rules.js';
+import { calendarSyncHealthOf, loadRules, OCCUPYING, timezoneOf } from './rules.js';
 import type { CalendarQuery } from './scheduling.dto.js';
 import { addDays, eachDay, formatTime, localDay, localMinute, MINUTES_PER_DAY, toDate, toInstant, weekdayOf, type Day } from './time.js';
 import { chooseBranches, visibilityOf } from './visibility.js';
@@ -23,7 +25,10 @@ function periodOf(view: CalendarView, date: Day): [Day, Day] {
 /** Read model for the calendar. Appointments appear as occupied time only: no patient, for nobody. */
 @Injectable()
 export class CalendarService {
-  constructor(private readonly db: DbService) {}
+  constructor(
+    private readonly db: DbService,
+    private readonly config: ConfigService<Env, true>,
+  ) {}
 
   get(ctx: ClinicContext, view: CalendarView, q: CalendarQuery) {
     const { tenantId } = ctx;
@@ -44,6 +49,8 @@ export class CalendarService {
       });
       const ids = doctors.map((d) => d.id);
       const rules = await loadRules(tx, tenantId, ids, from, to);
+      const staleMinutes = this.config?.get?.('GOOGLE_STALE_SYNC_MINUTES', { infer: true }) ?? 30;
+      const syncHealth = await calendarSyncHealthOf(tx, tenantId, ids, staleMinutes);
       const [start, end] = [toInstant(from, 0, timezone), toInstant(to, MINUTES_PER_DAY, timezone)];
       const statuses: AppointmentStatus[] = q.includeCancelled ? [...SHOWN, 'CANCELLED'] : SHOWN;
       // A month of a busy clinic has tens of thousands of appointments: there the number per day is enough
@@ -51,6 +58,32 @@ export class CalendarService {
         where: { tenantId, doctorProfileId: { in: ids }, status: { in: statuses }, branchId: branchIds && { in: branchIds }, startsAt: { gte: start, lt: end } },
         orderBy: { startsAt: 'asc' },
         select: { id: true, appointmentNumber: true, source: true, doctorProfileId: true, branchId: true, startsAt: true, endsAt: true, status: true },
+      });
+      const externalBusy = ids.length === 0 ? [] : await tx.externalCalendarBusyPeriod.findMany({
+        where: { tenantId, doctorProfileId: { in: ids }, startsAt: { lt: end }, endsAt: { gt: start } },
+        orderBy: { startsAt: 'asc' },
+        select: {
+          id: true,
+          doctorProfileId: true,
+          startsAt: true,
+          endsAt: true,
+          isAllDay: true,
+          externalEvent: { select: { id: true, hasPrivateVisibility: true, titleSummary: true } },
+        },
+      });
+      const openConflicts = ids.length === 0 ? [] : await tx.calendarConflict.findMany({
+        where: { tenantId, doctorProfileId: { in: ids }, status: 'OPEN', appointmentStartsAt: { gte: start, lt: end } },
+        select: {
+          id: true,
+          doctorProfileId: true,
+          appointmentId: true,
+          externalEventId: true,
+          kind: true,
+          status: true,
+          appointmentStartsAt: true,
+          externalStartsAt: true,
+          externalEndsAt: true,
+        },
       });
       const counts = view !== 'month' ? [] : await tx.$queryRaw<{ doctorId: string; day: Day; count: number }[]>`
         SELECT doctor_profile_id AS "doctorId", to_char(starts_at AT TIME ZONE ${timezone}, 'YYYY-MM-DD') AS day, count(*)::int AS count
@@ -73,14 +106,29 @@ export class CalendarService {
       const items = doctors.map((d) => {
         const r = rules.get(d.id)!;
         const own = d.membershipId === ctx.membershipId && !q.branchId;
+        const isDoctorOwner = d.membershipId === ctx.membershipId;
         const inView = (branchId: string) => own || !branchIds || branchIds.includes(branchId);
         const occupied = appointments.filter((a) => a.doctorProfileId === d.id).map((a) => ({ ...a, date: localDay(a.startsAt, timezone) }));
         const perDay = new Map(counts.filter((c) => c.doctorId === d.id).map((c) => [c.day, c.count]));
+        const docExternal = externalBusy.filter((b) => b.doctorProfileId === d.id);
+        const docConflicts = openConflicts.filter((c) => c.doctorProfileId === d.id);
+        const health = syncHealth.get(d.id) ?? null;
         return {
           id: d.id, displayName: d.membership.displayName, specialization: d.specialization,
+          googleSync: health ? {
+            status: health.status,
+            lastSyncAt: health.lastSyncAt,
+            isStale: health.isStale,
+            warning: health.warning,
+          } : null,
           days: days.map((day) => {
             const plan = planDay(r, day);
             const ofDay = occupied.filter((a) => a.date === day);
+            const dayStart = toInstant(day, 0, timezone);
+            const dayEnd = toInstant(day, MINUTES_PER_DAY, timezone);
+            const extOfDay = view === 'month' ? [] : docExternal.filter((b) => b.startsAt < dayEnd && b.endsAt > dayStart);
+            const extCount = docExternal.filter((b) => b.startsAt < dayEnd && b.endsAt > dayStart).length;
+            const conflictsOfDay = docConflicts.filter((c) => localDay(c.appointmentStartsAt, timezone) === day);
             return {
               date: day, status: plan.status,
               override: plan.schedule?.kind === 'OVERRIDE' ? { note: plan.schedule.note } : null,
@@ -90,6 +138,30 @@ export class CalendarService {
               })),
               leaves: plan.leaves.map(times),
               appointmentCount: perDay.get(day) ?? ofDay.length,
+              externalBusyCount: extCount,
+              conflictCount: conflictsOfDay.length,
+              externalBusy: extOfDay.map((b) => {
+                const clippedStart = b.startsAt < dayStart ? dayStart : b.startsAt;
+                const clippedEnd = b.endsAt > dayEnd ? dayEnd : b.endsAt;
+                const showTitle = isDoctorOwner && !b.externalEvent.hasPrivateVisibility && b.externalEvent.titleSummary;
+                return {
+                  id: b.id,
+                  externalEventId: b.externalEvent.id,
+                  start: formatTime(localMinute(clippedStart, timezone)),
+                  end: clippedEnd.getTime() === dayEnd.getTime() ? '24:00' : formatTime(localMinute(clippedEnd, timezone)),
+                  isAllDay: b.isAllDay,
+                  label: showTitle ? b.externalEvent.titleSummary! : 'Busy (Google Calendar)',
+                };
+              }),
+              conflicts: conflictsOfDay.map((c) => ({
+                id: c.id,
+                appointmentId: c.appointmentId,
+                externalEventId: c.externalEventId,
+                kind: c.kind,
+                status: c.status,
+                externalStart: c.externalStartsAt ? formatTime(localMinute(c.externalStartsAt < dayStart ? dayStart : c.externalStartsAt, timezone)) : null,
+                externalEnd: c.externalEndsAt ? (c.externalEndsAt.getTime() >= dayEnd.getTime() ? '24:00' : formatTime(localMinute(c.externalEndsAt, timezone))) : null,
+              })),
               /** Empty in the month view, which has only the number */
               appointments: ofDay.map((a) => ({
                 id: a.id,

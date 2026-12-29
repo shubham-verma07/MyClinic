@@ -67,6 +67,13 @@ export class CryptoService {
             if (TenantCipher.versionOf(value) === cipher.activeVersion) continue;
             const next = cipher.encrypt(name, id, cipher.decrypt(name, id, value));
             await tx.$executeRaw`UPDATE ${table} SET ${column} = ${next} WHERE id = ${id}::uuid AND tenant_id = ${scope.tenantId}::uuid`;
+            if (name === 'google_calendar_accounts.refresh_token_encrypted' || name === 'google_calendar_accounts.access_token_encrypted') {
+              await tx.$executeRaw`UPDATE google_calendar_accounts SET encryption_key_version = ${cipher.activeVersion} WHERE id = ${id}::uuid AND tenant_id = ${scope.tenantId}::uuid`;
+            } else if (name === 'whatsapp_accounts.access_token_encrypted' || name === 'whatsapp_accounts.app_secret_encrypted') {
+              await tx.$executeRaw`UPDATE whatsapp_accounts SET encryption_key_version = ${cipher.activeVersion} WHERE id = ${id}::uuid AND tenant_id = ${scope.tenantId}::uuid`;
+            } else if (name === 'notification_provider_accounts.credentials_encrypted') {
+              await tx.$executeRaw`UPDATE notification_provider_accounts SET encryption_key_version = ${cipher.activeVersion} WHERE id = ${id}::uuid AND tenant_id = ${scope.tenantId}::uuid`;
+            }
             changed += 1;
           }
           return batch;

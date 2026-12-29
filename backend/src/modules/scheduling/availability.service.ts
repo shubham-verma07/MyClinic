@@ -1,9 +1,11 @@
 import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import type { ClinicContext } from '../../common/access.js';
 import { AppError } from '../../common/errors.js';
+import type { Env } from '../../config/env.js';
 import { DbService, type TenantScope, type Tx } from '../../database/db.service.js';
 import { conflictOf, freeSlots, planDay, type ConflictReason, type DayPlan, type DoctorRules, type Slot } from './engine.js';
-import { loadRules, lockDoctor, OCCUPYING, timezoneOf } from './rules.js';
+import { calendarSyncHealthOf, loadRules, lockDoctor, OCCUPYING, timezoneOf } from './rules.js';
 import type { AvailabilityQuery } from './scheduling.dto.js';
 import { addDays, daysBetween, eachDay, localDay } from './time.js';
 import { chooseBranches, findDoctor, visibilityOf } from './visibility.js';
@@ -32,7 +34,10 @@ export interface Conflict {
  */
 @Injectable()
 export class AvailabilityService {
-  constructor(private readonly db: DbService) {}
+  constructor(
+    private readonly db: DbService,
+    private readonly config: ConfigService<Env, true>,
+  ) {}
 
   forDoctor(ctx: ClinicContext, doctorId: string, q: AvailabilityQuery) {
     return this.db.tenant(ctx, async (tx) => {
@@ -52,11 +57,20 @@ export class AvailabilityService {
     if (daysBetween(from, to) >= MAX_DAYS) throw AppError.badRequest('RANGE_TOO_LONG', `Ask for at most ${MAX_DAYS} days at a time.`);
     const rules = (await loadRules(tx, tenantId, [doctorId], from, to)).get(doctorId);
     if (!rules) throw AppError.notFound('Doctor');
+    const staleMinutes = this.config?.get?.('GOOGLE_STALE_SYNC_MINUTES', { infer: true }) ?? 30;
+    const calendarSync = (await calendarSyncHealthOf(tx, tenantId, [doctorId], staleMinutes, now)).get(doctorId) ?? null;
+    const blockForSync = Boolean(calendarSync && calendarSync.isStale && calendarSync.unavailablePolicy === 'BLOCK');
     const days = eachDay(from, to).map((day) => {
       const plan = planDay(rules, day);
-      return { date: day, status: plan.status, slots: freeSlots(rules, plan, { now, branchIds: q.branchIds, durationMinutes: q.duration }) };
+      return {
+        date: day,
+        status: plan.status,
+        slots: blockForSync
+          ? []
+          : freeSlots(rules, plan, { now, branchIds: q.branchIds, durationMinutes: q.duration }),
+      };
     });
-    return { doctorId, timezone, from, to, days };
+    return { doctorId, timezone, from, to, calendarSync, days };
   }
 
   /**

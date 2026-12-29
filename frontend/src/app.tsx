@@ -21,12 +21,21 @@ const HoursPage = lazy(() => import('@/pages/clinic/hours').then((p) => ({ defau
 const LeavePage = lazy(() => import('@/pages/clinic/leave').then((p) => ({ default: p.LeavePage })))
 const ClinicOverview = lazy(() => import('@/pages/clinic/overview').then((p) => ({ default: p.ClinicOverview })))
 const ClinicProfilePage = lazy(() => import('@/pages/clinic/profile').then((p) => ({ default: p.ClinicProfilePage })))
+const GoogleCalendarAdminPage = lazy(() => import('@/pages/clinic/google-calendar-admin').then((p) => ({ default: p.GoogleCalendarAdminPage })))
+const GoogleCalendarSettingsPage = lazy(() => import('@/pages/clinic/google-calendar-settings').then((p) => ({ default: p.GoogleCalendarSettingsPage })))
+const NotificationsAdminPage = lazy(() => import('@/pages/clinic/notifications-admin').then((p) => ({ default: p.NotificationsAdminPage })))
+const ClinicNotificationsPage = lazy(() => import('@/pages/notifications').then((p) => ({ default: p.ClinicNotificationsPage })))
+const PlatformNotificationsPage = lazy(() => import('@/pages/notifications').then((p) => ({ default: p.PlatformNotificationsPage })))
+const ClinicBillingPage = lazy(() => import('@/pages/clinic/billing').then((p) => ({ default: p.ClinicBillingPage })))
+const PrivacyPage = lazy(() => import('@/pages/clinic/privacy').then((p) => ({ default: p.PrivacyPage })))
+const WhatsappSettingsPage = lazy(() => import('@/pages/clinic/whatsapp').then((p) => ({ default: p.WhatsappSettingsPage })))
 const PatientPage = lazy(() => import('@/pages/clinic/patient').then((p) => ({ default: p.PatientPage })))
 const PatientsPage = lazy(() => import('@/pages/clinic/patients').then((p) => ({ default: p.PatientsPage })))
 const SettingsPage = lazy(() => import('@/pages/clinic/settings').then((p) => ({ default: p.SettingsPage })))
 const StaffPage = lazy(() => import('@/pages/clinic/staff').then((p) => ({ default: p.StaffPage })))
 const ClinicDetailPage = lazy(() => import('@/pages/platform/clinic-detail').then((p) => ({ default: p.ClinicDetailPage })))
 const ClinicsPage = lazy(() => import('@/pages/platform/clinics').then((p) => ({ default: p.ClinicsPage })))
+const PlatformBillingPage = lazy(() => import('@/pages/platform/billing').then((p) => ({ default: p.PlatformBillingPage })))
 const PlatformOverview = lazy(() => import('@/pages/platform/overview').then((p) => ({ default: p.PlatformOverview })))
 const AccountPage = lazy(() => import('@/pages/account').then((p) => ({ default: p.AccountPage })))
 const ClinicChooser = lazy(() => import('@/pages/account').then((p) => ({ default: p.ClinicChooser })))
@@ -53,6 +62,8 @@ export function App() {
           <Route index element={<PlatformOverview />} />
           <Route path="clinics" element={<ClinicsPage />} />
           <Route path="clinics/:id" element={<ClinicDetailPage />} />
+          <Route path="billing" element={<PlatformBillingPage />} />
+          <Route path="notifications" element={<PlatformNotificationsPage />} />
           <Route path="activity" element={<PlatformActivity />} />
         </Route>
         <Route path="/c/:clinicId" element={<ClinicShell />}>
@@ -78,6 +89,19 @@ export function App() {
             <Route path="patients/:patientId" element={<PatientPage />} />
           </Route>
           <Route path="settings" element={<SettingsPage />} />
+          <Route path="notifications" element={<ClinicNotificationsPage />} />
+          <Route path="settings/billing" element={<ClinicBillingPage />} />
+          <Route path="settings/calendar" element={<GoogleCalendarSettingsPage />} />
+          <Route element={<RequirePermission permission="clinic:update" />}>
+            <Route path="settings/notifications" element={<NotificationsAdminPage />} />
+          </Route>
+          <Route element={<RequirePermission permission="doctor:manage" />}>
+            <Route path="integrations/google-calendar" element={<GoogleCalendarAdminPage />} />
+            <Route path="integrations/whatsapp" element={<WhatsappSettingsPage />} />
+          </Route>
+          <Route element={<RequirePermission permission="privacy:manage" />}>
+            <Route path="settings/privacy" element={<PrivacyPage />} />
+          </Route>
           <Route path="profile" element={<ClinicProfilePage />} />
           <Route element={<RequirePermission permission="audit:read" />}><Route path="activity" element={<ClinicActivity />} /></Route>
         </Route>

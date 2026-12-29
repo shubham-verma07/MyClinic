@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query'
 import { ArrowLeftRight, Check, ChevronRight, ChevronsUpDown, LogOut, Menu, Moon, PanelLeftClose, PanelLeftOpen, Sun, UserRound } from 'lucide-react'
 import * as m from 'motion/react-m'
 import { Component, Suspense, useState, type ReactNode } from 'react'
@@ -18,6 +19,7 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from 
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { usePendingApprovalsCount } from '@/lib/appointments'
+import { api } from '@/lib/api'
 import { useClinicNotices, usePlatformNotices, type Notices } from '@/lib/dashboard'
 import { initials } from '@/lib/format'
 import { arrive, TIMING } from '@/lib/motion'
@@ -136,7 +138,7 @@ function Shell({ place, nav, bell, children }: { place: string; nav: NavItem[]; 
 /** Pages below a menu item, by the last part of their address */
 const DETAILS: [RegExp, string][] = [
   [/\/appointments\/[^/]+$/, 'Appointment details'], [/\/doctors\/[^/]+\/hours$/, 'Working hours'], [/\/doctors\/[^/]+$/, 'Doctor profile'], [/\/patients\/[^/]+$/, 'Patient profile'],
-  [/\/clinics\/[^/]+$/, 'Clinic details'], [/\/settings\/[^/]+$|\/profile$/, 'Clinic profile'],
+  [/\/clinics\/[^/]+$/, 'Clinic details'], [/\/settings\/billing$/, 'Plan & usage'], [/\/settings\/calendar$/, 'Calendar integration'], [/\/settings\/notifications$/, 'Notifications & automation'], [/\/settings\/privacy$/, 'Privacy & data'], [/\/integrations\/google-calendar$/, 'Google Calendar'], [/\/integrations\/whatsapp$/, 'WhatsApp'], [/\/notifications$/, 'Notifications'], [/\/settings\/[^/]+$|\/profile$/, 'Clinic profile'],
 ]
 
 /** Where one is below the clinic, which the switcher before it names. */
@@ -156,22 +158,33 @@ function Breadcrumbs({ nav }: { nav: NavItem[] }) {
   )
 }
 
-const PlatformBell = () => <Bell notices={usePlatformNotices()} moreTo="/platform/clinics" moreLabel="See all clinics" />
-const ClinicBell = ({ clinicId }: { clinicId: string }) => <Bell notices={useClinicNotices()} moreTo={`/c/${clinicId}/leave`} moreLabel="See all requests" />
+const PlatformBell = () => <Bell notices={usePlatformNotices()} moreTo="/platform/clinics" moreLabel="See all clinics" inboxTo="/platform/notifications" />
+const ClinicBell = ({ clinicId }: { clinicId: string }) => <Bell notices={useClinicNotices()} moreTo={`/c/${clinicId}/leave`} moreLabel="See all requests" inboxTo={`/c/${clinicId}/notifications`} clinicId={clinicId} />
 
-/** What waits for this person. Counted from live data: there is no list of read and unread messages. */
-function Bell({ notices: { items, total, more, isPending, error, refetch }, moreTo, moreLabel }: { notices: Notices; moreTo: string; moreLabel: string }) {
+/** What waits for this person plus unread persisted in-app alerts. */
+function Bell({ notices: { items, total, more, isPending, error, refetch }, moreTo, moreLabel, inboxTo, clinicId }: { notices: Notices; moreTo: string; moreLabel: string; inboxTo: string; clinicId?: string }) {
   const [open, setOpen] = useState(false)
+  const unread = useQuery({
+    queryKey: clinicId ? ['clinic', clinicId, 'notifications', 'unread'] : ['platform', 'notifications', 'unread'],
+    queryFn: () => api<{ count: number }>('/notifications/unread-count', clinicId ? { clinicId } : undefined),
+    refetchInterval: 60_000,
+    retry: false,
+  })
+  const unreadCount = unread.data?.count ?? 0
+  const badgeTotal = total + unreadCount
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button variant="ghost" size="icon" className="relative max-md:size-11">
-          <BellIcon className="size-[1.375rem]" /><span className="sr-only">Notifications{total > 0 && `, ${total} waiting`}</span>
-          {total > 0 && <span aria-hidden className="absolute top-0.5 right-0.5 grid h-[1.125rem] min-w-[1.125rem] place-content-center rounded-full bg-highlight px-1 text-xs leading-none font-bold text-highlight-foreground">{total > 9 ? '9+' : total}</span>}
+          <BellIcon className="size-[1.375rem]" /><span className="sr-only">Notifications{badgeTotal > 0 && `, ${badgeTotal} waiting`}</span>
+          {badgeTotal > 0 && <span aria-hidden className="absolute top-0.5 right-0.5 grid h-[1.125rem] min-w-[1.125rem] place-content-center rounded-full bg-highlight px-1 text-xs leading-none font-bold text-highlight-foreground">{badgeTotal > 9 ? '9+' : badgeTotal}</span>}
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" aria-label="Notifications" className="w-88 max-w-[calc(100vw-1.5rem)] gap-0 p-0 text-base">
-        <h2 className="border-b px-4 py-3 font-bold">Waiting for you</h2>
+        <div className="flex items-center justify-between border-b px-4 py-3">
+          <h2 className="font-bold">Waiting for you</h2>
+          {unreadCount > 0 && <span className="text-xs font-semibold text-primary tabular-nums">{unreadCount} unread</span>}
+        </div>
         {error ? <div role="alert" className="grid justify-items-start gap-2 p-4"><p>{error.message}</p><Button variant="outline" onClick={refetch}>Try again</Button></div>
           : isPending ? <p role="status" className="p-4 text-muted-foreground">Loading…</p>
             : items.length === 0 ? <p className="p-4 text-muted-foreground">Nothing is waiting for you.</p> : (
@@ -181,7 +194,10 @@ function Bell({ notices: { items, total, more, isPending, error, refetch }, more
                 ))}
               </ul>
             )}
-        {(total > items.length || more) && <p className="border-t px-4 py-3 text-sm text-muted-foreground">There are more. <Link to={moreTo} onClick={() => setOpen(false)} className="font-medium text-primary underline underline-offset-4">{moreLabel}</Link></p>}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3 text-sm text-muted-foreground">
+          <Link to={inboxTo} onClick={() => setOpen(false)} className="font-medium text-primary underline underline-offset-4">Open notification center</Link>
+          {(total > items.length || more) && <Link to={moreTo} onClick={() => setOpen(false)} className="font-medium text-primary underline underline-offset-4">{moreLabel}</Link>}
+        </div>
       </PopoverContent>
     </Popover>
   )
@@ -244,6 +260,7 @@ export function PlatformShell() {
     <Shell place={PLATFORM} bell={<PlatformBell />} nav={[
       { to: '/platform', label: 'Home', icon: HomeIcon, end: true },
       { to: '/platform/clinics', label: 'Clinics', icon: ClinicIcon },
+      { to: '/platform/billing', label: 'Billing', icon: AppointmentsIcon },
       { to: '/platform/activity', label: 'Activity history', icon: HistoryIcon },
     ]}>
       <Outlet />

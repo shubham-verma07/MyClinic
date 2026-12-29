@@ -1,17 +1,20 @@
 import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import type { ClinicContext } from '../../common/access.js';
 import { AppError } from '../../common/errors.js';
 import { toPage, toSkipTake } from '../../common/pagination.js';
 import { normalizeValidPhone } from '../../common/validators.js';
+import type { Env } from '../../config/env.js';
 import { CryptoService } from '../../crypto/crypto.service.js';
 import type { TenantCipher } from '../../crypto/tenant-cipher.js';
 import { DbService, type Tx } from '../../database/db.service.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import type { AppointmentSource, AppointmentStatus } from '../../generated/prisma/enums.js';
 import { AuditService } from '../audit/audit.service.js';
+import { GoogleCalendarQueueService } from '../google-calendar/google-calendar.queue.js';
 import { OutboxService } from '../notifications/outbox.service.js';
 import { AvailabilityService } from '../scheduling/availability.service.js';
-import { lockDoctor, OCCUPYING, timezoneOf } from '../scheduling/rules.js';
+import { calendarSyncHealthOf, lockDoctor, OCCUPYING, timezoneOf } from '../scheduling/rules.js';
 import { settingsOf, type SchedulingRules } from '../scheduling/settings.js';
 import { addDays, localDay, toInstant } from '../scheduling/time.js';
 import { chooseBranches, findDoctor, visibilityOf } from '../scheduling/visibility.js';
@@ -152,6 +155,8 @@ export class AppointmentsService {
     private readonly availabilityService: AvailabilityService,
     private readonly numbering: NumberingService,
     private readonly idempotency: IdempotencyService,
+    private readonly calendarQueue: GoogleCalendarQueueService,
+    private readonly config: ConfigService<Env, true>,
   ) {}
 
   availability(ctx: ClinicContext, q: AppointmentAvailabilityQuery) {
@@ -244,6 +249,7 @@ export class AppointmentsService {
       );
     }
     const cipher = await this.crypto.forTenant(ctx);
+    let pendingCalendarJob: { syncJobId: string; doctorProfileId: string; appointmentId: string } | null = null;
     const { body } = await this.db.tenant(ctx, (tx) =>
       this.idempotency.run(tx, ctx.tenantId, 'appointments.create', idempotencyKey, dto, async () => {
         const access = await actorAccessOf(tx, ctx);
@@ -312,6 +318,15 @@ export class AppointmentsService {
         await tx.appointmentHold.deleteMany({
           where: { tenantId: ctx.tenantId, doctorProfileId: dto.doctorId, expiresAt: { lte: now } },
         });
+
+        const staleMinutes = this.config.get('GOOGLE_STALE_SYNC_MINUTES', { infer: true });
+        const syncHealth = (await calendarSyncHealthOf(tx, ctx.tenantId, [dto.doctorId], staleMinutes, now)).get(dto.doctorId);
+        if (syncHealth && syncHealth.isStale && syncHealth.unavailablePolicy === 'BLOCK') {
+          throw AppError.conflict(
+            'CALENDAR_UNAVAILABLE',
+            syncHealth.warning ?? 'Google Calendar is currently unavailable; booking is paused for this doctor.',
+          );
+        }
 
         const slot = await this.availabilityService.assertFree(tx, ctx.tenantId, {
           doctorId: dto.doctorId,
@@ -389,6 +404,20 @@ export class AppointmentsService {
           metadata: eventMeta,
         });
 
+        if (!needsApproval) {
+          const syncJobId = await this.calendarQueue.enqueueInTx(tx, {
+            tenantId: ctx.tenantId,
+            doctorProfileId: doctor.id,
+            appointmentId: appointment.id,
+            jobType: 'EVENT_CREATE',
+            dedupeKey: `appt-create:${appointment.id}:${statusLog.id}`,
+            payload: { appointmentNumber },
+          });
+          if (syncJobId) {
+            pendingCalendarJob = { syncJobId, doctorProfileId: doctor.id, appointmentId: appointment.id };
+          }
+        }
+
         await this.audit.record(tx, ctx, {
           action: 'appointment.created',
           entityType: 'appointment',
@@ -441,6 +470,18 @@ export class AppointmentsService {
         };
       }),
     );
+    if (pendingCalendarJob) {
+      const job = pendingCalendarJob as { syncJobId: string; doctorProfileId: string; appointmentId: string };
+      void this.calendarQueue
+        .dispatchToBullMq({
+          syncJobId: job.syncJobId,
+          tenantId: ctx.tenantId,
+          doctorProfileId: job.doctorProfileId,
+          appointmentId: job.appointmentId,
+          jobType: 'EVENT_CREATE',
+        })
+        .catch(() => {});
+    }
     return body;
   }
 

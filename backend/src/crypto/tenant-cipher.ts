@@ -5,7 +5,10 @@ import { seal, unseal } from './key-manager.js';
 export const ENCRYPTED_COLUMNS = [
   'patients.phone_encrypted',
   'whatsapp_accounts.access_token_encrypted',
+  'whatsapp_accounts.app_secret_encrypted',
   'google_calendar_accounts.refresh_token_encrypted',
+  'google_calendar_accounts.access_token_encrypted',
+  'notification_provider_accounts.credentials_encrypted',
   'integration_secrets.value_encrypted',
 ] as const;
 export type EncryptedColumn = (typeof ENCRYPTED_COLUMNS)[number];

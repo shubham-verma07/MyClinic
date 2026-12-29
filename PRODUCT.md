@@ -24,9 +24,11 @@ A multi-tenant platform that runs a clinic's schedule: who works where and when,
 
 Patients book on WhatsApp, and those bookings fill the clinic's calendar.
 
-Staff appointment booking, approval workflows, rescheduling, cancellation and patient merge are built and available.
-WhatsApp Cloud API booking/messaging, Google Calendar OAuth, live e-mail delivery and billing are not built yet—do not
-present them as available.
+Staff appointment booking, approval workflows, rescheduling, cancellation, patient merge, patient privacy screens
+(consent history & recording, privacy notices, retention policy, export, erasure requests), Google Calendar OAuth sync,
+WhatsApp Business Cloud API integration, and subscription plan limits/usage are built in code.
+External accounts and credentials (Google Cloud OAuth, Meta WhatsApp Cloud API, AWS KMS, SMTP provider, S3 backup storage)
+must be configured by the operator before those channels go live.
 
 ## Operating Context
 
@@ -38,14 +40,16 @@ present them as available.
 ## Capabilities and Constraints
 
 Available in the interface: sign-in with two-step verification, clinics, branches, staff (including individual
-`approvesAppointments` access for receptionists), doctors, weekly hours and breaks, leave, holidays, zero-PII calendar,
-appointment booking with holds and idempotency, approvals queue with expiry countdowns, rescheduling, alternative slot
-suggestions, cancellation with reason, appointment history, patients (add, quick-search, duplicate phone warning,
-correct, appointment buckets, merge, current consent, who has seen a record), activity log.
+`approvesAppointments` access for receptionists), doctors, weekly hours and breaks, leave, holidays, zero-PII calendar
+with external busy overlays and conflict markers, appointment booking with holds and idempotency, approvals queue with
+expiry countdowns, rescheduling, alternative slot suggestions, cancellation with reason, appointment history, patients
+(add, quick-search, duplicate phone warning, correct, appointment buckets, merge, consent recording & history, data export,
+erasure requests, who has seen a record), privacy administration (notices, retention policy, erasure queue), Google Calendar
+doctor settings and clinic admin monitoring dashboard, WhatsApp Cloud API setup and consent-checked message logs,
+subscription plans and clinic usage limits, and activity log.
 
-Available as an API only, without screens: recording consent, privacy notices, retention, export and erasure of patient records.
-
-Planned: WhatsApp Cloud API, Google Calendar OAuth, live e-mail delivery, billing.
+Requires operator configuration before live external use: Google Cloud OAuth credentials, Meta WhatsApp Business Cloud API
+credentials, SMTP mail provider, AWS KMS, off-server backup storage, domain/TLS, and legal review.
 
 Rules that screens must respect:
 
