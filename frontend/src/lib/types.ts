@@ -4,8 +4,9 @@ export type ClinicStatus = 'ACTIVE' | 'SUSPENDED'
 export type StaffStatus = 'INVITED' | 'ACTIVE' | 'DISABLED'
 export type Permission =
   | 'clinic:read' | 'clinic:update' | 'branch:read' | 'branch:manage' | 'staff:read' | 'staff:manage' | 'audit:read'
-  | 'patient:read' | 'patient:manage' | 'privacy:manage'
+  | 'patient:read' | 'patient:manage' | 'patient:merge' | 'privacy:manage'
   | 'doctor:read' | 'doctor:read-all' | 'doctor:manage' | 'schedule:manage' | 'schedule:request' | 'schedule:approve' | 'holiday:manage'
+  | 'appointment:read' | 'appointment:read-all' | 'appointment:create' | 'appointment:approve' | 'appointment:manage'
 
 export interface ClinicAccess {
   id: string
@@ -84,6 +85,7 @@ export interface Staff {
   roles: Role[]
   status: StaffStatus
   managesSchedules: boolean
+  approvesAppointments: boolean
   joinedAt: string | null
   branches: { id: string; name: string }[]
   doctorProfile: {
@@ -93,25 +95,191 @@ export interface Staff {
   } | null
 }
 
+export type PatientGender = 'FEMALE' | 'MALE' | 'OTHER' | 'PREFER_NOT_TO_SAY'
+export type PatientAppointmentBucket = 'upcoming' | 'history' | 'cancelled' | 'all'
+
 /** Lists carry only the last digits of `phone`. */
 export interface Patient {
   id: string
   fullName: string
   phone: string | null
+  email?: string | null
+  dateOfBirth?: Day | null
+  gender?: PatientGender | null
+  addressLine?: string | null
+  city?: string | null
+  state?: string | null
+  postalCode?: string | null
   isMinor: boolean
+  isActive?: boolean
+  mergedIntoId?: string | null
   /** Set once the name and number were erased for good */
   erasedAt: string | null
   createdAt: string
 }
 
+export interface PatientSearchItem {
+  id: string
+  fullName: string
+  phone: string | null
+  isActive: boolean
+  isMinor: boolean
+  createdAt: string
+}
+
 export type ConsentPurpose = 'TREATMENT' | 'APPOINTMENT_MESSAGES' | 'RECORD_SHARING' | 'MARKETING'
+export type ConsentAction = 'GRANTED' | 'WITHDRAWN'
+export type ConsentMethod = 'IN_PERSON' | 'PHONE' | 'WHATSAPP' | 'WEB'
+export type ConsentGiver = 'PATIENT' | 'GUARDIAN'
+export type ErasureStatus = 'REQUESTED' | 'COMPLETED' | 'REJECTED'
+
+export interface ConsentSummary {
+  purpose: ConsentPurpose
+  action: ConsentAction
+  givenBy: ConsentGiver
+  createdAt: string
+}
+
+export interface ConsentHistoryItem extends ConsentSummary {
+  method: ConsentMethod
+  guardianName: string | null
+  notice: { id: string; language: string; version: number } | null
+}
+
+export interface PrivacyNotice {
+  id: string
+  language: string
+  version: number
+  body: string
+  createdAt: string
+}
+
+export interface RetentionPolicy {
+  patientDays: number
+  autoErase: boolean
+}
+
+export interface ErasureRequestItem {
+  id: string
+  patientId: string
+  patientName: string
+  status: ErasureStatus
+  reason: string | null
+  createdAt: string
+  decidedAt: string | null
+}
+
+export interface PatientExport {
+  exportedAt: string
+  patient: PatientDetail
+  consents: ConsentHistoryItem[]
+  appointments: { startsAt: string; endsAt: string; status: AppointmentStatus; branch: string }[]
+}
+
+export type WhatsappDirection = 'INBOUND' | 'OUTBOUND'
+export type WhatsappMessageType = 'TEMPLATE' | 'TEXT' | 'INTERACTIVE' | 'SYSTEM'
+export type WhatsappMessageStatus = 'QUEUED' | 'SENT' | 'DELIVERED' | 'READ' | 'FAILED' | 'SKIPPED_NO_CONSENT'
+
+export interface WhatsappStatusResponse {
+  configured: boolean
+  webhookUrl: string
+  account: {
+    id: string
+    wabaId: string
+    phoneNumberId: string
+    displayPhone: string
+    apiVersion: string
+    status: string
+    hasAccessToken: boolean
+    hasAppSecret: boolean
+    hasVerifyToken: boolean
+    webhookVerifiedAt: string | null
+    lastMessageAt: string | null
+    lastError: string | null
+    connectedAt: string | null
+    disconnectedAt: string | null
+    updatedAt: string
+  } | null
+}
+
+export interface WhatsappMessageItem {
+  id: string
+  patientId: string | null
+  patientName: string | null
+  appointmentId: string | null
+  providerMessageId: string | null
+  direction: WhatsappDirection
+  messageType: WhatsappMessageType
+  templateName: string | null
+  phoneLast4: string | null
+  summary: string | null
+  status: WhatsappMessageStatus
+  errorCode: string | null
+  errorMessage: string | null
+  createdAt: string
+}
+
+export type SubscriptionStatus = 'TRIALING' | 'ACTIVE' | 'PAST_DUE' | 'CANCELLED'
+
+export interface SubscriptionPlan {
+  id: string
+  code: string
+  name: string
+  description: string | null
+  monthlyPrice: number
+  currency: string
+  maxBranches: number | null
+  maxStaff: number | null
+  maxDoctors: number | null
+  isActive: boolean
+  createdAt: string
+  subscriptionCount?: number
+}
+
+export interface ClinicSubscription {
+  id: string
+  status: SubscriptionStatus
+  currentPeriodEnd: string | null
+  updatedAt: string
+  plan: SubscriptionPlan
+}
+
+export interface ClinicBillingOverview {
+  subscription: ClinicSubscription | null
+  usage: {
+    branches: number
+    staff: number
+    doctors: number
+    patients: number
+  }
+}
+
 export interface PatientDetail extends Patient {
+  mergedFromIds?: string[]
   /** The latest answer per purpose. No entry: never asked. */
-  consents: { purpose: ConsentPurpose; action: 'GRANTED' | 'WITHDRAWN'; givenBy: 'PATIENT' | 'GUARDIAN'; createdAt: string }[]
+  consents: ConsentSummary[]
+}
+export interface PatientAppointment {
+  id: string
+  appointmentNumber: string
+  status: AppointmentStatus
+  source: AppointmentSource
+  appointmentType: string | null
+  startsAt: string
+  endsAt: string
+  doctor: { id: string; displayName: string }
+  branch: { id: string; name: string }
+  createdAt: string
+}
+export interface PatientMergeResult {
+  sourcePatientId: string
+  targetPatientId: string
+  movedAppointments: number
+  target: PatientDetail
 }
 export interface PatientAccess {
   id: string
-  action: 'LIST' | 'VIEW' | 'CREATE' | 'UPDATE' | 'EXPORT' | 'ERASE'
+  action: 'LIST' | 'VIEW' | 'CREATE' | 'UPDATE' | 'EXPORT' | 'ERASE' | 'MERGE'
   by?: string
   createdAt: string
 }
@@ -207,6 +375,13 @@ export interface DoctorSchedule {
 export interface Availability {
   from: Day
   to: Day
+  calendarSync?: {
+    status: GoogleIntegrationState
+    lastSyncAt: string | null
+    isStale: boolean
+    unavailablePolicy: CalendarUnavailablePolicy
+    warning: string | null
+  } | null
   days: { date: Day; status: DayStatus; slots: { startsAt: string; endsAt: string; branchId: string }[] }[]
 }
 
@@ -246,15 +421,173 @@ export interface Holiday {
   branch: { id: string; name: string } | null
 }
 
+export type AppointmentStatus =
+  | 'PENDING_APPROVAL'
+  | 'CONFIRMED'
+  | 'REJECTED'
+  | 'RESCHEDULE_REQUESTED'
+  | 'CANCELLED'
+  | 'COMPLETED'
+  | 'NO_SHOW'
+  | 'EXPIRED'
+export type AppointmentSource = 'ADMIN' | 'RECEPTIONIST' | 'INTERNAL_API' | 'WHATSAPP' | 'ONLINE'
+export type StaffAppointmentSource = 'ADMIN' | 'RECEPTIONIST' | 'INTERNAL_API'
+
+export interface AppointmentTypeRule {
+  code: string
+  label: string
+  durationMinutes: number
+}
+
 export interface SchedulingRules {
   doctorLeave: SelfService
   doctorSchedule: SelfService
   halfDayTime: Time
   allowDuplicateRegistration: boolean
+  approvalExpiryMinutes: number
+  reschedulePolicy: SelfService
+  maxReschedulesPerAppointment: number
+  patientCancelCutoffMinutes: number
+  requireApprovalForStaff: boolean
+  requireApprovalForExternal: boolean
+  appointmentTypes: AppointmentTypeRule[]
+}
+
+export interface AppointmentAvailability extends Availability {
+  appointmentType: string | null
+}
+
+export interface AppointmentHold {
+  id: string
+  startsAt: string
+  endsAt: string
+  expiresAt: string
+}
+
+export interface AppointmentRescheduleRequest {
+  id: string
+  status: string
+  previousStatus: AppointmentStatus
+  initiatedByRole: string
+  requestedBy: string | null
+  previousStartsAt: string
+  previousEndsAt: string
+  proposedStartsAt: string
+  proposedEndsAt: string
+  reason: string | null
+  decidedBy: string | null
+  decidedAt: string | null
+  decisionNote: string | null
+  expiresAt: string | null
+  createdAt: string
+  updatedAt: string
+  previousBranch: { id: string; name: string }
+  proposedBranch: { id: string; name: string }
+}
+
+export interface AppointmentCancellation {
+  id: string
+  cancelledByRole: string
+  cancelledBy: string | null
+  reason: string
+  createdAt: string
+}
+
+export interface AppointmentStatusLog {
+  id: string
+  fromStatus: AppointmentStatus | null
+  toStatus: AppointmentStatus
+  actorType: 'USER' | 'PLATFORM' | 'SYSTEM'
+  actorId: string | null
+  actorName: string | null
+  reason: string | null
+  metadata: Record<string, unknown> | null
+  createdAt: string
+}
+
+export interface AppointmentListItem {
+  id: string
+  appointmentNumber: string
+  status: AppointmentStatus
+  source: AppointmentSource
+  appointmentType: string | null
+  notes: string | null
+  startsAt: string
+  endsAt: string
+  approvalExpiresAt: string | null
+  decidedBy: string | null
+  decidedAt: string | null
+  decisionReason: string | null
+  cancelledBy: string | null
+  cancelledAt: string | null
+  cancellationReason: string | null
+  completedAt: string | null
+  noShowAt: string | null
+  rescheduleCount: number
+  createdAt: string
+  updatedAt: string
+  canApprove: boolean
+  doctor: { id: string; displayName: string }
+  branch: { id: string; name: string }
+  /** Masked phone in list responses */
+  patient: { id: string; fullName: string; phone: string | null }
+}
+
+export interface AppointmentDetail extends Omit<AppointmentListItem, 'patient'> {
+  createdBy: string | null
+  patient: { id: string; fullName: string; phone: string | null; email: string | null; isActive: boolean }
+  rescheduleRequests: AppointmentRescheduleRequest[]
+  cancellation: AppointmentCancellation | null
+}
+
+export interface AppointmentHistory {
+  appointmentId: string
+  appointmentNumber: string
+  status: AppointmentStatus
+  statusLogs: AppointmentStatusLog[]
+  rescheduleRequests: AppointmentRescheduleRequest[]
+  cancellation: AppointmentCancellation | null
+}
+
+export interface AppointmentSummary {
+  today: number
+  total: number
+  pendingApproval: number
+  approvablePendingApproval?: number
+  confirmed: number
+  cancelled: number
+  completed: number
+  noShow: number
+  upcoming: number
 }
 
 export type CalendarView = 'day' | 'week' | 'month'
-export interface CalendarAppointment { id: string; status: 'REQUESTED' | 'CONFIRMED' | 'COMPLETED' | 'NO_SHOW'; branchId: string; start: Time; end: Time }
+export interface CalendarAppointment {
+  id: string
+  appointmentNumber: string
+  status: AppointmentStatus
+  source: AppointmentSource
+  branchId: string
+  start: Time
+  end: Time
+}
+export interface CalendarExternalBusy {
+  id: string
+  externalEventId: string
+  start: Time
+  end: Time
+  isAllDay: boolean
+  label: string
+}
+export interface CalendarConflictOverlay {
+  id: string
+  appointmentId: string
+  externalEventId: string | null
+  kind: 'EXTERNAL_EVENT_OVERLAP' | 'EXTERNAL_EVENT_MOVED' | 'SYNC_FAILURE'
+  status: 'OPEN' | 'RESOLVED' | 'DISMISSED'
+  externalStart: Time | null
+  externalEnd: Time | null
+}
 export interface CalendarDay {
   date: Day
   status: DayStatus
@@ -262,16 +595,186 @@ export interface CalendarDay {
   sessions: { start: Time; end: Time; branch: { id: string; name: string }; holiday: string | null; breaks: { start: Time; end: Time; kind: BreakKind; label: string | null }[] }[]
   leaves: { start: Time; end: Time }[]
   appointmentCount: number
+  externalBusyCount?: number
+  conflictCount?: number
+  externalBusy?: CalendarExternalBusy[]
+  conflicts?: CalendarConflictOverlay[]
   /** Empty in the month view */
   appointments: CalendarAppointment[]
 }
-export interface CalendarDoctor { id: string; displayName: string; specialization: string | null; days: CalendarDay[] }
+export interface CalendarDoctor {
+  id: string
+  displayName: string
+  specialization: string | null
+  googleSync?: {
+    status: GoogleIntegrationState
+    lastSyncAt: string | null
+    isStale: boolean
+    warning: string | null
+  } | null
+  days: CalendarDay[]
+}
 export interface Calendar {
   from: Day
   to: Day
   today: Day
   holidays: { id: string; date: Day; name: string; description: string | null; branch: { id: string; name: string } | null }[]
   doctors: Page<CalendarDoctor>
+}
+
+export type GoogleIntegrationState =
+  | 'NOT_CONNECTED'
+  | 'PENDING'
+  | 'CONNECTING'
+  | 'CONNECTED'
+  | 'SYNCING'
+  | 'AUTH_EXPIRED'
+  | 'PERMISSION_REVOKED'
+  | 'ERROR'
+  | 'DISCONNECTED'
+
+export type CalendarEventPrivacy = 'REFERENCE_ONLY' | 'INCLUDE_TYPE' | 'INCLUDE_PATIENT_FIRST_NAME'
+export type CalendarCancelPolicy = 'DELETE' | 'MARK_CANCELLED'
+export type CalendarUnavailablePolicy = 'WARN' | 'BLOCK'
+export type CalendarConflictStatus = 'OPEN' | 'RESOLVED' | 'DISMISSED'
+export type CalendarJobStatus = 'QUEUED' | 'PROCESSING' | 'COMPLETED' | 'FAILED' | 'DEAD'
+
+export interface GoogleIntegrationStatus {
+  configured: boolean
+  webhookEnabled: boolean
+  doctorId: string
+  isOwner: boolean
+  status: GoogleIntegrationState
+  googleEmail: string | null
+  calendarId: string | null
+  calendarName: string | null
+  calendarTimezone: string | null
+  autoSyncEnabled: boolean
+  eventPrivacyMode: CalendarEventPrivacy
+  cancelPolicy: CalendarCancelPolicy
+  unavailablePolicy: CalendarUnavailablePolicy
+  lastSyncAt: string | null
+  lastSyncError: string | null
+  lastSyncErrorCode: string | null
+  connectedAt: string | null
+  disconnectedAt: string | null
+  revokedAt: string | null
+  isStale: boolean
+  staleThresholdMinutes: number
+  openConflicts: number
+}
+
+export interface GoogleCalendarOption {
+  id: string
+  summary: string
+  timeZone: string | null
+  accessRole: string
+  primary: boolean
+  selected: boolean
+}
+
+export interface GoogleSyncLogItem {
+  id: string
+  direction: 'OUTBOUND' | 'INBOUND' | 'FULL' | 'WATCH_RENEW' | 'TOKEN_REFRESH'
+  action: string
+  status: string
+  itemsProcessed: number
+  errorCode: string | null
+  errorMessage: string | null
+  durationMs: number | null
+  createdAt: string
+  doctor?: { id: string; displayName: string }
+}
+
+export interface GoogleSyncJobItem {
+  id: string
+  jobType: string
+  direction: string
+  status: CalendarJobStatus
+  attempts: number
+  maxAttempts: number
+  lastError: string | null
+  appointmentId: string | null
+  scheduledAt: string
+  startedAt: string | null
+  completedAt: string | null
+  createdAt: string
+  doctor: { id: string; displayName: string }
+}
+
+export interface GoogleSyncStatus {
+  status: GoogleIntegrationState
+  lastSyncAt: string | null
+  lastSyncError: string | null
+  lastFullSyncAt: string | null
+  lastIncrementalSyncAt: string | null
+  consecutiveFailures: number
+  hasSyncToken: boolean
+  watchChannelActive: boolean
+  watchChannelExpiresAt: string | null
+  lastWebhookAt?: string | null
+  pendingJobs: number
+  failedJobs: number
+  deadJobs: number
+  openConflicts: number
+  recentLogs: GoogleSyncLogItem[]
+}
+
+export interface CalendarConflictItem {
+  id: string
+  kind: 'EXTERNAL_EVENT_OVERLAP' | 'EXTERNAL_EVENT_MOVED' | 'SYNC_FAILURE'
+  status: CalendarConflictStatus
+  appointmentStartsAt: string
+  appointmentEndsAt: string
+  externalStartsAt: string | null
+  externalEndsAt: string | null
+  isAllDayExternal: boolean
+  resolutionNote: string | null
+  resolvedBy: string | null
+  resolvedAt: string | null
+  createdAt: string
+  doctor: { id: string; displayName: string }
+  appointment: {
+    id: string
+    appointmentNumber: string
+    status: AppointmentStatus
+    branch: { id: string; name: string }
+  }
+  canResolve: boolean
+}
+
+export interface GoogleAdminDoctorRow {
+  doctorId: string
+  displayName: string
+  specialization: string | null
+  isActive: boolean
+  status: GoogleIntegrationState
+  googleEmail: string | null
+  autoSyncEnabled: boolean
+  unavailablePolicy: CalendarUnavailablePolicy
+  lastSyncAt: string | null
+  lastSyncError: string | null
+  lastSyncErrorCode: string | null
+  isStale: boolean
+}
+
+export interface GoogleAdminOverview {
+  configured: boolean
+  webhookEnabled: boolean
+  summary: {
+    totalDoctors: number
+    connectedDoctors: number
+    disconnectedDoctors: number
+    authFailures: number
+    syncErrors: number
+    lastSuccessfulSync: string | null
+    pendingSyncJobs: number
+    failedJobs: number
+    deadJobs: number
+    openConflicts: number
+  }
+  doctors: GoogleAdminDoctorRow[]
+  recentLogs: GoogleSyncLogItem[]
 }
 
 export interface ScheduleChange { id: string; action: string; actorName: string; snapshot: Partial<Omit<Schedule, 'status'> & Leave> & { weekday?: number }; createdAt: string }

@@ -117,9 +117,9 @@ export function StaffPage() {
 
 /** What a role opens, in the words of the menu. The API decides (backend/src/common/permissions.ts); keep them in step. */
 const ROLE_RIGHTS: Record<Role, string> = {
-  CLINIC_ADMIN: 'Everything in this clinic, including staff, branches and settings',
-  DOCTOR: 'Own schedule and leave. Sees patients, branches and staff',
-  RECEPTIONIST: 'Adds and changes patients. Sees doctors, the calendar, branches and staff',
+  CLINIC_ADMIN: 'Everything in this clinic, including staff, branches, appointments and settings',
+  DOCTOR: 'Own schedule, leave and appointments. Sees patients, branches and staff',
+  RECEPTIONIST: 'Adds and changes patients and appointments. Sees doctors, the calendar, branches and staff',
 }
 
 function StaffPanel({ staff: s, onClose }: { staff: Staff | null; onClose: () => void }) {
@@ -138,6 +138,7 @@ function StaffPanel({ staff: s, onClose }: { staff: Staff | null; onClose: () =>
             <ul className="divide-y">
               {s.roles.map((r) => <li key={r} className="py-2.5"><span className="block font-medium">{ROLE_LABELS[r]}</span><span className="text-muted-foreground">{ROLE_RIGHTS[r]}</span></li>)}
               {s.managesSchedules && <li className="py-2.5"><span className="block font-medium">Schedules</span><span className="text-muted-foreground">Changes doctors’ hours and enters their leave</span></li>}
+              {s.approvesAppointments && <li className="py-2.5"><span className="block font-medium">Appointment approvals</span><span className="text-muted-foreground">Approves, rejects, or suggests alternatives for appointments</span></li>}
             </ul>
           </section>
         </div>
@@ -153,6 +154,7 @@ const schema = z.object({
   roles: z.array(z.enum(ROLES)).min(1, 'Choose at least one role.'),
   branchIds: z.array(z.string()),
   managesSchedules: z.boolean(),
+  approvesAppointments: z.boolean(),
   specialization: optionalText(120),
   registrationNumber: optionalText(60),
   consultationMinutes: z.string().regex(/^\d+$/, 'Enter whole minutes.').refine((v) => Number(v) >= 5 && Number(v) <= 240, 'Enter 5 to 240 minutes.'),
@@ -165,7 +167,7 @@ function StaffForm({ clinicId, staff, onDone }: { clinicId: string; staff: Staff
     resolver: zodResolver(schema),
     defaultValues: {
       email: staff?.email ?? '', displayName: staff?.displayName ?? '', phone: staff?.phone ?? '', roles: staff?.roles ?? ([] as Role[]),
-      branchIds: staff?.branches.map((b) => b.id) ?? [], managesSchedules: staff?.managesSchedules ?? false, specialization: doctor?.specialization ?? '',
+      branchIds: staff?.branches.map((b) => b.id) ?? [], managesSchedules: staff?.managesSchedules ?? false, approvesAppointments: staff?.approvesAppointments ?? false, specialization: doctor?.specialization ?? '',
       registrationNumber: doctor?.registrationNumber ?? '', consultationMinutes: String(doctor?.consultationMinutes ?? 15),
     },
   })
@@ -180,6 +182,7 @@ function StaffForm({ clinicId, staff, onDone }: { clinicId: string; staff: Staff
       roles: v.roles,
       branchIds: v.branchIds,
       managesSchedules: v.managesSchedules,
+      approvesAppointments: v.approvesAppointments,
       doctorProfile: isDoctor
         ? { specialization: v.specialization || null, registrationNumber: v.registrationNumber || null, consultationMinutes: Number(v.consultationMinutes) }
         : undefined,
@@ -191,11 +194,12 @@ function StaffForm({ clinicId, staff, onDone }: { clinicId: string; staff: Staff
       }
       // Send what changed, so that the activity log names the right fields.
       const changes = {
-        displayName: dirty.displayName && body.displayName,
+        displayName: dirty.displayName ? body.displayName : undefined,
         phone: dirty.phone ? body.phone : undefined,
-        roles: dirty.roles && body.roles,
-        branchIds: dirty.branchIds && body.branchIds,
-        managesSchedules: dirty.managesSchedules && body.managesSchedules,
+        roles: dirty.roles ? body.roles : undefined,
+        branchIds: dirty.branchIds ? body.branchIds : undefined,
+        managesSchedules: dirty.managesSchedules ? body.managesSchedules : undefined,
+        approvesAppointments: dirty.approvesAppointments ? body.approvesAppointments : undefined,
         doctorProfile: dirty.specialization || dirty.registrationNumber || dirty.consultationMinutes ? body.doctorProfile : undefined,
       }
       if (Object.values(changes).some((c) => c !== undefined)) await api(`/clinic/staff/${staff.id}`, { method: 'PATCH', clinicId, body: changes })
@@ -218,7 +222,10 @@ function StaffForm({ clinicId, staff, onDone }: { clinicId: string; staff: Staff
       </div>
       <CheckboxGroup form={form} name="roles" label="Roles" options={ROLES.map((r) => ({ value: r, label: ROLE_LABELS[r] }))} />
       {roles.includes('RECEPTIONIST') && !roles.includes('CLINIC_ADMIN') && (
-        <CheckboxField form={form} name="managesSchedules" label="May change doctors' hours and enter their leave" hint="Without this, receptionists only see them." />
+        <div className="grid gap-1">
+          <CheckboxField form={form} name="managesSchedules" label="May change doctors' hours and enter their leave" hint="Without this, receptionists only see them." />
+          <CheckboxField form={form} name="approvesAppointments" label="May approve or reject appointments" hint="Without this, receptionists can book and manage appointments but cannot approve or reject them." />
+        </div>
       )}
       {isDoctor && (
         <div className="grid gap-4 sm:grid-cols-2">

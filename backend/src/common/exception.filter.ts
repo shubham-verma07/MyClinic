@@ -6,7 +6,7 @@ import { AppError } from './errors.js';
 interface ErrorBody {
   code: string;
   message: string;
-  details?: string[];
+  details?: unknown;
   requestId?: string;
 }
 
@@ -40,7 +40,10 @@ export class GlobalExceptionFilter implements ExceptionFilter {
 
   private translate(e: unknown): { status: number; body: ErrorBody } {
     if (e instanceof AppError) {
-      return { status: e.getStatus(), body: { code: e.code, message: e.message } };
+      return {
+        status: e.getStatus(),
+        body: { code: e.code, message: e.message, ...(e.details !== undefined ? { details: e.details } : {}) },
+      };
     }
     if (e instanceof HttpException) {
       const status = e.getStatus();

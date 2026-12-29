@@ -18,3 +18,5 @@ services:
     build: { context: ./frontend, target: dev }
     volumes: ["./frontend/src:/app/src", "./frontend/index.html:/app/index.html"]
     healthcheck: { start_period: 60s }
+  appointment-worker:
+    environment: { APPOINTMENT_WORKER_INTERVAL_SECONDS: "10" }

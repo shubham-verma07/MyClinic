@@ -38,6 +38,8 @@ export interface DoctorRules {
   holidays: HolidayRule[];
   /** Appointments and holds */
   busy: Interval[];
+  /** External Google Calendar busy periods (blocks slots without clinic buffer after event end). */
+  externalBusy?: Interval[];
 }
 
 export const DAY_STATUSES = ['WORKING', 'OFF', 'LEAVE', 'HOLIDAY', 'INACTIVE'] as const;
@@ -156,6 +158,7 @@ export function freeSlots(rules: DoctorRules, plan: DayPlan, { now, branchIds, d
   const withBuffer = ({ start, end }: Interval): Interval => ({ start, end: new Date(end.getTime() + buffer) });
   const leaves = plan.leaves.map((l) => l.interval);
   const busy = rules.busy.map(withBuffer);
+  const externalBusy = rules.externalBusy ?? [];
 
   const slots: Slot[] = [];
   for (const session of plan.sessions) {
@@ -163,7 +166,12 @@ export function freeSlots(rules: DoctorRules, plan: DayPlan, { now, branchIds, d
     for (const segment of session.segments) {
       for (let t = segment.start.getTime(); t + duration <= segment.end.getTime(); t += step) {
         const slot = { start: new Date(t), end: new Date(t + duration) };
-        if (slot.start < now || leaves.some((l) => overlaps(slot, l)) || busy.some((b) => overlaps(withBuffer(slot), b))) continue;
+        if (
+          slot.start < now
+          || leaves.some((l) => overlaps(slot, l))
+          || busy.some((b) => overlaps(withBuffer(slot), b))
+          || externalBusy.some((b) => overlaps(withBuffer(slot), b))
+        ) continue;
         slots.push({ startsAt: slot.start, endsAt: slot.end, branchId: session.branchId });
       }
     }

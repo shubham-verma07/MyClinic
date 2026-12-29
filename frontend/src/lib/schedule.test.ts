@@ -57,7 +57,7 @@ it('tells what a doctor does at one minute', () => {
       { start: '10:00', end: '14:00', branch: { id: 'b', name: 'Main' }, holiday: null, breaks: [{ start: '11:30', end: '11:45', kind: 'TEA', label: null }] },
       { start: '17:00', end: '20:00', branch: { id: 'b', name: 'Main' }, holiday: null, breaks: [] },
     ],
-    appointments: [{ id: 'a', status: 'CONFIRMED', branchId: 'b', start: '10:30', end: '10:45' }],
+    appointments: [{ id: 'a', appointmentNumber: 'CL-20270125-0001', source: 'RECEPTIONIST', status: 'CONFIRMED', branchId: 'b', start: '10:30', end: '10:45' }],
   }
   const at = (h: number, m = 0) => describeMoment(momentAt(day, h * 60 + m))
   expect([at(9), at(10), at(10, 30), at(10, 45), at(11, 30), at(12), at(13), at(14), at(20)]).toEqual([

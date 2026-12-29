@@ -54,6 +54,7 @@ function DoctorView({ doctor: d, title }: { doctor: Doctor; title: string }) {
     <>
       <PageHeader title={title}>
         <Button asChild variant="outline"><Link to={`/c/${clinicId}/calendar?doctor=${d.id}`}>Calendar</Link></Button>
+        {title === 'My schedule' && <Button asChild variant="outline"><Link to={`/c/${clinicId}/settings/calendar`}>Google Calendar</Link></Button>}
         {canManage && <Button variant="outline" onClick={() => setEditing(true)}>Edit profile</Button>}
         {canManage && (d.isActive ? (
           <ConfirmButton
@@ -208,20 +209,27 @@ function FreeTimes({ doctor }: { doctor: Doctor }) {
     }>
       <Loaded query={free}>
         {(data) => (
-          <dl className="divide-y px-5" aria-live="polite">
-            {data.days.map((day) => (
-              <div key={day.date} className="grid gap-x-3 gap-y-1 py-3 sm:grid-cols-[9rem_minmax(0,1fr)]">
-                <dt className="font-medium">{formatDay(day.date, { weekday: 'short', day: 'numeric', month: 'short' })}</dt>
-                <dd>
-                  {day.slots.length > 0 ? (
-                    <ul className="flex flex-wrap gap-1.5">
-                      {day.slots.map((s) => <li key={s.startsAt} className="rounded border bg-muted px-2 py-0.5 text-sm tabular-nums">{time.format(new Date(s.startsAt))}</li>)}
-                    </ul>
-                  ) : <span className="text-muted-foreground">{day.status === 'WORKING' ? 'Nothing free' : DAY_LABELS[day.status]}</span>}
-                </dd>
-              </div>
-            ))}
-          </dl>
+          <>
+            {data.calendarSync?.warning && (
+              <p role="status" className="mx-5 mt-3 rounded-md bg-pending px-3 py-2 text-sm text-pending-foreground">
+                {data.calendarSync.warning}
+              </p>
+            )}
+            <dl className="divide-y px-5" aria-live="polite">
+              {data.days.map((day) => (
+                <div key={day.date} className="grid gap-x-3 gap-y-1 py-3 sm:grid-cols-[9rem_minmax(0,1fr)]">
+                  <dt className="font-medium">{formatDay(day.date, { weekday: 'short', day: 'numeric', month: 'short' })}</dt>
+                  <dd>
+                    {day.slots.length > 0 ? (
+                      <ul className="flex flex-wrap gap-1.5">
+                        {day.slots.map((s) => <li key={s.startsAt} className="rounded border bg-muted px-2 py-0.5 text-sm tabular-nums">{time.format(new Date(s.startsAt))}</li>)}
+                      </ul>
+                    ) : <span className="text-muted-foreground">{day.status === 'WORKING' ? 'Nothing free' : DAY_LABELS[day.status]}</span>}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </>
         )}
       </Loaded>
     </Panel>

@@ -74,7 +74,7 @@ export class AccessGuard implements CanActivate {
     if (membership.clinicStatus !== 'ACTIVE') {
       throw AppError.forbidden('CLINIC_SUSPENDED', 'This clinic is suspended. Contact support.');
     }
-    const permissions = permissionsFor(membership.roles, membership.managesSchedules);
+    const permissions = permissionsFor(membership.roles, membership.managesSchedules, membership.approvesAppointments);
     if (!anyOf.some((p) => permissions.includes(p))) {
       throw AppError.forbidden('FORBIDDEN', 'You do not have permission to do this.');
     }

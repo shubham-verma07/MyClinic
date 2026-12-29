@@ -1,13 +1,13 @@
 import { Body, Controller, Get, HttpCode, Module, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req } from '@nestjs/common';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { CurrentClinic, Public, RequirePermission } from '../../common/access.js';
 import type { AppRequest, ClinicContext } from '../../common/access.js';
 import { PageQuery } from '../../common/pagination.js';
 import { RateLimiter } from '../../redis/rate-limiter.js';
 import { PatientsService } from './patients.service.js';
 import {
-  CompleteErasureDto, CreatePatientDto, ErasureQuery, NoticeQuery, PatientQuery, PublishNoticeDto, RecordConsentDto,
-  RejectErasureDto, RetentionDto, UpdatePatientDto,
+  CompleteErasureDto, CreatePatientDto, ErasureQuery, MergePatientDto, NoticeQuery, PatientAppointmentsQuery,
+  PatientQuery, PatientSearchQuery, PublishNoticeDto, RecordConsentDto, RejectErasureDto, RetentionDto, UpdatePatientDto,
 } from './privacy.dto.js';
 import { PrivacyService } from './privacy.service.js';
 
@@ -17,23 +17,50 @@ export class PatientsController {
   constructor(private readonly patients: PatientsService) {}
 
   @Get() @RequirePermission('patient:read')
+  @ApiOperation({ summary: 'List patients with masked phone numbers' })
   list(@CurrentClinic() ctx: ClinicContext, @Query() q: PatientQuery) {
     return this.patients.list(ctx, q);
   }
 
+  // Must stay before `:id` so Nest does not parse `search` as a UUID param.
+  @Get('search') @RequirePermission('patient:read')
+  @ApiOperation({ summary: 'Quick-search active patients by name or full phone number' })
+  search(@CurrentClinic() ctx: ClinicContext, @Query() q: PatientSearchQuery) {
+    return this.patients.search(ctx, q);
+  }
+
   @Post() @RequirePermission('patient:manage')
+  @ApiOperation({ summary: 'Register a patient' })
   create(@CurrentClinic() ctx: ClinicContext, @Body() dto: CreatePatientDto) {
     return this.patients.create(ctx, dto);
   }
 
   @Get(':id') @RequirePermission('patient:read')
+  @ApiOperation({ summary: 'Get patient details with decrypted phone and active consents' })
   get(@CurrentClinic() ctx: ClinicContext, @Param('id', ParseUUIDPipe) id: string) {
     return this.patients.get(ctx, id);
   }
 
   @Patch(':id') @RequirePermission('patient:manage')
+  @ApiOperation({ summary: 'Update patient details or active status' })
   update(@CurrentClinic() ctx: ClinicContext, @Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdatePatientDto) {
     return this.patients.update(ctx, id, dto);
+  }
+
+  @Get(':id/appointments') @RequirePermission('patient:read')
+  @ApiOperation({ summary: 'List appointments for a patient' })
+  appointments(
+    @CurrentClinic() ctx: ClinicContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() q: PatientAppointmentsQuery,
+  ) {
+    return this.patients.appointments(ctx, id, q);
+  }
+
+  @Post(':id/merge') @HttpCode(200) @RequirePermission('patient:merge')
+  @ApiOperation({ summary: 'Merge a duplicate patient record into another patient' })
+  merge(@CurrentClinic() ctx: ClinicContext, @Param('id', ParseUUIDPipe) id: string, @Body() dto: MergePatientDto) {
+    return this.patients.merge(ctx, id, dto);
   }
 
   @Get(':id/consents') @RequirePermission('patient:read')

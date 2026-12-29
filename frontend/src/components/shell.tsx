@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query'
 import { ArrowLeftRight, Check, ChevronRight, ChevronsUpDown, LogOut, Menu, Moon, PanelLeftClose, PanelLeftOpen, Sun, UserRound } from 'lucide-react'
 import * as m from 'motion/react-m'
 import { Component, Suspense, useState, type ReactNode } from 'react'
@@ -5,7 +6,7 @@ import { Link, Navigate, NavLink, Outlet, useLocation, useParams } from 'react-r
 import { toast } from 'sonner'
 import { CommandMenu } from '@/components/command-menu'
 import {
-  BellIcon, BranchIcon, CalendarIcon, ClinicIcon, DoctorIcon, HistoryIcon, HolidayIcon, HomeIcon, LeaveIcon, PatientIcon, ScheduleIcon, SettingsIcon, StaffIcon, type IconType,
+  AppointmentsIcon, ApprovalsIcon, BellIcon, BranchIcon, CalendarIcon, ClinicIcon, DoctorIcon, HistoryIcon, HolidayIcon, HomeIcon, LeaveIcon, PatientIcon, ScheduleIcon, SettingsIcon, StaffIcon, type IconType,
 } from '@/components/icons'
 import { Illustration } from '@/components/illustration'
 import { Mark, Wordmark } from '@/components/logo'
@@ -17,6 +18,8 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { usePendingApprovalsCount } from '@/lib/appointments'
+import { api } from '@/lib/api'
 import { useClinicNotices, usePlatformNotices, type Notices } from '@/lib/dashboard'
 import { initials } from '@/lib/format'
 import { arrive, TIMING } from '@/lib/motion'
@@ -43,14 +46,15 @@ export function RequireSession() {
   return <div className="grid min-h-svh place-content-center text-muted-foreground" role="status">Loading…</div>
 }
 
-interface NavItem { to: string; label: string; icon: IconType; end?: boolean; /** Starts a new block of the menu */ block?: boolean }
+interface NavItem { to: string; label: string; icon: IconType; end?: boolean; /** Starts a new block of the menu */ block?: boolean; badge?: number }
 
 const ring = 'outline-none focus-visible:ring-3 focus-visible:ring-ring/50'
 
 function Nav({ items, narrow, onNavigate }: { items: NavItem[]; narrow?: boolean; onNavigate?: () => void }) {
   return (
     <nav aria-label="Main" className="grid gap-0.5">
-      {items.map(({ to, label, icon: Icon, end, block }) => {
+      {items.map(({ to, label, icon: Icon, end, block, badge }) => {
+        const count = badge && badge > 0 ? badge : 0
         const link = (
           <NavLink
             key={to} to={to} end={end} onClick={onNavigate}
@@ -61,12 +65,24 @@ function Nav({ items, narrow, onNavigate }: { items: NavItem[]; narrow?: boolean
           >
             {({ isActive }) => <>
               {isActive && <m.span layoutId={onNavigate ? 'nav-drawer' : 'nav'} className="absolute inset-0 rounded-lg bg-ok" transition={TIMING.ui} />}
-              <Icon className="relative size-[1.375rem] shrink-0" /><span className={cn('relative truncate', narrow && 'sr-only')}>{label}</span>
+              <Icon className="relative size-[1.375rem] shrink-0" />
+              <span className={cn('relative truncate', narrow && 'sr-only')}>{label}</span>
+              {count > 0 && !narrow && (
+                <span aria-label={`${count} pending`} className="relative ml-auto grid h-5 min-w-5 place-content-center rounded-full bg-pending px-1.5 text-xs leading-none font-bold text-pending-foreground tabular-nums">
+                  {count > 99 ? '99+' : count}
+                </span>
+              )}
+              {count > 0 && narrow && (
+                <>
+                  <span aria-hidden className="absolute top-1.5 right-1.5 size-2 rounded-full bg-highlight" />
+                  <span className="sr-only"> ({count} pending)</span>
+                </>
+              )}
             </>}
           </NavLink>
         )
         // The div is needed: asChild would turn the link's className function into text
-        return narrow ? <Tooltip key={to}><TooltipTrigger asChild><div>{link}</div></TooltipTrigger><TooltipContent side="right">{label}</TooltipContent></Tooltip> : link
+        return narrow ? <Tooltip key={to}><TooltipTrigger asChild><div>{link}</div></TooltipTrigger><TooltipContent side="right">{count > 0 ? `${label} (${count})` : label}</TooltipContent></Tooltip> : link
       })}
     </nav>
   )
@@ -121,8 +137,8 @@ function Shell({ place, nav, bell, children }: { place: string; nav: NavItem[]; 
 
 /** Pages below a menu item, by the last part of their address */
 const DETAILS: [RegExp, string][] = [
-  [/\/doctors\/[^/]+\/hours$/, 'Working hours'], [/\/doctors\/[^/]+$/, 'Doctor profile'], [/\/patients\/[^/]+$/, 'Patient profile'],
-  [/\/clinics\/[^/]+$/, 'Clinic details'], [/\/settings\/[^/]+$|\/profile$/, 'Clinic profile'],
+  [/\/appointments\/[^/]+$/, 'Appointment details'], [/\/doctors\/[^/]+\/hours$/, 'Working hours'], [/\/doctors\/[^/]+$/, 'Doctor profile'], [/\/patients\/[^/]+$/, 'Patient profile'],
+  [/\/clinics\/[^/]+$/, 'Clinic details'], [/\/settings\/billing$/, 'Plan & usage'], [/\/settings\/calendar$/, 'Calendar integration'], [/\/settings\/notifications$/, 'Notifications & automation'], [/\/settings\/privacy$/, 'Privacy & data'], [/\/integrations\/google-calendar$/, 'Google Calendar'], [/\/integrations\/whatsapp$/, 'WhatsApp'], [/\/notifications$/, 'Notifications'], [/\/settings\/[^/]+$|\/profile$/, 'Clinic profile'],
 ]
 
 /** Where one is below the clinic, which the switcher before it names. */
@@ -142,22 +158,33 @@ function Breadcrumbs({ nav }: { nav: NavItem[] }) {
   )
 }
 
-const PlatformBell = () => <Bell notices={usePlatformNotices()} />
-const ClinicBell = () => <Bell notices={useClinicNotices()} />
+const PlatformBell = () => <Bell notices={usePlatformNotices()} moreTo="/platform/clinics" moreLabel="See all clinics" inboxTo="/platform/notifications" />
+const ClinicBell = ({ clinicId }: { clinicId: string }) => <Bell notices={useClinicNotices()} moreTo={`/c/${clinicId}/leave`} moreLabel="See all requests" inboxTo={`/c/${clinicId}/notifications`} clinicId={clinicId} />
 
-/** What waits for this person. Counted from live data: there is no list of read and unread messages. */
-function Bell({ notices: { items, total, more, isPending, error, refetch } }: { notices: Notices }) {
+/** What waits for this person plus unread persisted in-app alerts. */
+function Bell({ notices: { items, total, more, isPending, error, refetch }, moreTo, moreLabel, inboxTo, clinicId }: { notices: Notices; moreTo: string; moreLabel: string; inboxTo: string; clinicId?: string }) {
   const [open, setOpen] = useState(false)
+  const unread = useQuery({
+    queryKey: clinicId ? ['clinic', clinicId, 'notifications', 'unread'] : ['platform', 'notifications', 'unread'],
+    queryFn: () => api<{ count: number }>('/notifications/unread-count', clinicId ? { clinicId } : undefined),
+    refetchInterval: 60_000,
+    retry: false,
+  })
+  const unreadCount = unread.data?.count ?? 0
+  const badgeTotal = total + unreadCount
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button variant="ghost" size="icon" className="relative max-md:size-11">
-          <BellIcon className="size-[1.375rem]" /><span className="sr-only">Notifications{total > 0 && `, ${total} waiting`}</span>
-          {total > 0 && <span aria-hidden className="absolute top-0.5 right-0.5 grid h-[1.125rem] min-w-[1.125rem] place-content-center rounded-full bg-highlight px-1 text-xs leading-none font-bold text-highlight-foreground">{total > 9 ? '9+' : total}</span>}
+          <BellIcon className="size-[1.375rem]" /><span className="sr-only">Notifications{badgeTotal > 0 && `, ${badgeTotal} waiting`}</span>
+          {badgeTotal > 0 && <span aria-hidden className="absolute top-0.5 right-0.5 grid h-[1.125rem] min-w-[1.125rem] place-content-center rounded-full bg-highlight px-1 text-xs leading-none font-bold text-highlight-foreground">{badgeTotal > 9 ? '9+' : badgeTotal}</span>}
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" aria-label="Notifications" className="w-88 max-w-[calc(100vw-1.5rem)] gap-0 p-0 text-base">
-        <h2 className="border-b px-4 py-3 font-bold">Waiting for you</h2>
+        <div className="flex items-center justify-between border-b px-4 py-3">
+          <h2 className="font-bold">Waiting for you</h2>
+          {unreadCount > 0 && <span className="text-xs font-semibold text-primary tabular-nums">{unreadCount} unread</span>}
+        </div>
         {error ? <div role="alert" className="grid justify-items-start gap-2 p-4"><p>{error.message}</p><Button variant="outline" onClick={refetch}>Try again</Button></div>
           : isPending ? <p role="status" className="p-4 text-muted-foreground">Loading…</p>
             : items.length === 0 ? <p className="p-4 text-muted-foreground">Nothing is waiting for you.</p> : (
@@ -167,7 +194,10 @@ function Bell({ notices: { items, total, more, isPending, error, refetch } }: { 
                 ))}
               </ul>
             )}
-        {(total > items.length || more) && <p className="border-t px-4 py-3 text-sm text-muted-foreground">There are more. <Link to="/platform/clinics" onClick={() => setOpen(false)} className="font-medium text-primary underline underline-offset-4">See all clinics</Link></p>}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3 text-sm text-muted-foreground">
+          <Link to={inboxTo} onClick={() => setOpen(false)} className="font-medium text-primary underline underline-offset-4">Open notification center</Link>
+          {(total > items.length || more) && <Link to={moreTo} onClick={() => setOpen(false)} className="font-medium text-primary underline underline-offset-4">{moreLabel}</Link>}
+        </div>
       </PopoverContent>
     </Popover>
   )
@@ -230,6 +260,7 @@ export function PlatformShell() {
     <Shell place={PLATFORM} bell={<PlatformBell />} nav={[
       { to: '/platform', label: 'Home', icon: HomeIcon, end: true },
       { to: '/platform/clinics', label: 'Clinics', icon: ClinicIcon },
+      { to: '/platform/billing', label: 'Billing', icon: AppointmentsIcon },
       { to: '/platform/activity', label: 'Activity history', icon: HistoryIcon },
     ]}>
       <Outlet />
@@ -240,6 +271,8 @@ export function PlatformShell() {
 const CLINIC_NAV: (NavItem & { needs: Permission; role?: Role })[] = [
   { to: '', label: 'Today', icon: HomeIcon, end: true, needs: 'clinic:read' },
   { to: '/calendar', label: 'Calendar', icon: CalendarIcon, needs: 'doctor:read' },
+  { to: '/appointments', label: 'Appointments', icon: AppointmentsIcon, needs: 'appointment:read' },
+  { to: '/approvals', label: 'Approvals', icon: ApprovalsIcon, needs: 'appointment:approve' },
   { to: '/me', label: 'My schedule', icon: ScheduleIcon, needs: 'schedule:request', role: 'DOCTOR' },
   { to: '/patients', label: 'Patients', icon: PatientIcon, block: true, needs: 'patient:read' },
   { to: '/doctors', label: 'Doctors', icon: DoctorIcon, needs: 'doctor:read-all' },
@@ -254,11 +287,17 @@ const CLINIC_NAV: (NavItem & { needs: Permission; role?: Role })[] = [
 export function ClinicShell() {
   const { clinicId } = useParams()
   const clinic = useSession().clinics.find((c) => c.id === clinicId)
+  const pendingApprovals = usePendingApprovalsCount(
+    clinic?.id ?? '',
+    Boolean(clinic && clinic.status === 'ACTIVE' && clinic.permissions.includes('appointment:approve')),
+  )
   if (!clinic) return <Navigate to="/clinics" replace />
-  const nav = CLINIC_NAV.filter((n) => clinic.permissions.includes(n.needs) && (!n.role || clinic.roles.includes(n.role))).map((n) => ({ ...n, to: `/c/${clinic.id}${n.to}` }))
+  const nav = CLINIC_NAV
+    .filter((n) => clinic.permissions.includes(n.needs) && (!n.role || clinic.roles.includes(n.role)))
+    .map((n) => ({ ...n, to: `/c/${clinic.id}${n.to}`, badge: n.to === '/approvals' ? pendingApprovals : undefined }))
   return (
     // key: switching clinics starts every page, form and filter afresh
-    <Shell key={clinic.id} place={clinic.name} nav={clinic.status === 'ACTIVE' ? nav : []} bell={clinic.status === 'ACTIVE' && <ClinicBell />}>
+    <Shell key={clinic.id} place={clinic.name} nav={clinic.status === 'ACTIVE' ? nav : []} bell={clinic.status === 'ACTIVE' && <ClinicBell clinicId={clinic.id} />}>
       {clinic.status === 'ACTIVE' ? <Outlet /> : (
         <div className="grid justify-items-center gap-1 py-12 text-center">
           <Illustration art="dayOff" className="mb-4 w-48" />

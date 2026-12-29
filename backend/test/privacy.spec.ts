@@ -24,7 +24,7 @@ beforeAll(async () => {
 afterAll(() => h.stop());
 
 const newPatient = async (extra: object = {}) =>
-  (await reception.post('/clinic/patients', { fullName: 'Ravi Kumar', phone: '98765 43210', ...extra })).body as { id: string };
+  (await reception.post('/clinic/patients', { fullName: 'Ravi Kumar', phone: '98765 43210', allowDuplicatePhone: true, ...extra })).body as { id: string };
 const consent = (id: string, extra: object = {}) => reception.post(`/clinic/patients/${id}/consents`, {
   purpose: 'APPOINTMENT_MESSAGES', action: 'GRANTED', method: 'IN_PERSON', givenBy: 'PATIENT', noticeId, ...extra,
 });
@@ -183,8 +183,9 @@ describe('erasure', () => {
     const { rows: [d] } = await h.owner.query('SELECT id FROM doctor_profiles WHERE tenant_id = $1 LIMIT 1', [a.id]);
     const { body: branch } = await a.admin.post('/clinic/branches', { name: `Branch ${randomUUID().slice(0, 8)}` });
     await h.owner.query(
-      `INSERT INTO appointments (id, tenant_id, branch_id, doctor_profile_id, patient_id, starts_at, ends_at)
-       VALUES ($1, $2, $3, $4, $5, now() + interval '1 day', now() + interval '25 hours')`, [randomUUID(), a.id, branch.id, d.id, id]);
+      `INSERT INTO appointments (id, tenant_id, branch_id, doctor_profile_id, patient_id, appointment_number, starts_at, ends_at)
+       VALUES ($1, $2, $3, $4, $5, $6, now() + interval '1 day', now() + interval '25 hours')`,
+      [randomUUID(), a.id, branch.id, d.id, id, `PRV-${randomUUID().replaceAll('-', '').slice(0, 8).toUpperCase()}`]);
     const res = await a.admin.post(`/clinic/privacy/erasure-requests/${await request(id)}/complete`, { reason: 'Registered by mistake' });
     expect(res.body.error.code).toBe('UPCOMING_APPOINTMENTS');
   });
@@ -194,7 +195,7 @@ describe('retention job', () => {
   it('erases expired patients only where the clinic turned it on', async () => {
     const [on, off] = [await h.clinic(), await h.clinic()];
     const add = async (c: ClinicFixture, days: number) => {
-      const { id } = (await c.admin.post('/clinic/patients', { fullName: 'Old Patient', phone: '9876543210' })).body;
+      const { id } = (await c.admin.post('/clinic/patients', { fullName: 'Old Patient', phone: '9876543210', allowDuplicatePhone: true })).body;
       await age(id, days);
       return id as string;
     };

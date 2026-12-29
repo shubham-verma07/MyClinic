@@ -28,6 +28,16 @@ export const NullableText = (max: number) =>
     Transform(trimToNull), ValidateIf((_o, v) => v !== undefined && v !== null), IsString(), MaxLength(max),
   );
 
+export function compactPhone(value: string): string {
+  const compact = value.replace(/[\s()-]/g, '');
+  return /^[6-9]\d{9}$/.test(compact) ? `+91${compact}` : compact;
+}
+
+export function normalizeValidPhone(value: string): string | null {
+  const compact = compactPhone(value);
+  return /^\+[1-9]\d{7,14}$/.test(compact) ? compact : null;
+}
+
 export const NullablePhone = () =>
   applyDecorators(
     ApiProperty({ required: false, nullable: true, type: String, example: '+919876543210' }),
@@ -35,7 +45,7 @@ export const NullablePhone = () =>
       if (typeof value !== 'string') return value;
       const compact = value.replace(/[\s()-]/g, '');
       if (compact === '') return null;
-      return /^[6-9]\d{9}$/.test(compact) ? `+91${compact}` : compact;
+      return compactPhone(compact);
     }),
     ValidateIf((_o, v) => v !== undefined && v !== null),
     Matches(/^\+[1-9]\d{7,14}$/, { message: 'phone must be a valid number, for example +919876543210' }),

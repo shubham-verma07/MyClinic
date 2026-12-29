@@ -8,19 +8,25 @@ import { GlobalExceptionFilter } from './common/exception.filter.js';
 import { validateEnv, type Env } from './config/env.js';
 import { CryptoModule } from './crypto/crypto.module.js';
 import { DatabaseModule } from './database/database.module.js';
+import { AppointmentsModule } from './modules/appointments/appointments.module.js';
 import { AuditModule } from './modules/audit/audit.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
+import { BillingModule } from './modules/billing/billing.module.js';
 import { BranchesModule } from './modules/branches/branches.module.js';
 import { ClinicProfileModule } from './modules/clinic-profile/clinic-profile.module.js';
 import { ClinicsModule } from './modules/clinics/clinics.module.js';
 import { DashboardModule } from './modules/dashboard/dashboard.module.js';
 import { DoctorsModule } from './modules/doctors/doctors.module.js';
+import { GoogleCalendarModule } from './modules/google-calendar/google-calendar.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 import { IdentityModule } from './modules/identity/identity.module.js';
 import { MailModule } from './modules/mail/mail.module.js';
+import { NotificationEventsModule } from './modules/notifications/notification-events.module.js';
+import { NotificationsModule } from './modules/notifications/notifications.module.js';
 import { PrivacyModule } from './modules/privacy/privacy.module.js';
 import { SchedulingModule } from './modules/scheduling/scheduling.module.js';
 import { StaffModule } from './modules/staff/staff.module.js';
+import { WhatsappModule } from './modules/whatsapp/whatsapp.module.js';
 import { RedisModule } from './redis/redis.module.js';
 
 @Module({
@@ -51,8 +57,10 @@ import { RedisModule } from './redis/redis.module.js';
     RedisModule,
     CryptoModule,
     MailModule,
+    NotificationEventsModule,
     IdentityModule,
     AuditModule,
+    BillingModule,
     AuthModule,
     ClinicsModule,
     ClinicProfileModule,
@@ -60,6 +68,10 @@ import { RedisModule } from './redis/redis.module.js';
     StaffModule,
     DoctorsModule,
     SchedulingModule,
+    GoogleCalendarModule,
+    WhatsappModule,
+    NotificationsModule,
+    AppointmentsModule,
     PrivacyModule,
     DashboardModule,
     HealthModule,

@@ -57,31 +57,49 @@ describe('data keys', () => {
     const doctor = await h.staff(c, ['DOCTOR']);
     const { body: patient } = await c.admin.post('/clinic/patients', { fullName: 'Rotation Patient', phone: '9876543210' });
     const before = await crypto.forTenant(scopeOf(c));
-    const [wa, google] = [randomUUID(), randomUUID()];
+    const [wa, google, np] = [randomUUID(), randomUUID(), randomUUID()];
     await db.tenant(scopeOf(c), async (tx) => {
       const profile = await tx.doctorProfile.findFirstOrThrow({ where: { membershipId: doctor.id } });
       await tx.whatsappAccount.create({ data: {
         id: wa, tenantId: c.id, wabaId: 'w', phoneNumberId: wa, displayPhone: '1',
         accessTokenEncrypted: before.encrypt('whatsapp_accounts.access_token_encrypted', wa, 'wa-token'),
+        appSecretEncrypted: before.encrypt('whatsapp_accounts.app_secret_encrypted', wa, 'wa-secret'),
+        encryptionKeyVersion: before.activeVersion,
       } });
       await tx.googleCalendarAccount.create({ data: {
         id: google, tenantId: c.id, doctorProfileId: profile.id, googleEmail: 'g', calendarId: 'c',
         refreshTokenEncrypted: before.encrypt('google_calendar_accounts.refresh_token_encrypted', google, 'google-token'),
+        accessTokenEncrypted: before.encrypt('google_calendar_accounts.access_token_encrypted', google, 'google-access'),
+        encryptionKeyVersion: before.activeVersion,
+      } });
+      await tx.notificationProviderAccount.create({ data: {
+        id: np, tenantId: c.id, channel: 'SMS', providerType: 'http_sms', isEnabled: true,
+        credentialsEncrypted: before.encrypt('notification_provider_accounts.credentials_encrypted', np, JSON.stringify({ apiKey: 'sms-secret' })),
+        encryptionKeyVersion: before.activeVersion,
       } });
     });
 
     expect(await crypto.rotateDataKey(scopeOf(c))).toBe(2);
     expect((await c.admin.get(`/clinic/patients/${patient.id}`)).body.phone).toBe('+919876543210'); // old version still readable
-    expect(await crypto.reencrypt(scopeOf(c))).toBe(3);
+    expect(await crypto.reencrypt(scopeOf(c))).toBe(6);
     expect(await crypto.reencrypt(scopeOf(c))).toBe(0);
 
     const { rows: [row] } = await h.owner.query(
-      `SELECT p.phone_encrypted, w.access_token_encrypted, g.refresh_token_encrypted
-       FROM patients p JOIN whatsapp_accounts w USING (tenant_id) JOIN google_calendar_accounts g USING (tenant_id) WHERE tenant_id = $1`, [c.id]);
-    expect(Object.values(row).map((v) => TenantCipher.versionOf(v as Buffer))).toEqual([2, 2, 2]);
+      `SELECT p.phone_encrypted, w.access_token_encrypted, w.app_secret_encrypted, w.encryption_key_version AS w_key_version,
+              g.refresh_token_encrypted, g.access_token_encrypted AS g_access_encrypted, g.encryption_key_version,
+              n.credentials_encrypted AS np_credentials_encrypted, n.encryption_key_version AS np_key_version
+       FROM patients p JOIN whatsapp_accounts w USING (tenant_id) JOIN google_calendar_accounts g USING (tenant_id)
+       JOIN notification_provider_accounts n USING (tenant_id) WHERE tenant_id = $1`, [c.id]);
+    expect(row.encryption_key_version).toBe(2);
+    expect(row.w_key_version).toBe(2);
+    expect(row.np_key_version).toBe(2);
+    expect([row.phone_encrypted, row.access_token_encrypted, row.app_secret_encrypted, row.refresh_token_encrypted, row.g_access_encrypted, row.np_credentials_encrypted].map((v) => TenantCipher.versionOf(v as Buffer))).toEqual([2, 2, 2, 2, 2, 2]);
     const after = await crypto.forTenant(scopeOf(c));
     expect(after.decrypt('whatsapp_accounts.access_token_encrypted', wa, row.access_token_encrypted)).toBe('wa-token');
+    expect(after.decrypt('whatsapp_accounts.app_secret_encrypted', wa, row.app_secret_encrypted)).toBe('wa-secret');
     expect(after.decrypt('google_calendar_accounts.refresh_token_encrypted', google, row.refresh_token_encrypted)).toBe('google-token');
+    expect(after.decrypt('google_calendar_accounts.access_token_encrypted', google, row.g_access_encrypted)).toBe('google-access');
+    expect(JSON.parse(after.decrypt('notification_provider_accounts.credentials_encrypted', np, row.np_credentials_encrypted)).apiKey).toBe('sms-secret');
     expect((await c.admin.get('/clinic/patients?phone=9876543210')).body.total).toBe(1);
   });
 });

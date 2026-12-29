@@ -1,11 +1,15 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { useSearchParams } from 'react-router'
-import { Chip, Empty, Filter, Loaded, PageHeader, Pager, Panel } from '@/components/common'
+import { Chip, Empty, Filter, Loaded, PageHeader, Pager, Panel, StatusBadge } from '@/components/common'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import { api, query } from '@/lib/api'
+import { APPOINTMENT_STATUS_LABELS, APPOINTMENT_STATUS_TONES } from '@/lib/appointments'
+import { GOOGLE_STATUS_LABELS, matchesSyncFilter } from '@/lib/google-calendar'
 import {
   addDays, addMonths, BREAK_LABELS, DAY_LABELS, DAY_TONES, describeDay, formatDay, formatTime, formatTimes, minutesOf, todayIn, useDoctorNames, weekdayOf, WEEKDAYS,
 } from '@/lib/schedule'
@@ -18,8 +22,32 @@ import { branchesQuery } from './branches'
 type Mode = CalendarView | 'list'
 const VIEWS: Record<Mode, string> = { day: 'Day', week: 'Week', month: 'Month', list: 'List' }
 const PAGE_SIZES: Record<CalendarView, number> = { day: 50, week: 25, month: 50 }
-const APPOINTMENT_LABELS: Record<CalendarAppointment['status'], string> = { REQUESTED: 'Pending', CONFIRMED: 'Confirmed', COMPLETED: 'Completed', NO_SHOW: 'No-show' }
-const APPOINTMENT_TONES: Record<CalendarAppointment['status'], string> = { REQUESTED: 'bg-waiting', CONFIRMED: 'bg-primary', COMPLETED: 'bg-muted-foreground', NO_SHOW: 'bg-destructive' }
+const ACTIVE_CALENDAR_STATUSES = ['PENDING_APPROVAL', 'RESCHEDULE_REQUESTED', 'CONFIRMED', 'COMPLETED', 'NO_SHOW'] as const satisfies readonly CalendarAppointment['status'][]
+const CALENDAR_STATUSES = [...ACTIVE_CALENDAR_STATUSES, 'CANCELLED'] as const satisfies readonly CalendarAppointment['status'][]
+const FILTER_APPOINTMENT_LABELS: Record<string, string> = Object.fromEntries(
+  CALENDAR_STATUSES.map((s) => [s, APPOINTMENT_STATUS_LABELS[s]]),
+)
+const EVENT_TYPE_OPTIONS = {
+  APPOINTMENTS: 'Appointments',
+  EXTERNAL: 'External busy',
+  CONFLICTS: 'Conflicts',
+}
+const SYNC_STATUS_OPTIONS = {
+  CONNECTED: 'Connected',
+  ISSUE: 'Stale / Error',
+  DISCONNECTED: 'Not connected',
+}
+const CONFLICT_RING = 'ring-2 ring-destructive'
+const APPOINTMENT_TONES: Record<CalendarAppointment['status'], string> = {
+  PENDING_APPROVAL: 'bg-waiting',
+  RESCHEDULE_REQUESTED: 'bg-waiting ring-1 ring-inset ring-highlight-foreground/70',
+  CONFIRMED: 'bg-primary',
+  COMPLETED: 'bg-muted-foreground',
+  NO_SHOW: 'bg-destructive',
+  CANCELLED: 'border border-dashed border-muted-foreground bg-card',
+  REJECTED: 'bg-destructive',
+  EXPIRED: 'bg-away',
+}
 
 interface Selected { doctor: CalendarDoctor; day: CalendarDay }
 type OnSelect = (selected: Selected) => void
@@ -28,14 +56,24 @@ export function CalendarPage() {
   const clinic = useClinic()
   const clinicId = clinic.id
   const seesAll = clinic.can('doctor:read-all')
+  const cancelledToggleId = useId()
   // In the URL, so that a view can be bookmarked and Back works
   const [params, setParams] = useSearchParams()
   const mode = (Object.keys(VIEWS) as Mode[]).find((v) => v === params.get('view')) ?? 'week'
   const view: CalendarView = mode === 'list' ? 'week' : mode
-  const booking = (Object.keys(APPOINTMENT_LABELS) as CalendarAppointment['status'][]).find((s) => s === params.get('booking')) ?? ''
+  const booking = (Object.keys(APPOINTMENT_STATUS_LABELS) as CalendarAppointment['status'][]).find((s) => s === params.get('booking')) ?? ''
+  const includeCancelled = params.get('cancelled') === '1'
+  const fetchCancelled = includeCancelled || (mode === 'list' && booking === 'CANCELLED')
   const today = todayIn(clinic.timezone)
   const date = /^20\d\d-\d\d-\d\d$/.test(params.get('date') ?? '') ? params.get('date')! : today
-  const [doctorId, branchId, status, page] = [params.get('doctor') ?? '', params.get('branch') ?? '', params.get('status') ?? '', Number(params.get('page') ?? 1)]
+  const [doctorId, branchId, status, eventType, syncFilter, page] = [
+    params.get('doctor') ?? '',
+    params.get('branch') ?? '',
+    params.get('status') ?? '',
+    params.get('eventType') ?? '',
+    params.get('sync') ?? '',
+    Number(params.get('page') ?? 1),
+  ]
   const [selected, setSelected] = useState<Selected | null>(null)
   const names = useDoctorNames(clinicId, seesAll)
   const branches = useQuery(branchesQuery(clinicId))
@@ -49,8 +87,18 @@ export function CalendarPage() {
   const move = (n: number) => show({ date: view === 'month' ? addMonths(date, n) : addDays(date, view === 'week' ? 7 * n : n) })
 
   const calendar = useQuery({
-    queryKey: ['clinic', clinicId, 'calendar', view, date, doctorId, branchId, page], placeholderData: keepPreviousData,
-    queryFn: () => api<Calendar>(`/calendar/${view}${query({ date, doctorId, branchId, page, pageSize: PAGE_SIZES[view] })}`, { clinicId }),
+    queryKey: ['clinic', clinicId, 'calendar', view, date, doctorId, branchId, fetchCancelled, page], placeholderData: keepPreviousData,
+    queryFn: () => api<Calendar>(
+      `/calendar/${view}${query({
+        date,
+        doctorId,
+        branchId,
+        includeCancelled: fetchCancelled ? 'true' : undefined,
+        page,
+        pageSize: PAGE_SIZES[view],
+      })}`,
+      { clinicId },
+    ),
   })
 
   return (
@@ -72,31 +120,52 @@ export function CalendarPage() {
         {seesAll && <Filter label="Doctor" all="All doctors" options={names} value={doctorId} onChange={(v) => show({ doctor: v })} />}
         <Filter label="Branch" all="All branches" options={Object.fromEntries((branches.data ?? []).map((b) => [b.id, b.name]))} value={branchId} onChange={(v) => show({ branch: v })} />
         {mode === 'list'
-          ? <Filter label="Appointment status" all="Any status" options={APPOINTMENT_LABELS} value={booking} onChange={(v) => show({ booking: v })} />
+          ? <Filter label="Appointment status" all="Any status" options={FILTER_APPOINTMENT_LABELS} value={booking} onChange={(v) => show({ booking: v })} />
           : <Filter label="Availability" all="Any availability" options={DAY_LABELS} value={status} onChange={(v) => show({ status: v })} />}
+        <Filter label="Event type" all="All events" options={EVENT_TYPE_OPTIONS} value={eventType} onChange={(v) => show({ eventType: v })} />
+        <Filter label="Sync status" all="All sync states" options={SYNC_STATUS_OPTIONS} value={syncFilter} onChange={(v) => show({ sync: v })} />
+        <Label htmlFor={cancelledToggleId} className="flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border bg-card px-3 py-1.5 text-sm font-normal">
+          <Checkbox
+            id={cancelledToggleId}
+            checked={fetchCancelled}
+            onCheckedChange={(checked) => show({ cancelled: checked === true ? '1' : '', ...(!checked && booking === 'CANCELLED' ? { booking: '' } : {}) })}
+          />
+          <span>Cancelled</span>
+        </Label>
       </div>
       <Loaded query={calendar}>
         {(data) => {
           // A doctor stays if at least one day matches. shortcut: filters the loaded page, move it to the API if clinics page through 50 doctors
-          const doctors = data.doctors.items.filter((d) => mode === 'list' || !status || d.days.some((day) => day.status === status))
-          const views = { data, doctors, status: status as DayStatus | '', onSelect: setSelected }
+          const doctors = data.doctors.items.filter((d) => {
+            if (syncFilter && !matchesSyncFilter(d.googleSync?.status, syncFilter, d.googleSync?.isStale)) return false
+            if (eventType === 'EXTERNAL' && !d.days.some((day) => (day.externalBusyCount ?? day.externalBusy?.length ?? 0) > 0)) return false
+            if (eventType === 'CONFLICTS' && !d.days.some((day) => (day.conflictCount ?? day.conflicts?.length ?? 0) > 0)) return false
+            if (eventType === 'APPOINTMENTS' && !d.days.some((day) => day.appointmentCount > 0)) return false
+            return mode === 'list' || !status || d.days.some((day) => day.status === status)
+          })
+          const views = { data, doctors, status: status as DayStatus | '', eventType, onSelect: setSelected }
           return (
             <>
               <Panel title={titleOf(view, data)} className={cn(calendar.isPlaceholderData && 'opacity-60')}>
                 <Holidays data={data} />
                 {mode === 'list' ? <AppointmentList data={data} branchId={branchId} booking={booking} onSelect={setSelected} />
-                  : doctors.length === 0 ? <Empty>{status || branchId || doctorId ? 'No doctor matches these filters.' : 'No doctors yet.'}</Empty>
+                  : doctors.length === 0 ? <Empty>{status || branchId || doctorId || eventType || syncFilter ? 'No doctor matches these filters.' : 'No doctors yet.'}</Empty>
                   : view === 'month' ? <MonthView {...views} onDay={(day) => show({ view: 'day', date: day })} />
                     : view === 'week' && doctors.length > 1 ? <WeekTable {...views} />
                       : <Timeline {...views} />}
                 <Pager data={data.doctors} onPage={(p) => show({ page: String(p) })} />
               </Panel>
-              {mode !== 'list' && <Legend />}
+              {mode !== 'list' && <Legend includeCancelled={fetchCancelled} />}
             </>
           )
         }}
       </Loaded>
-      <DayDialog selected={selected} holidays={calendar.data?.holidays ?? []} onClose={() => setSelected(null)} />
+      <DayDialog
+        selected={selected}
+        holidays={calendar.data?.holidays ?? []}
+        includeCancelled={fetchCancelled}
+        onClose={() => setSelected(null)}
+      />
     </>
   )
 }
@@ -118,7 +187,7 @@ function Holidays({ data }: { data: Calendar }) {
   )
 }
 
-/** Without patient names: the calendar API leaves them out. shortcut: pages by doctor, needs an appointments API once a clinic has over 25 */
+/** Without patient details: the calendar API leaves them out. shortcut: pages by doctor, needs an appointments API once a clinic has over 25 */
 function AppointmentList({ data, branchId, booking, onSelect }: { data: Calendar; branchId: string; booking: CalendarAppointment['status'] | ''; onSelect: OnSelect }) {
   const days = (data.doctors.items[0]?.days ?? []).map(({ date }, i) => ({
     date,
@@ -133,10 +202,11 @@ function AppointmentList({ data, branchId, booking, onSelect }: { data: Calendar
       <ul className="divide-y">
         {rows.map(({ doctor, day, appointment: a }) => (
           <li key={a.id}>
-            <button type="button" onClick={() => onSelect({ doctor, day })} className={cn(cell, 'flex w-full cursor-pointer flex-wrap items-center gap-x-6 gap-y-1 px-5 py-3 text-left hover:bg-accent')}>
-              <span className="w-44 font-medium tabular-nums">{formatTimes(a)}</span>
+            <button type="button" onClick={() => onSelect({ doctor, day })} className={cn(cell, 'flex w-full cursor-pointer flex-wrap items-center gap-x-5 gap-y-1.5 px-5 py-3 text-left hover:bg-accent')}>
+              <span className="w-44 shrink-0 font-medium tabular-nums">{formatTimes(a)}</span>
+              <span className="font-mono text-xs text-muted-foreground tabular-nums">{a.appointmentNumber}</span>
               <span className="min-w-0 grow">{doctor.displayName}<BranchName id={a.branchId} /></span>
-              <span className="flex items-center gap-2"><span aria-hidden className={cn('size-3 rounded-full', APPOINTMENT_TONES[a.status])} />{APPOINTMENT_LABELS[a.status]}</span>
+              <StatusBadge tone={APPOINTMENT_STATUS_TONES[a.status]}>{APPOINTMENT_STATUS_LABELS[a.status]}</StatusBadge>
             </button>
           </li>
         ))}
@@ -151,15 +221,17 @@ function BranchName({ id }: { id: string }) {
   return name ? <span className="text-muted-foreground">, {name}</span> : null
 }
 
-interface ViewProps { data: Calendar; doctors: CalendarDoctor[]; status: DayStatus | ''; onSelect: OnSelect }
+interface ViewProps { data: Calendar; doctors: CalendarDoctor[]; status: DayStatus | ''; eventType: string; onSelect: OnSelect }
 const cell = 'outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset'
 const faded = (status: DayStatus | '', day: CalendarDay) => status !== '' && day.status !== status && 'opacity-35'
 
 /** One bar per row, all on the same hours: many doctors on one day, or the days of one doctor. */
-function Timeline({ data, doctors, status, onSelect }: ViewProps) {
+function Timeline({ data, doctors, status, eventType, onSelect }: ViewProps) {
   const rows = doctors.flatMap((doctor) => doctor.days.map((day) => ({ doctor, day })))
   const single = data.from !== data.to
-  const times = rows.flatMap(({ day }) => [...day.sessions, ...day.appointments])
+  const times = rows.flatMap(({ day }) => [...day.sessions, ...day.appointments, ...(day.externalBusy ?? [])])
+  const showAppointments = !eventType || eventType === 'APPOINTMENTS' || eventType === 'CONFLICTS'
+  const showExternal = !eventType || eventType === 'EXTERNAL' || eventType === 'CONFLICTS'
   const first = Math.floor(Math.min(...times.map((t) => minutesOf(t.start)), times.length ? Infinity : 540) / 60)
   const last = Math.ceil(Math.max(...times.map((t) => minutesOf(t.end)), times.length ? 0 : 1080) / 60)
   const share = (minutes: number) => ((Math.min(Math.max(minutes, first * 60), last * 60) - first * 60) / ((last - first) * 60)) * 100
@@ -197,7 +269,19 @@ function Timeline({ data, doctors, status, onSelect }: ViewProps) {
                   ))}
                   {day.sessions.flatMap((s) => s.breaks).map((b) => <span key={b.start} style={place(b)} className="stripes absolute inset-y-0" />)}
                   {day.leaves.map((l) => <span key={l.start} style={place(l)} className="absolute inset-y-0 bg-away" />)}
-                  {day.appointments.map((a) => <span key={a.id} style={place(a)} className={cn('absolute inset-y-1.5 rounded-sm border-r-2 border-card', APPOINTMENT_TONES[a.status])} />)}
+                  {showExternal && (day.externalBusy ?? []).map((b) => (
+                    <span key={b.id} style={place(b)} className="hatched absolute inset-y-1 rounded-sm border border-dashed border-foreground/45 opacity-90" />
+                  ))}
+                  {showAppointments && day.appointments.map((a) => {
+                    const hasConflict = (day.conflicts ?? []).some((c) => c.appointmentId === a.id && c.status === 'OPEN')
+                    return (
+                      <span
+                        key={a.id}
+                        style={place(a)}
+                        className={cn('absolute inset-y-1.5 rounded-sm border-r-2 border-card', APPOINTMENT_TONES[a.status], hasConflict && CONFLICT_RING)}
+                      />
+                    )
+                  })}
                 </span>
               </button>
             </li>
@@ -238,6 +322,8 @@ function WeekTable({ data, doctors, status, onSelect }: ViewProps) {
                       {day.status === 'WORKING' ? day.sessions.filter((s) => !s.holiday).map((s) => <span key={s.start}>{shortTimes(s)}</span>) : <span>{DAY_LABELS[day.status]}</span>}
                       {day.status === 'WORKING' && day.leaves.length > 0 && <span className="font-medium">Partly on leave</span>}
                       {day.appointmentCount > 0 && <span className="font-semibold">{day.appointmentCount} booked</span>}
+                      {(day.externalBusyCount ?? 0) > 0 && <span className="text-xs text-muted-foreground">{day.externalBusyCount} Google busy</span>}
+                      {(day.conflictCount ?? 0) > 0 && <span className="text-xs font-semibold text-destructive">{day.conflictCount} conflict{(day.conflictCount ?? 0) > 1 ? 's' : ''}</span>}
                     </span>
                   </button>
                 </td>
@@ -293,10 +379,13 @@ function MonthView({ data, doctors, status, onSelect, onDay }: ViewProps & { onD
   )
 }
 
-function Legend() {
+function Legend({ includeCancelled }: { includeCancelled: boolean }) {
+  const statuses = includeCancelled ? CALENDAR_STATUSES : ACTIVE_CALENDAR_STATUSES
   const items: [string, string][] = [
     ['bg-ok', 'Working hours'], ['stripes', 'Break'], ['bg-away', 'Leave'], ['bg-secondary', 'Holiday'], ['border-2 border-dashed border-primary', 'Changed day'],
-    ...(Object.keys(APPOINTMENT_LABELS) as CalendarAppointment['status'][]).map((s): [string, string] => [APPOINTMENT_TONES[s], APPOINTMENT_LABELS[s]]),
+    ['hatched border border-dashed border-foreground/45', 'External busy (Google)'],
+    ['ring-2 ring-destructive bg-alert', 'Calendar conflict'],
+    ...statuses.map((s): [string, string] => [APPOINTMENT_TONES[s], APPOINTMENT_STATUS_LABELS[s]]),
   ]
   return (
     <ul aria-label="Colours" className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm">
@@ -305,20 +394,47 @@ function Legend() {
   )
 }
 
-function DayDialog({ selected, holidays, onClose }: { selected: Selected | null; holidays: Calendar['holidays']; onClose: () => void }) {
+function DayDialog({
+  selected,
+  holidays,
+  includeCancelled,
+  onClose,
+}: {
+  selected: Selected | null
+  holidays: Calendar['holidays']
+  includeCancelled: boolean
+  onClose: () => void
+}) {
   return (
     <Dialog open={selected !== null} onOpenChange={(open) => { if (!open) onClose() }}>
-      {selected && <DialogContent className="max-h-[90svh] overflow-y-auto"><DayDetails {...selected} holidays={holidays.filter((h) => h.date === selected.day.date)} /></DialogContent>}
+      {selected && (
+        <DialogContent className="max-h-[90svh] overflow-y-auto">
+          <DayDetails
+            {...selected}
+            holidays={holidays.filter((h) => h.date === selected.day.date)}
+            includeCancelled={includeCancelled}
+          />
+        </DialogContent>
+      )}
     </Dialog>
   )
 }
 
-function DayDetails({ doctor, day, holidays }: Selected & { holidays: Calendar['holidays'] }) {
+function DayDetails({
+  doctor,
+  day,
+  holidays,
+  includeCancelled,
+}: Selected & { holidays: Calendar['holidays']; includeCancelled: boolean }) {
   const clinic = useClinic()
-  // The month has only numbers; this one day has the times
+  // The month has only numbers; this one day has the appointment numbers, times and statuses (never patient details)
   const full = useQuery({
-    queryKey: ['clinic', clinic.id, 'calendar', 'details', doctor.id, day.date], enabled: day.appointmentCount > 0 && day.appointments.length === 0,
-    queryFn: () => api<Calendar>(`/calendar/day${query({ date: day.date, doctorId: doctor.id })}`, { clinicId: clinic.id }),
+    queryKey: ['clinic', clinic.id, 'calendar', 'details', doctor.id, day.date, includeCancelled],
+    enabled: day.appointmentCount > 0 && day.appointments.length === 0,
+    queryFn: () => api<Calendar>(
+      `/calendar/day${query({ date: day.date, doctorId: doctor.id, includeCancelled: includeCancelled ? 'true' : undefined })}`,
+      { clinicId: clinic.id },
+    ),
   })
   const appointments = full.data?.doctors.items[0]?.days[0].appointments ?? day.appointments
   const list = (title: string, items: string[]) => items.length > 0 && (
@@ -337,7 +453,60 @@ function DayDetails({ doctor, day, holidays }: Selected & { holidays: Calendar['
         {list('Working hours', day.sessions.map((s) => `${formatTimes(s)}, ${s.branch.name}${s.holiday ? ` (closed: ${s.holiday})` : ''}`))}
         {list('Breaks', day.sessions.flatMap((s) => s.breaks).map((b) => `${formatTimes(b)}, ${b.label || BREAK_LABELS[b.kind]}`))}
         {list('Leave', day.leaves.map((l) => (l.start === '00:00' && l.end === '24:00' ? 'All day' : formatTimes(l))))}
-        {full.isError ? <p role="alert">{full.error.message}</p> : list('Appointments', appointments.map((a) => `${formatTimes(a)}, ${APPOINTMENT_LABELS[a.status]}`))}
+        {doctor.googleSync && doctor.googleSync.status !== 'NOT_CONNECTED' && (
+          <p className="text-xs text-muted-foreground">
+            Google Calendar: <span className="font-medium text-foreground">{GOOGLE_STATUS_LABELS[doctor.googleSync.status]}</span>
+            {doctor.googleSync.warning && <span className="block text-destructive">{doctor.googleSync.warning}</span>}
+          </p>
+        )}
+        {(day.externalBusy?.length ?? 0) > 0 && (
+          <section>
+            <h3 className="mb-1.5 font-semibold">External busy (Google Calendar)</h3>
+            <ul className="divide-y rounded-lg border">
+              {day.externalBusy!.map((b) => (
+                <li key={b.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
+                  <span className="font-medium tabular-nums">{b.isAllDay ? 'All day' : formatTimes(b)}</span>
+                  <span className="text-muted-foreground break-words">{b.label}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+        {(day.conflicts?.length ?? 0) > 0 && (
+          <section>
+            <h3 className="mb-1.5 font-semibold text-destructive">Open calendar conflicts</h3>
+            <ul className="divide-y rounded-lg border border-destructive/40 bg-alert/30">
+              {day.conflicts!.map((c) => (
+                <li key={c.id} className="px-3 py-2 text-sm">
+                  <span className="font-medium text-alert-foreground">Overlap with external Google busy event</span>
+                  {c.externalStart && c.externalEnd && (
+                    <span className="block text-xs text-muted-foreground tabular-nums">{formatTimes({ start: c.externalStart, end: c.externalEnd })}</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+        {full.isError ? (
+          <p role="alert">{full.error.message}</p>
+        ) : appointments.length > 0 && (
+          <section>
+            <h3 className="mb-1.5 font-semibold">Appointments</h3>
+            <ul className="divide-y rounded-lg border">
+              {appointments.map((a) => (
+                <li key={a.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
+                  <span className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                    <span className="font-medium tabular-nums">{formatTimes(a)}</span>
+                    <span className="font-mono text-xs text-muted-foreground tabular-nums">{a.appointmentNumber}</span>
+                  </span>
+                  <StatusBadge tone={APPOINTMENT_STATUS_TONES[a.status]}>
+                    {APPOINTMENT_STATUS_LABELS[a.status]}
+                  </StatusBadge>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
         {full.isLoading && <p role="status">Loading appointments…</p>}
       </div>
     </>

@@ -1,10 +1,20 @@
 import { createTransport } from 'nodemailer';
 
-export interface MailMessage { to: string; subject: string; text: string }
+export interface MailMessage {
+  to: string;
+  subject: string;
+  text: string;
+  html?: string;
+}
+
+export interface MailSendResult {
+  messageId?: string;
+}
 
 /** Adapter boundary: another provider needs one more class and one more case in the module. */
 export interface MailTransport {
   send(message: MailMessage): Promise<void>;
+  sendWithResult?(message: MailMessage): Promise<MailSendResult>;
 }
 export const MAIL_TRANSPORT = Symbol('MAIL_TRANSPORT');
 
@@ -29,6 +39,11 @@ export class SmtpTransport implements MailTransport {
   }
 
   async send(message: MailMessage): Promise<void> {
-    await this.smtp.sendMail({ ...message, from: this.settings.from });
+    await this.sendWithResult(message);
+  }
+
+  async sendWithResult(message: MailMessage): Promise<MailSendResult> {
+    const info = await this.smtp.sendMail({ ...message, from: this.settings.from });
+    return { messageId: typeof info.messageId === 'string' ? info.messageId : undefined };
   }
 }

@@ -104,6 +104,63 @@ export class Env {
 
   @IfSet() @Matches(/^http:\/\//)
   SMTP_PROXY?: string;
+
+  // Google Calendar OAuth 2.0 & two-way sync (docs/GOOGLE-OAUTH-ARCHITECTURE.md).
+  @IsIn(['true', 'false'])
+  GOOGLE_INTEGRATION_ENABLED: 'true' | 'false' = 'false';
+
+  @ValidateIf((e: Env) => e.GOOGLE_INTEGRATION_ENABLED === 'true') @IsString() @MinLength(1)
+  GOOGLE_CLIENT_ID?: string;
+
+  @ValidateIf((e: Env) => e.GOOGLE_INTEGRATION_ENABLED === 'true') @IsString() @MinLength(1)
+  GOOGLE_CLIENT_SECRET?: string;
+
+  @ValidateIf((e: Env) => e.GOOGLE_INTEGRATION_ENABLED === 'true')
+  @IsUrl({ require_tld: false, require_protocol: true })
+  GOOGLE_REDIRECT_URI?: string;
+
+  /** Public HTTPS origin for push webhooks (e.g. https://clinic.example.com). Optional on local dev. */
+  @IfSet() @IsUrl({ require_tld: false, require_protocol: true })
+  GOOGLE_WEBHOOK_BASE_URL?: string;
+
+  /** Endpoint overrides for isolated automated tests only; locked to Google hosts in production. */
+  @IfSet() @IsUrl({ require_tld: false, require_protocol: true })
+  GOOGLE_OAUTH_BASE_URL = 'https://oauth2.googleapis.com';
+
+  @IfSet() @IsUrl({ require_tld: false, require_protocol: true })
+  GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
+
+  @IfSet() @IsUrl({ require_tld: false, require_protocol: true })
+  GOOGLE_API_BASE_URL = 'https://www.googleapis.com';
+
+  @Type(() => Number) @IsInt() @Min(30) @Max(86400)
+  GOOGLE_SYNC_INTERVAL_SECONDS = 300;
+
+  @Type(() => Number) @IsInt() @Min(5) @Max(1440)
+  GOOGLE_STALE_SYNC_MINUTES = 30;
+
+  // WhatsApp Business Cloud API (Meta Graph API). Override only for isolated tests.
+  @IfSet() @IsUrl({ require_tld: false, require_protocol: true })
+  WHATSAPP_GRAPH_BASE_URL = 'https://graph.facebook.com';
+
+  // Phase 6: Notifications, Reminders & SMS Gateway (optional platform defaults).
+  @Type(() => Number) @IsInt() @Min(5) @Max(3600)
+  NOTIFICATION_WORKER_INTERVAL_SECONDS = 30;
+
+  @IsIn(['none', 'http'])
+  SMS_PROVIDER: 'none' | 'http' = 'none';
+
+  @IfSet() @IsUrl({ require_tld: false, require_protocol: true })
+  SMS_API_URL?: string;
+
+  @IsOptional() @IsString()
+  SMS_API_KEY?: string;
+
+  @IsOptional() @IsString()
+  SMS_SENDER_ID?: string;
+
+  @IsOptional() @IsString()
+  SMS_DLT_ENTITY_ID?: string;
 }
 
 export function validateEnv(raw: Record<string, unknown>): Env {
@@ -118,6 +175,29 @@ export function validateEnv(raw: Record<string, unknown>): Env {
   }
   if (env.NODE_ENV === 'production' && env.KMS_PROVIDER === 'local' && env.ALLOW_LOCAL_KMS !== 'true') {
     throw new Error('Invalid environment configuration:\n  KMS_PROVIDER: use aws in production, or set ALLOW_LOCAL_KMS=true to accept a master key in the environment');
+  }
+  if (env.NODE_ENV === 'production') {
+    if (env.GOOGLE_OAUTH_BASE_URL !== 'https://oauth2.googleapis.com') {
+      throw new Error('Invalid environment configuration:\n  GOOGLE_OAUTH_BASE_URL: override is not allowed in production');
+    }
+    if (env.GOOGLE_AUTH_URL !== 'https://accounts.google.com/o/oauth2/v2/auth') {
+      throw new Error('Invalid environment configuration:\n  GOOGLE_AUTH_URL: override is not allowed in production');
+    }
+    if (env.GOOGLE_API_BASE_URL !== 'https://www.googleapis.com') {
+      throw new Error('Invalid environment configuration:\n  GOOGLE_API_BASE_URL: override is not allowed in production');
+    }
+    if (env.GOOGLE_INTEGRATION_ENABLED === 'true' && env.GOOGLE_REDIRECT_URI && !env.GOOGLE_REDIRECT_URI.startsWith('https://')) {
+      throw new Error('Invalid environment configuration:\n  GOOGLE_REDIRECT_URI: must use https:// in production');
+    }
+    if (env.GOOGLE_WEBHOOK_BASE_URL && !env.GOOGLE_WEBHOOK_BASE_URL.startsWith('https://')) {
+      throw new Error('Invalid environment configuration:\n  GOOGLE_WEBHOOK_BASE_URL: must use https:// in production');
+    }
+    if (env.WHATSAPP_GRAPH_BASE_URL !== 'https://graph.facebook.com') {
+      throw new Error('Invalid environment configuration:\n  WHATSAPP_GRAPH_BASE_URL: override is not allowed in production');
+    }
+    if (env.SMS_API_URL && !env.SMS_API_URL.startsWith('https://')) {
+      throw new Error('Invalid environment configuration:\n  SMS_API_URL: must use https:// in production');
+    }
   }
   return env;
 }

@@ -21,6 +21,8 @@ export const DoctorIcon = icon(<><circle cx="12" cy="7.6" r="3.9" fill={fill} />
 export const StaffIcon = icon(<><path d="M15.6 5.2a3 3 0 0 1 .4 5.9M17 14c2.5.5 4 2.5 4.2 5.5" /><circle cx="9" cy="8" r="3.6" fill={fill} /><path d="M2.5 19.800c.5-4.2 2.7-6.2 6.5-6.200s6 2 6.5 6.200Z" fill={fill} /><path d="M10 17h2.6" stroke={accent} strokeWidth="2" /></>)
 export const PatientIcon = icon(<><circle cx="12" cy="7.4" r="3.7" fill={fill} /><path d="M4.5 20.500c.5-4.7 3.1-7 7.5-7s7 2.3 7.5 7Z" fill={fill} /><path d="M7.8 17.600h2l1-1.8 1.5 3.2 1-1.400h2.8" stroke={accent} /></>)
 export const CalendarIcon = icon(<><rect x="3.5" y="5" width="17" height="15.5" rx="2.5" fill={fill} /><path d="M3.5 9.800h17M8 3v3.500M16 3v3.5" /><path d="M12 12.500v5M9.5 15h5" stroke={accent} strokeWidth="2" /></>)
+export const AppointmentsIcon = icon(<><rect x="4" y="4.5" width="16" height="16" rx="2.5" fill={fill} /><path d="M4 9.5h16M8.5 3v3M15.5 3v3" /><path d="M8.5 14h7M8.5 17.5h4.5" stroke={accent} strokeWidth="2" /></>)
+export const ApprovalsIcon = icon(<><circle cx="12" cy="12" r="8.5" fill={fill} /><path d="m8.8 12.2 2.2 2.2 4.4-4.6" stroke={accent} strokeWidth="2" /></>)
 export const ScheduleIcon = icon(<><circle cx="12" cy="12" r="8.5" fill={fill} /><path d="M12 7v5l3.5 2" stroke={accent} strokeWidth="2" /></>)
 export const LeaveIcon = icon(<><path d="M7.2 16a4.8 4.8 0 0 1 9.6 0Z" fill={fill} /><path d="M3 16h18M6 20h12" /><path d="M12 5v2.500M5.3 8.300l1.7 1.600M18.7 8.3 17 9.9" stroke={accent} strokeWidth="2" /></>)
 export const HolidayIcon = icon(<><path d="M5.5 21V3.5" /><path d="M5.5 4.500h13l-3 4 3 4h-13Z" fill={fill} /><path d="M9 8.500h3" stroke={accent} strokeWidth="2" /></>)

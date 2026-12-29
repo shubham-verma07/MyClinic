@@ -55,9 +55,10 @@ export const at = (date: string, time: string) => new Date(`${date}T${time}:00+0
 /** Phase 3 will create appointments; until then a row stands in for one. */
 export async function book(s: Setup, date: string, start: string, end: string, status = 'CONFIRMED') {
   const [patient, id] = [randomUUID(), randomUUID()];
+  const number = `FIX-${date.replaceAll('-', '')}-${id.slice(0, 6).toUpperCase()}`;
   await h.owner.query(`INSERT INTO patients (id, tenant_id, full_name) VALUES ($1, $2, 'Secret Patient')`, [patient, s.clinic.id]);
-  await h.owner.query(`INSERT INTO appointments (id, tenant_id, branch_id, doctor_profile_id, patient_id, status, starts_at, ends_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-    [id, s.clinic.id, s.main, s.doctor.id, patient, status, at(date, start), at(date, end)]);
+  await h.owner.query(`INSERT INTO appointments (id, tenant_id, branch_id, doctor_profile_id, patient_id, appointment_number, status, starts_at, ends_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+    [id, s.clinic.id, s.main, s.doctor.id, patient, number, status, at(date, start), at(date, end)]);
   return id;
 }
 export const receptionist = async (s: Setup, managesSchedules = false) => {

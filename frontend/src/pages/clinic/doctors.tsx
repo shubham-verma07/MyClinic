@@ -1,8 +1,9 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useSearchParams } from 'react-router'
-import { useForm } from 'react-hook-form'
+import { useFieldArray, useForm } from 'react-hook-form'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
 import { z } from 'zod'
@@ -80,7 +81,7 @@ export function DoctorsPage() {
         </Loaded>
       </Panel>
       <Dialog open={open !== null} onOpenChange={(isOpen) => { if (!isOpen) setOpen(null) }}>
-        <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-xl">
+        <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-2xl">
           {open === 'doctor' && <DoctorForm clinicId={clinicId} doctor={null} onDone={(_, link) => { setOpen(null); setIssued(link); void scheduleChanged(clinicId) }} />}
           {open === 'rules' && <RulesDialog clinicId={clinicId} onDone={() => setOpen(null)} />}
         </DialogContent>
@@ -91,10 +92,50 @@ export function DoctorsPage() {
 }
 
 const SELF_SERVICE = { APPROVAL: 'Doctors ask, an admin decides', DIRECT: 'Doctors decide themselves', NONE: 'Only admins, doctors cannot ask' }
+const RESCHEDULE_POLICY = {
+  APPROVAL: 'Needs approval before moving',
+  DIRECT: 'Moves immediately without approval',
+  NONE: 'Only admins can reschedule',
+}
 const SELF = ['APPROVAL', 'DIRECT', 'NONE'] as const
+
+const wholeNumberInRange = (min: number, max: number, unit: string) =>
+  z.string()
+    .regex(/^\d+$/, `Enter whole ${unit}.`)
+    .refine((v) => Number(v) >= min && Number(v) <= max, `Enter ${min} to ${max} ${unit}.`)
+
+const appointmentTypeSchema = z.object({
+  code: z.string()
+    .trim()
+    .min(1, 'Enter a code.')
+    .max(60, 'Use at most 60 characters.')
+    .regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/, 'Use letters, digits, hyphens or underscores.'),
+  label: z.string().trim().min(1, 'Enter a label.').max(100, 'Use at most 100 characters.'),
+  durationMinutes: wholeNumberInRange(5, 240, 'minutes'),
+})
+
 const rulesSchema = z.object({
-  doctorSchedule: z.enum(SELF), doctorLeave: z.enum(SELF), halfDayTime: z.string().regex(/^\d\d:\d\d$/, 'Enter a time.').refine((v) => v !== '00:00', 'Choose a time during the day.'),
+  doctorSchedule: z.enum(SELF),
+  doctorLeave: z.enum(SELF),
+  halfDayTime: z.string().regex(/^\d\d:\d\d$/, 'Enter a time.').refine((v) => v !== '00:00', 'Choose a time during the day.'),
   allowDuplicateRegistration: z.boolean(),
+  approvalExpiryMinutes: wholeNumberInRange(5, 1440, 'minutes'),
+  reschedulePolicy: z.enum(SELF),
+  maxReschedulesPerAppointment: wholeNumberInRange(0, 20, 'times'),
+  patientCancelCutoffMinutes: wholeNumberInRange(0, 10080, 'minutes'),
+  requireApprovalForStaff: z.boolean(),
+  requireApprovalForExternal: z.boolean(),
+  appointmentTypes: z.array(appointmentTypeSchema).max(50, 'At most 50 appointment types.').superRefine((items, ctx) => {
+    const seen = new Set<string>()
+    items.forEach((item, index) => {
+      const normalized = item.code.trim().toLowerCase()
+      if (!normalized) return
+      if (seen.has(normalized)) {
+        ctx.addIssue({ code: 'custom', path: [index, 'code'], message: 'Code must be unique.' })
+      }
+      seen.add(normalized)
+    })
+  }),
 })
 
 export function RulesDialog({ clinicId, onDone }: { clinicId: string; onDone: () => void }) {
@@ -111,8 +152,46 @@ export function RulesDialog({ clinicId, onDone }: { clinicId: string; onDone: ()
 }
 
 function RulesForm({ clinicId, rules, onDone }: { clinicId: string; rules: SchedulingRules; onDone: () => void }) {
-  const form = useForm({ resolver: zodResolver(rulesSchema), defaultValues: rules })
-  const submit = form.handleSubmit(async (body) => {
+  const form = useForm({
+    resolver: zodResolver(rulesSchema),
+    defaultValues: {
+      doctorSchedule: rules.doctorSchedule,
+      doctorLeave: rules.doctorLeave,
+      halfDayTime: rules.halfDayTime,
+      allowDuplicateRegistration: rules.allowDuplicateRegistration,
+      approvalExpiryMinutes: String(rules.approvalExpiryMinutes ?? 15),
+      reschedulePolicy: rules.reschedulePolicy ?? 'APPROVAL',
+      maxReschedulesPerAppointment: String(rules.maxReschedulesPerAppointment ?? 3),
+      patientCancelCutoffMinutes: String(rules.patientCancelCutoffMinutes ?? 60),
+      requireApprovalForStaff: rules.requireApprovalForStaff ?? true,
+      requireApprovalForExternal: rules.requireApprovalForExternal ?? true,
+      appointmentTypes: (rules.appointmentTypes ?? []).map((t) => ({
+        code: t.code,
+        label: t.label,
+        durationMinutes: String(t.durationMinutes),
+      })),
+    },
+  })
+  const types = useFieldArray({ control: form.control, name: 'appointmentTypes' })
+
+  const submit = form.handleSubmit(async (v) => {
+    const body = {
+      doctorSchedule: v.doctorSchedule,
+      doctorLeave: v.doctorLeave,
+      halfDayTime: v.halfDayTime,
+      allowDuplicateRegistration: v.allowDuplicateRegistration,
+      approvalExpiryMinutes: Number(v.approvalExpiryMinutes),
+      reschedulePolicy: v.reschedulePolicy,
+      maxReschedulesPerAppointment: Number(v.maxReschedulesPerAppointment),
+      patientCancelCutoffMinutes: Number(v.patientCancelCutoffMinutes),
+      requireApprovalForStaff: v.requireApprovalForStaff,
+      requireApprovalForExternal: v.requireApprovalForExternal,
+      appointmentTypes: v.appointmentTypes.map((t) => ({
+        code: t.code.trim(),
+        label: t.label.trim(),
+        durationMinutes: Number(t.durationMinutes),
+      })),
+    }
     try {
       await api('/scheduling-settings', { method: 'PATCH', clinicId, body })
       await scheduleChanged(clinicId)
@@ -121,12 +200,65 @@ function RulesForm({ clinicId, rules, onDone }: { clinicId: string; rules: Sched
     } catch (error) { showApiError(form, error) }
   })
   return (
-    <form onSubmit={submit} noValidate className="grid gap-4">
+    <form onSubmit={submit} noValidate className="grid gap-5">
       <FormError form={form} />
-      <SelectField form={form} name="doctorSchedule" label="Working hours" options={SELF_SERVICE} />
-      <SelectField form={form} name="doctorLeave" label="Leave" options={SELF_SERVICE} />
-      <TextField form={form} name="halfDayTime" label="Half a day ends at" type="time" hint="The second half starts then. Existing leave keeps its times." />
-      <CheckboxField form={form} name="allowDuplicateRegistration" label="Two doctors may have the same registration number" />
+      <div className="grid gap-4 sm:grid-cols-2">
+        <SelectField form={form} name="doctorSchedule" label="Working hours" options={SELF_SERVICE} />
+        <SelectField form={form} name="doctorLeave" label="Leave" options={SELF_SERVICE} />
+        <TextField form={form} name="halfDayTime" label="Half a day ends at" type="time" hint="The second half starts then. Existing leave keeps its times." />
+        <div className="self-end">
+          <CheckboxField form={form} name="allowDuplicateRegistration" label="Two doctors may have the same registration number" />
+        </div>
+      </div>
+
+      <fieldset className="grid gap-4 border-t pt-4">
+        <legend className="pr-2 font-heading text-base font-semibold">Appointment booking</legend>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <TextField form={form} name="approvalExpiryMinutes" label="Approval expires after (minutes)" inputMode="numeric" hint="5 to 1440 minutes." />
+          <SelectField form={form} name="reschedulePolicy" label="Reschedule policy" options={RESCHEDULE_POLICY} />
+          <TextField form={form} name="maxReschedulesPerAppointment" label="Max reschedules per appointment" inputMode="numeric" hint="0 to 20 times." />
+          <TextField form={form} name="patientCancelCutoffMinutes" label="Patient cancel cutoff (minutes)" inputMode="numeric" hint="Before start time (0 to 10080)." />
+        </div>
+        <div className="grid gap-1">
+          <CheckboxField form={form} name="requireApprovalForStaff" label="Staff-booked appointments wait for approval" />
+          <CheckboxField form={form} name="requireApprovalForExternal" label="External bookings (WhatsApp, online) wait for approval" />
+        </div>
+      </fieldset>
+
+      <fieldset className="grid gap-3 border-t pt-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <legend className="font-heading text-base font-semibold">Appointment types</legend>
+          <Button
+            type="button" variant="outline" size="sm"
+            disabled={types.fields.length >= 50}
+            onClick={() => types.append({ code: '', label: '', durationMinutes: '15' })}
+          >
+            <Plus className="size-4" />Add type
+          </Button>
+        </div>
+        {types.fields.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No custom appointment types yet. Bookings use the doctor&apos;s default duration.</p>
+        ) : (
+          <div className="grid gap-3">
+            {types.fields.map((field, index) => (
+              <div key={field.id} className="grid items-start gap-2 rounded-lg border bg-muted/40 p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_7rem_auto]">
+                <TextField form={form} name={`appointmentTypes.${index}.code`} label="Code" placeholder="CONSULT" autoComplete="off" />
+                <TextField form={form} name={`appointmentTypes.${index}.label`} label="Label" placeholder="Consultation" autoComplete="off" />
+                <TextField form={form} name={`appointmentTypes.${index}.durationMinutes`} label="Minutes" inputMode="numeric" autoComplete="off" />
+                <Button
+                  type="button" variant="ghost" size="icon"
+                  className="mt-6 text-muted-foreground hover:text-destructive"
+                  aria-label={`Remove appointment type ${index + 1}`}
+                  onClick={() => types.remove(index)}
+                >
+                  <Trash2 className="size-4" />
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+      </fieldset>
+
       <DialogFooter><SubmitButton form={form} busy="Saving…">Save rules</SubmitButton></DialogFooter>
     </form>
   )

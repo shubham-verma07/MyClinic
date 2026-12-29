@@ -46,6 +46,7 @@ model Clinic {
   id          String       @id @default(uuid(7)) @db.Uuid
   name        String       @db.VarChar(160)
   slug        String       @unique @db.VarChar(63)
+  code        String       @unique @db.VarChar(10)
   status      ClinicStatus @default(ACTIVE)
   timezone    String       @default("Asia/Kolkata") @db.VarChar(64)
   email       String?      @db.VarChar(254)
@@ -59,19 +60,30 @@ model Clinic {
   createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt   DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  branches           Branch[]
-  memberships        Membership[]
-  auditLogs          AuditLog[]
-  patients           Patient[]
-  whatsappAccounts   WhatsappAccount[]
-  notificationJobs   NotificationJob[]
-  subscriptions      Subscription[]
-  dataKeys           TenantDataKey[]
-  integrationSecrets IntegrationSecret[]
-  privacyNotices     PrivacyNotice[]
-  retentionPolicy    RetentionPolicy?
-  holidays           ClinicHoliday[]
-  schedulingSettings SchedulingSettings?
+  branches             Branch[]
+  memberships          Membership[]
+  auditLogs            AuditLog[]
+  patients             Patient[]
+  whatsappAccounts     WhatsappAccount[]
+  notificationJobs     NotificationJob[]
+  subscriptions        Subscription[]
+  dataKeys             TenantDataKey[]
+  integrationSecrets   IntegrationSecret[]
+  privacyNotices       PrivacyNotice[]
+  retentionPolicy      RetentionPolicy?
+  holidays             ClinicHoliday[]
+  schedulingSettings   SchedulingSettings?
+  appointmentSequences         AppointmentSequence[]
+  idempotencyRecords           IdempotencyRecord[]
+  notifications                Notification[]
+  notificationPreferences      NotificationPreference[]
+  notificationTemplates        NotificationTemplate[]
+  notificationRules            NotificationRule[]
+  notificationDeliveries       NotificationDelivery[]
+  appointmentReminders         AppointmentReminder[]
+  notificationProviderAccounts NotificationProviderAccount[]
+  notificationWebhookEvents    NotificationWebhookEvent[]
+  notificationSuppressions     NotificationSuppression[]
 
   @@index([status])
   @@map("clinics")
@@ -90,12 +102,14 @@ model Branch {
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  clinic           Clinic                  @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  staff            MembershipBranch[]
-  appointments     Appointment[]
-  scheduleSessions DoctorScheduleSession[]
-  holidays         ClinicHoliday[]
-  holds            AppointmentHold[]
+  clinic             Clinic                         @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  staff              MembershipBranch[]
+  appointments       Appointment[]
+  scheduleSessions   DoctorScheduleSession[]
+  holidays           ClinicHoliday[]
+  holds              AppointmentHold[]
+  reschedulePrevious AppointmentRescheduleRequest[] @relation("ReschedulePreviousBranch")
+  rescheduleProposed AppointmentRescheduleRequest[] @relation("RescheduleProposedBranch")
 
   @@unique([tenantId, id])
   @@unique([tenantId, name])
@@ -202,7 +216,9 @@ model Membership {
   phone            String?          @db.VarChar(20)
   roles            ClinicRole[]
   /// Extra right for this person, meant for receptionists: change doctors' schedules.
-  managesSchedules Boolean          @default(false) @map("manages_schedules")
+  managesSchedules     Boolean          @default(false) @map("manages_schedules")
+  /// Extra right for this person, meant for receptionists: approve/reject appointments.
+  approvesAppointments Boolean          @default(false) @map("approves_appointments")
   status           MembershipStatus @default(INVITED)
   joinedAt         DateTime?        @map("joined_at") @db.Timestamptz(3)
   createdAt        DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -252,8 +268,17 @@ model DoctorProfile {
   updatedAt           DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   membership     Membership             @relation(fields: [tenantId, membershipId], references: [tenantId, id], onDelete: Cascade)
-  googleCalendar GoogleCalendarAccount?
-  appointments   Appointment[]
+  googleCalendar          GoogleCalendarAccount?
+  calendarSelections      GoogleCalendarSelection[]
+  calendarEvents          CalendarEvent[]
+  externalCalendarEvents  ExternalCalendarEvent[]
+  externalBusyPeriods     ExternalCalendarBusyPeriod[]
+  calendarSyncStates      CalendarSyncState[]
+  calendarWatchChannels   CalendarWatchChannel[]
+  calendarSyncJobs        CalendarSyncJob[]
+  calendarConflicts       CalendarConflict[]
+  calendarSyncLogs        CalendarSyncLog[]
+  appointments            Appointment[]
   photo          DoctorPhoto?
   schedules      DoctorSchedule[]
   leaves         DoctorLeave[]
@@ -295,18 +320,108 @@ model AuditLog {
 
 enum IntegrationStatus {
   PENDING
+  CONNECTING
   CONNECTED
+  SYNCING
+  AUTH_EXPIRED
+  PERMISSION_REVOKED
   ERROR
   DISCONNECTED
 }
 
+enum CalendarEventPrivacy {
+  REFERENCE_ONLY
+  INCLUDE_TYPE
+  INCLUDE_PATIENT_FIRST_NAME
+}
+
+enum CalendarCancelPolicy {
+  DELETE
+  MARK_CANCELLED
+}
+
+enum CalendarUnavailablePolicy {
+  WARN
+  BLOCK
+}
+
+enum CalendarSyncDirection {
+  OUTBOUND
+  INBOUND
+  FULL
+  WATCH_RENEW
+  TOKEN_REFRESH
+}
+
+enum CalendarSyncStatus {
+  PENDING
+  SYNCED
+  CONFLICT
+  FAILED
+  DELETED
+}
+
+enum CalendarJobType {
+  EVENT_CREATE
+  EVENT_UPDATE
+  EVENT_CANCEL
+  EXTERNAL_SYNC
+  FULL_RECONCILE
+  WATCH_RENEW
+  TOKEN_REFRESH
+  CONFLICT_DETECT
+}
+
+enum CalendarJobStatus {
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+  DEAD
+}
+
+enum CalendarConflictStatus {
+  OPEN
+  RESOLVED
+  DISMISSED
+}
+
+enum CalendarConflictKind {
+  EXTERNAL_EVENT_OVERLAP
+  EXTERNAL_EVENT_MOVED
+  SYNC_FAILURE
+}
+
 enum AppointmentStatus {
-  REQUESTED
+  PENDING_APPROVAL
   CONFIRMED
   REJECTED
+  RESCHEDULE_REQUESTED
   CANCELLED
   COMPLETED
   NO_SHOW
+  EXPIRED
+}
+
+enum AppointmentSource {
+  ADMIN
+  RECEPTIONIST
+  INTERNAL_API
+  WHATSAPP
+  ONLINE
+}
+
+enum HoldKind {
+  CHECKOUT
+  APPROVAL
+  RESCHEDULE
+}
+
+enum PatientGender {
+  FEMALE
+  MALE
+  OTHER
+  PREFER_NOT_TO_SAY
 }
 
 enum NotificationStatus {
@@ -314,6 +429,8 @@ enum NotificationStatus {
   PROCESSING
   SENT
   FAILED
+  DEAD
+  SKIPPED
 }
 
 enum SubscriptionStatus {
@@ -323,53 +440,116 @@ enum SubscriptionStatus {
   CANCELLED
 }
 
+enum WhatsappDirection {
+  INBOUND
+  OUTBOUND
+}
+
+enum WhatsappMessageType {
+  TEMPLATE
+  TEXT
+  INTERACTIVE
+  SYSTEM
+}
+
+enum WhatsappMessageStatus {
+  QUEUED
+  SENT
+  DELIVERED
+  READ
+  FAILED
+  SKIPPED_NO_CONSENT
+}
+
 model Patient {
-  id             String    @id @default(uuid(7)) @db.Uuid
-  tenantId       String    @map("tenant_id") @db.Uuid
-  fullName       String    @map("full_name") @db.VarChar(160)
+  id             String         @id @default(uuid(7)) @db.Uuid
+  tenantId       String         @map("tenant_id") @db.Uuid
+  fullName       String         @map("full_name") @db.VarChar(160)
   /// AES-256-GCM, see src/crypto. Never select this into an API response undecrypted.
-  phoneEncrypted Bytes?    @map("phone_encrypted")
+  phoneEncrypted Bytes?         @map("phone_encrypted")
   /// Keyed hash of the normalized number: allows exact lookup without storing it readable.
-  phoneIndex     String?   @map("phone_index") @db.Char(64)
+  phoneIndex     String?        @map("phone_index") @db.Char(64)
+  /// Always stored lower-case (enforced by a CHECK constraint).
+  email          String?        @db.VarChar(254)
+  dateOfBirth    DateTime?      @map("date_of_birth") @db.Date
+  gender         PatientGender?
+  addressLine    String?        @map("address_line") @db.VarChar(255)
+  city           String?        @db.VarChar(100)
+  state          String?        @db.VarChar(100)
+  postalCode     String?        @map("postal_code") @db.VarChar(12)
   /// A minor's consent has to come from a parent or guardian.
-  isMinor        Boolean   @default(false) @map("is_minor")
-  erasedAt       DateTime? @map("erased_at") @db.Timestamptz(3)
-  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  isMinor        Boolean        @default(false) @map("is_minor")
+  isActive       Boolean        @default(true) @map("is_active")
+  mergedIntoId   String?        @map("merged_into_id") @db.Uuid
+  erasedAt       DateTime?      @map("erased_at") @db.Timestamptz(3)
+  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   clinic          Clinic             @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  mergedInto      Patient?           @relation("PatientMerge", fields: [tenantId, mergedIntoId], references: [tenantId, id], onDelete: Restrict)
+  mergedFrom      Patient[]          @relation("PatientMerge")
   appointments    Appointment[]
   consents        ConsentRecord[]
   erasureRequests ErasureRequest[]
   accessLogs      PatientAccessLog[]
+  whatsappMessages WhatsappMessage[]
 
   @@unique([tenantId, id])
   @@index([tenantId, phoneIndex])
   @@index([tenantId, fullName])
+  @@index([tenantId, mergedIntoId])
   @@map("patients")
 }
 
 model Appointment {
-  id              String            @id @default(uuid(7)) @db.Uuid
-  tenantId        String            @map("tenant_id") @db.Uuid
-  branchId        String            @map("branch_id") @db.Uuid
-  doctorProfileId String            @map("doctor_profile_id") @db.Uuid
-  patientId       String            @map("patient_id") @db.Uuid
-  status          AppointmentStatus @default(REQUESTED)
-  startsAt        DateTime          @map("starts_at") @db.Timestamptz(3)
-  endsAt          DateTime          @map("ends_at") @db.Timestamptz(3)
-  googleEventId   String?           @map("google_event_id") @db.VarChar(255)
-  createdAt       DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt       DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id                 String            @id @default(uuid(7)) @db.Uuid
+  tenantId           String            @map("tenant_id") @db.Uuid
+  branchId           String            @map("branch_id") @db.Uuid
+  doctorProfileId    String            @map("doctor_profile_id") @db.Uuid
+  patientId          String            @map("patient_id") @db.Uuid
+  appointmentNumber  String            @map("appointment_number") @db.VarChar(32)
+  source             AppointmentSource @default(INTERNAL_API)
+  appointmentType    String?           @map("appointment_type") @db.VarChar(60)
+  notes              String?           @db.VarChar(500)
+  status             AppointmentStatus @default(PENDING_APPROVAL)
+  startsAt           DateTime          @map("starts_at") @db.Timestamptz(3)
+  endsAt             DateTime          @map("ends_at") @db.Timestamptz(3)
+  createdBy          String?           @map("created_by") @db.Uuid
+  approvalExpiresAt  DateTime?         @map("approval_expires_at") @db.Timestamptz(3)
+  decidedBy          String?           @map("decided_by") @db.Uuid
+  decidedAt          DateTime?         @map("decided_at") @db.Timestamptz(3)
+  decisionReason     String?           @map("decision_reason") @db.VarChar(500)
+  cancelledBy        String?           @map("cancelled_by") @db.Uuid
+  cancelledAt        DateTime?         @map("cancelled_at") @db.Timestamptz(3)
+  cancellationReason String?           @map("cancellation_reason") @db.VarChar(500)
+  completedAt        DateTime?         @map("completed_at") @db.Timestamptz(3)
+  noShowAt           DateTime?         @map("no_show_at") @db.Timestamptz(3)
+  rescheduleCount    Int               @default(0) @map("reschedule_count")
+  googleEventId      String?           @map("google_event_id") @db.VarChar(255)
+  createdAt          DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  branch        Branch        @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
-  doctorProfile DoctorProfile @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Restrict)
-  patient       Patient       @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: Restrict)
+  branch             Branch                         @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  doctorProfile      DoctorProfile                  @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Restrict)
+  patient            Patient                        @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: Restrict)
+  holds              AppointmentHold[]
+  statusLogs         AppointmentStatusLog[]
+  rescheduleRequests     AppointmentRescheduleRequest[]
+  cancellation           AppointmentCancellation?
+  calendarEvents         CalendarEvent[]
+  calendarConflicts      CalendarConflict[]
+  whatsappMessages       WhatsappMessage[]
+  notifications          Notification[]
+  notificationDeliveries NotificationDelivery[]
+  appointmentReminders   AppointmentReminder[]
 
   @@unique([tenantId, id])
+  @@unique([tenantId, appointmentNumber])
   @@index([tenantId, doctorProfileId, startsAt])
   @@index([tenantId, branchId, startsAt])
   @@index([tenantId, patientId])
+  @@index([tenantId, status, startsAt])
+  @@index([tenantId, source, startsAt])
   @@map("appointments")
 }
 
@@ -381,47 +561,380 @@ model WhatsappAccount {
   phoneNumberId        String            @unique @map("phone_number_id") @db.VarChar(64)
   displayPhone         String            @map("display_phone") @db.VarChar(20)
   accessTokenEncrypted Bytes?            @map("access_token_encrypted")
+  appSecretEncrypted   Bytes?            @map("app_secret_encrypted")
+  verifyTokenHash      String?           @map("verify_token_hash") @db.Char(64)
+  encryptionKeyVersion Int?              @map("encryption_key_version")
+  apiVersion           String            @default("v22.0") @map("api_version") @db.VarChar(20)
+  webhookVerifiedAt    DateTime?         @map("webhook_verified_at") @db.Timestamptz(3)
+  lastMessageAt        DateTime?         @map("last_message_at") @db.Timestamptz(3)
+  lastError            String?           @map("last_error") @db.VarChar(500)
+  connectedAt          DateTime?         @map("connected_at") @db.Timestamptz(3)
+  disconnectedAt       DateTime?         @map("disconnected_at") @db.Timestamptz(3)
   status               IntegrationStatus @default(PENDING)
   createdAt            DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt            DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  clinic Clinic @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  clinic   Clinic            @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  messages WhatsappMessage[]
 
+  @@unique([tenantId, id])
   @@index([tenantId])
   @@map("whatsapp_accounts")
 }
 
+/// Privacy-preserving log of WhatsApp messages (no raw patient phone numbers or clinical notes).
+model WhatsappMessage {
+  id                String                @id @default(uuid(7)) @db.Uuid
+  tenantId          String                @map("tenant_id") @db.Uuid
+  accountId         String                @map("account_id") @db.Uuid
+  patientId         String?               @map("patient_id") @db.Uuid
+  appointmentId     String?               @map("appointment_id") @db.Uuid
+  providerMessageId String?               @map("provider_message_id") @db.VarChar(160)
+  direction         WhatsappDirection
+  messageType       WhatsappMessageType   @map("message_type")
+  templateName      String?               @map("template_name") @db.VarChar(80)
+  phoneIndex        String?               @map("phone_index") @db.Char(64)
+  phoneLast4        String?               @map("phone_last4") @db.VarChar(4)
+  summary           String?               @db.VarChar(240)
+  status            WhatsappMessageStatus @default(QUEUED)
+  errorCode         String?               @map("error_code") @db.VarChar(80)
+  errorMessage      String?               @map("error_message") @db.VarChar(500)
+  createdAt         DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  account     WhatsappAccount @relation(fields: [tenantId, accountId], references: [tenantId, id], onDelete: Cascade)
+  patient     Patient?        @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: SetNull)
+  appointment Appointment?    @relation(fields: [tenantId, appointmentId], references: [tenantId, id], onDelete: SetNull)
+
+  @@index([tenantId, createdAt(sort: Desc)])
+  @@index([tenantId, status])
+  @@index([tenantId, patientId])
+  @@map("whatsapp_messages")
+}
+
 model GoogleCalendarAccount {
-  id                    String            @id @default(uuid(7)) @db.Uuid
-  tenantId              String            @map("tenant_id") @db.Uuid
-  doctorProfileId       String            @map("doctor_profile_id") @db.Uuid
-  googleEmail           String            @map("google_email") @db.VarChar(254)
-  calendarId            String            @map("calendar_id") @db.VarChar(255)
-  refreshTokenEncrypted Bytes?            @map("refresh_token_encrypted")
-  status                IntegrationStatus @default(PENDING)
-  createdAt             DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt             DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id                    String                    @id @default(uuid(7)) @db.Uuid
+  tenantId              String                    @map("tenant_id") @db.Uuid
+  doctorProfileId       String                    @map("doctor_profile_id") @db.Uuid
+  googleAccountSub      String?                   @map("google_account_sub") @db.VarChar(255)
+  googleEmail           String                    @map("google_email") @db.VarChar(254)
+  calendarId            String                    @default("primary") @map("calendar_id") @db.VarChar(255)
+  calendarName          String?                   @map("calendar_name") @db.VarChar(255)
+  calendarTimezone      String?                   @map("calendar_timezone") @db.VarChar(64)
+  /// AES-256-GCM envelope encrypted via TenantCipher (see src/crypto).
+  refreshTokenEncrypted Bytes?                    @map("refresh_token_encrypted")
+  /// AES-256-GCM envelope encrypted via TenantCipher (see src/crypto).
+  accessTokenEncrypted  Bytes?                    @map("access_token_encrypted")
+  accessTokenExpiresAt  DateTime?                 @map("access_token_expires_at") @db.Timestamptz(3)
+  encryptionKeyVersion  Int?                      @map("encryption_key_version")
+  grantedScopes         String[]                  @default([]) @map("granted_scopes")
+  status                IntegrationStatus         @default(PENDING)
+  autoSyncEnabled       Boolean                   @default(true) @map("auto_sync_enabled")
+  eventPrivacyMode      CalendarEventPrivacy      @default(REFERENCE_ONLY) @map("event_privacy_mode")
+  cancelPolicy          CalendarCancelPolicy      @default(DELETE) @map("cancel_policy")
+  unavailablePolicy     CalendarUnavailablePolicy @default(WARN) @map("unavailable_policy")
+  lastSyncAt            DateTime?                 @map("last_sync_at") @db.Timestamptz(3)
+  lastSyncError         String?                   @map("last_sync_error") @db.VarChar(500)
+  lastSyncErrorCode     String?                   @map("last_sync_error_code") @db.VarChar(80)
+  connectedAt           DateTime?                 @map("connected_at") @db.Timestamptz(3)
+  disconnectedAt        DateTime?                 @map("disconnected_at") @db.Timestamptz(3)
+  revokedAt             DateTime?                 @map("revoked_at") @db.Timestamptz(3)
+  createdAt             DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime                  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  doctorProfile DoctorProfile @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Cascade)
+  doctorProfile   DoctorProfile                @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Cascade)
+  selections      GoogleCalendarSelection[]
+  calendarEvents  CalendarEvent[]
+  externalEvents  ExternalCalendarEvent[]
+  busyPeriods     ExternalCalendarBusyPeriod[]
+  syncStates      CalendarSyncState[]
+  watchChannels   CalendarWatchChannel[]
+  syncJobs        CalendarSyncJob[]
+  conflicts       CalendarConflict[]
+  syncLogs        CalendarSyncLog[]
 
+  @@unique([tenantId, id])
   @@unique([tenantId, doctorProfileId])
+  @@index([tenantId, status])
   @@map("google_calendar_accounts")
 }
 
-/// Transactional outbox for the future notification worker.
+/// Authorized Google calendars discovered for a doctor's connection; one is selected at a time.
+model GoogleCalendarSelection {
+  id               String   @id @default(uuid(7)) @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  integrationId    String   @map("integration_id") @db.Uuid
+  doctorProfileId  String   @map("doctor_profile_id") @db.Uuid
+  googleCalendarId String   @map("google_calendar_id") @db.VarChar(255)
+  summary          String   @db.VarChar(255)
+  timeZone         String?  @map("time_zone") @db.VarChar(64)
+  accessRole       String   @default("owner") @map("access_role") @db.VarChar(32)
+  isPrimary        Boolean  @default(false) @map("is_primary")
+  isSelected       Boolean  @default(false) @map("is_selected")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  integration   GoogleCalendarAccount @relation(fields: [tenantId, integrationId], references: [tenantId, id], onDelete: Cascade)
+  doctorProfile DoctorProfile         @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, integrationId, googleCalendarId])
+  @@index([tenantId, doctorProfileId])
+  @@map("google_calendar_selections")
+}
+
+/// Outbound mapping from a DocDin appointment to its idempotent Google Calendar event.
+model CalendarEvent {
+  id               String             @id @default(uuid(7)) @db.Uuid
+  tenantId         String             @map("tenant_id") @db.Uuid
+  integrationId    String             @map("integration_id") @db.Uuid
+  doctorProfileId  String             @map("doctor_profile_id") @db.Uuid
+  appointmentId    String             @map("appointment_id") @db.Uuid
+  googleCalendarId String             @map("google_calendar_id") @db.VarChar(255)
+  googleEventId    String             @map("google_event_id") @db.VarChar(255)
+  icalUid          String?            @map("ical_uid") @db.VarChar(255)
+  etag             String?            @db.VarChar(255)
+  payloadHash      String?            @map("payload_hash") @db.Char(64)
+  syncStatus       CalendarSyncStatus @default(PENDING) @map("sync_status")
+  lastSyncedAt     DateTime?          @map("last_synced_at") @db.Timestamptz(3)
+  lastError        String?            @map("last_error") @db.VarChar(500)
+  createdAt        DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  integration   GoogleCalendarAccount @relation(fields: [tenantId, integrationId], references: [tenantId, id], onDelete: Cascade)
+  doctorProfile DoctorProfile         @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Cascade)
+  appointment   Appointment           @relation(fields: [tenantId, appointmentId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, appointmentId, integrationId])
+  @@unique([tenantId, googleCalendarId, googleEventId])
+  @@index([tenantId, doctorProfileId, syncStatus])
+  @@map("calendar_events")
+}
+
+/// Inbound Google Calendar events stored with minimal metadata for availability and sync.
+/// Personal descriptions, attendees, and private event titles are never persisted.
+model ExternalCalendarEvent {
+  id                   String    @id @default(uuid(7)) @db.Uuid
+  tenantId             String    @map("tenant_id") @db.Uuid
+  integrationId        String    @map("integration_id") @db.Uuid
+  doctorProfileId      String    @map("doctor_profile_id") @db.Uuid
+  googleCalendarId     String    @map("google_calendar_id") @db.VarChar(255)
+  googleEventId        String    @map("google_event_id") @db.VarChar(255)
+  recurringEventId     String?   @map("recurring_event_id") @db.VarChar(255)
+  etag                 String?   @db.VarChar(255)
+  status               String    @default("confirmed") @db.VarChar(20)
+  transparency         String    @default("opaque") @db.VarChar(20)
+  isAllDay             Boolean   @default(false) @map("is_all_day")
+  startsAt             DateTime? @map("starts_at") @db.Timestamptz(3)
+  endsAt               DateTime? @map("ends_at") @db.Timestamptz(3)
+  originalTimezone     String?   @map("original_timezone") @db.VarChar(64)
+  recurrence           String[]  @default([])
+  originalStartAt      DateTime? @map("original_start_at") @db.Timestamptz(3)
+  isDocdinManaged      Boolean   @default(false) @map("is_docdin_managed")
+  hasPrivateVisibility Boolean   @default(false) @map("has_private_visibility")
+  /// Only populated when visibility is not private; shown solely to the owning doctor.
+  titleSummary         String?   @map("title_summary") @db.VarChar(120)
+  sourceUpdatedAt      DateTime? @map("source_updated_at") @db.Timestamptz(3)
+  deletedAt            DateTime? @map("deleted_at") @db.Timestamptz(3)
+  createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  integration   GoogleCalendarAccount        @relation(fields: [tenantId, integrationId], references: [tenantId, id], onDelete: Cascade)
+  doctorProfile DoctorProfile                @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Cascade)
+  busyPeriods   ExternalCalendarBusyPeriod[]
+  conflicts     CalendarConflict[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, integrationId, googleCalendarId, googleEventId])
+  @@index([tenantId, doctorProfileId, startsAt, endsAt])
+  @@index([tenantId, integrationId, recurringEventId])
+  @@map("external_calendar_events")
+}
+
+/// Normalized UTC half-open busy intervals [startsAt, endsAt) read by the availability engine.
+model ExternalCalendarBusyPeriod {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  integrationId   String   @map("integration_id") @db.Uuid
+  doctorProfileId String   @map("doctor_profile_id") @db.Uuid
+  externalEventId String   @map("external_event_id") @db.Uuid
+  startsAt        DateTime @map("starts_at") @db.Timestamptz(3)
+  endsAt          DateTime @map("ends_at") @db.Timestamptz(3)
+  isAllDay        Boolean  @default(false) @map("is_all_day")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  integration   GoogleCalendarAccount @relation(fields: [tenantId, integrationId], references: [tenantId, id], onDelete: Cascade)
+  doctorProfile DoctorProfile         @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Cascade)
+  externalEvent ExternalCalendarEvent @relation(fields: [tenantId, externalEventId], references: [tenantId, id], onDelete: Cascade)
+
+  @@index([tenantId, doctorProfileId, startsAt, endsAt])
+  @@index([tenantId, externalEventId])
+  @@map("external_calendar_busy_periods")
+}
+
+/// Incremental synchronization state and persisted Google syncToken per calendar.
+model CalendarSyncState {
+  id                    String             @id @default(uuid(7)) @db.Uuid
+  tenantId              String             @map("tenant_id") @db.Uuid
+  integrationId         String             @map("integration_id") @db.Uuid
+  doctorProfileId       String             @map("doctor_profile_id") @db.Uuid
+  googleCalendarId      String             @map("google_calendar_id") @db.VarChar(255)
+  syncToken             String?            @map("sync_token")
+  pageToken             String?            @map("page_token")
+  lastFullSyncAt        DateTime?          @map("last_full_sync_at") @db.Timestamptz(3)
+  lastIncrementalSyncAt DateTime?          @map("last_incremental_sync_at") @db.Timestamptz(3)
+  lastSyncStatus        CalendarSyncStatus @default(PENDING) @map("last_sync_status")
+  lastError             String?            @map("last_error") @db.VarChar(500)
+  consecutiveFailures   Int                @default(0) @map("consecutive_failures")
+  horizonEnd            DateTime?          @map("horizon_end") @db.Timestamptz(3)
+  createdAt             DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  integration   GoogleCalendarAccount @relation(fields: [tenantId, integrationId], references: [tenantId, id], onDelete: Cascade)
+  doctorProfile DoctorProfile         @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, integrationId, googleCalendarId])
+  @@index([tenantId, doctorProfileId])
+  @@map("calendar_sync_states")
+}
+
+/// Google Calendar push notification watch channels. Webhook token is stored only as SHA-256 hash.
+model CalendarWatchChannel {
+  id                 String    @id @default(uuid(7)) @db.Uuid
+  tenantId           String    @map("tenant_id") @db.Uuid
+  integrationId      String    @map("integration_id") @db.Uuid
+  doctorProfileId    String    @map("doctor_profile_id") @db.Uuid
+  googleCalendarId   String    @map("google_calendar_id") @db.VarChar(255)
+  channelId          String    @unique @map("channel_id") @db.VarChar(128)
+  resourceId         String?   @map("resource_id") @db.VarChar(255)
+  resourceUri        String?   @map("resource_uri") @db.VarChar(500)
+  channelTokenHash   String    @map("channel_token_hash") @db.Char(64)
+  webhookAddress     String    @map("webhook_address") @db.VarChar(500)
+  expiresAt          DateTime  @map("expires_at") @db.Timestamptz(3)
+  isActive           Boolean   @default(true) @map("is_active")
+  lastNotificationAt DateTime? @map("last_notification_at") @db.Timestamptz(3)
+  lastResourceState  String?   @map("last_resource_state") @db.VarChar(32)
+  stoppedAt          DateTime? @map("stopped_at") @db.Timestamptz(3)
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  integration   GoogleCalendarAccount @relation(fields: [tenantId, integrationId], references: [tenantId, id], onDelete: Cascade)
+  doctorProfile DoctorProfile         @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Cascade)
+
+  @@index([tenantId, integrationId, isActive])
+  @@index([tenantId, isActive, expiresAt])
+  @@map("calendar_watch_channels")
+}
+
+/// Persistent sync job ledger backing BullMQ execution, deduplication, and dead-letter visibility.
+model CalendarSyncJob {
+  id              String                @id @default(uuid(7)) @db.Uuid
+  tenantId        String                @map("tenant_id") @db.Uuid
+  integrationId   String?               @map("integration_id") @db.Uuid
+  doctorProfileId String                @map("doctor_profile_id") @db.Uuid
+  appointmentId   String?               @map("appointment_id") @db.Uuid
+  jobType         CalendarJobType       @map("job_type")
+  direction       CalendarSyncDirection
+  dedupeKey       String                @map("dedupe_key") @db.VarChar(160)
+  status          CalendarJobStatus     @default(QUEUED)
+  attempts        Int                   @default(0)
+  maxAttempts     Int                   @default(5) @map("max_attempts")
+  bullmqJobId     String?               @map("bullmq_job_id") @db.VarChar(160)
+  payload         Json                  @default("{}")
+  lastError       String?               @map("last_error") @db.VarChar(500)
+  scheduledAt     DateTime              @default(now()) @map("scheduled_at") @db.Timestamptz(3)
+  startedAt       DateTime?             @map("started_at") @db.Timestamptz(3)
+  completedAt     DateTime?             @map("completed_at") @db.Timestamptz(3)
+  createdAt       DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  integration   GoogleCalendarAccount? @relation(fields: [tenantId, integrationId], references: [tenantId, id], onDelete: SetNull)
+  doctorProfile DoctorProfile          @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Cascade)
+  syncLogs      CalendarSyncLog[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, dedupeKey])
+  @@index([tenantId, status, scheduledAt])
+  @@index([tenantId, doctorProfileId, createdAt(sort: Desc)])
+  @@map("calendar_sync_jobs")
+}
+
+/// Overlaps between external Google Calendar busy events and DocDin appointments.
+/// Confirmed appointments are never automatically cancelled; humans resolve or dismiss conflicts.
+model CalendarConflict {
+  id                  String                 @id @default(uuid(7)) @db.Uuid
+  tenantId            String                 @map("tenant_id") @db.Uuid
+  integrationId       String                 @map("integration_id") @db.Uuid
+  doctorProfileId     String                 @map("doctor_profile_id") @db.Uuid
+  appointmentId       String                 @map("appointment_id") @db.Uuid
+  externalEventId     String?                @map("external_event_id") @db.Uuid
+  kind                CalendarConflictKind   @default(EXTERNAL_EVENT_OVERLAP)
+  status              CalendarConflictStatus @default(OPEN)
+  appointmentStartsAt DateTime               @map("appointment_starts_at") @db.Timestamptz(3)
+  appointmentEndsAt   DateTime               @map("appointment_ends_at") @db.Timestamptz(3)
+  externalStartsAt    DateTime?              @map("external_starts_at") @db.Timestamptz(3)
+  externalEndsAt      DateTime?              @map("external_ends_at") @db.Timestamptz(3)
+  resolutionNote      String?                @map("resolution_note") @db.VarChar(500)
+  resolvedBy          String?                @map("resolved_by") @db.Uuid
+  resolvedAt          DateTime?              @map("resolved_at") @db.Timestamptz(3)
+  createdAt           DateTime               @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime               @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  integration   GoogleCalendarAccount  @relation(fields: [tenantId, integrationId], references: [tenantId, id], onDelete: Cascade)
+  doctorProfile DoctorProfile          @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Cascade)
+  appointment   Appointment            @relation(fields: [tenantId, appointmentId], references: [tenantId, id], onDelete: Cascade)
+  externalEvent ExternalCalendarEvent? @relation(fields: [tenantId, externalEventId], references: [tenantId, id], onDelete: SetNull)
+
+  @@index([tenantId, status, appointmentStartsAt])
+  @@index([tenantId, doctorProfileId, status])
+  @@index([tenantId, appointmentId])
+  @@map("calendar_conflicts")
+}
+
+/// Append-only audit log of Google Calendar sync operations. Never stores OAuth tokens or private content.
+model CalendarSyncLog {
+  id              String                @id @default(uuid(7)) @db.Uuid
+  tenantId        String                @map("tenant_id") @db.Uuid
+  integrationId   String                @map("integration_id") @db.Uuid
+  doctorProfileId String                @map("doctor_profile_id") @db.Uuid
+  jobId           String?               @map("job_id") @db.Uuid
+  direction       CalendarSyncDirection
+  action          String                @db.VarChar(80)
+  status          String                @db.VarChar(20)
+  itemsProcessed  Int                   @default(0) @map("items_processed")
+  errorCode       String?               @map("error_code") @db.VarChar(80)
+  errorMessage    String?               @map("error_message") @db.VarChar(500)
+  durationMs      Int?                  @map("duration_ms")
+  metadata        Json                  @default("{}")
+  createdAt       DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  integration   GoogleCalendarAccount @relation(fields: [tenantId, integrationId], references: [tenantId, id], onDelete: Cascade)
+  doctorProfile DoctorProfile         @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Cascade)
+  job           CalendarSyncJob?      @relation(fields: [tenantId, jobId], references: [tenantId, id], onDelete: SetNull)
+
+  @@index([tenantId, doctorProfileId, createdAt(sort: Desc)])
+  @@index([tenantId, createdAt(sort: Desc)])
+  @@map("calendar_sync_logs")
+}
+
+/// Transactional outbox for the notification worker.
 model NotificationJob {
-  id        String             @id @default(uuid(7)) @db.Uuid
-  tenantId  String             @map("tenant_id") @db.Uuid
-  channel   String             @db.VarChar(20)
-  template  String             @db.VarChar(80)
-  payload   Json
+  id          String             @id @default(uuid(7)) @db.Uuid
+  tenantId    String             @map("tenant_id") @db.Uuid
+  channel     String             @db.VarChar(20)
+  template    String             @db.VarChar(80)
+  eventType   String             @default("legacy") @map("event_type") @db.VarChar(80)
+  payload     Json
   /// Makes enqueueing idempotent within a clinic.
-  dedupeKey String             @map("dedupe_key") @db.VarChar(160)
-  status    NotificationStatus @default(PENDING)
-  attempts  Int                @default(0)
-  runAt     DateTime           @default(now()) @map("run_at") @db.Timestamptz(3)
-  createdAt DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  dedupeKey   String             @map("dedupe_key") @db.VarChar(160)
+  status      NotificationStatus @default(PENDING)
+  attempts    Int                @default(0)
+  maxAttempts Int                @default(5) @map("max_attempts")
+  runAt       DateTime           @default(now()) @map("run_at") @db.Timestamptz(3)
+  lockedAt    DateTime?          @map("locked_at") @db.Timestamptz(3)
+  lastError   String?            @map("last_error") @db.VarChar(500)
+  processedAt DateTime?          @map("processed_at") @db.Timestamptz(3)
+  createdAt   DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   clinic Clinic @relation(fields: [tenantId], references: [id], onDelete: Restrict)
 
@@ -435,9 +948,13 @@ model SubscriptionPlan {
   id           String   @id @default(uuid(7)) @db.Uuid
   code         String   @unique @db.VarChar(40)
   name         String   @db.VarChar(80)
+  description  String?  @db.VarChar(300)
   /// Minor units (paise).
   monthlyPrice Int      @map("monthly_price")
   currency     String   @default("INR") @db.Char(3)
+  maxBranches  Int?     @map("max_branches")
+  maxStaff     Int?     @map("max_staff")
+  maxDoctors   Int?     @map("max_doctors")
   isActive     Boolean  @default(true) @map("is_active")
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
@@ -579,6 +1096,7 @@ enum PatientAccessAction {
   UPDATE
   EXPORT
   ERASE
+  MERGE
 }
 
 /// Published notices never change: a consent refers to the exact text that was shown.
@@ -863,12 +1381,14 @@ model ScheduleChange {
   @@map("schedule_changes")
 }
 
-/// Keeps a slot free for a few minutes while a booking is completed.
+/// Keeps a slot free for a few minutes while a booking or reschedule is completed.
 model AppointmentHold {
   id              String   @id @default(uuid(7)) @db.Uuid
   tenantId        String   @map("tenant_id") @db.Uuid
   doctorProfileId String   @map("doctor_profile_id") @db.Uuid
   branchId        String   @map("branch_id") @db.Uuid
+  appointmentId   String?  @map("appointment_id") @db.Uuid
+  kind            HoldKind @default(CHECKOUT)
   startsAt        DateTime @map("starts_at") @db.Timestamptz(3)
   endsAt          DateTime @map("ends_at") @db.Timestamptz(3)
   expiresAt       DateTime @map("expires_at") @db.Timestamptz(3)
@@ -876,23 +1396,433 @@ model AppointmentHold {
 
   doctorProfile DoctorProfile @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Cascade)
   branch        Branch        @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  appointment   Appointment?  @relation(fields: [tenantId, appointmentId], references: [tenantId, id], onDelete: Cascade)
 
   @@index([tenantId, doctorProfileId, startsAt])
   @@index([tenantId, branchId])
+  @@index([tenantId, appointmentId])
   @@map("appointment_holds")
+}
+
+/// Per-clinic, per-date counter for immutable appointment numbers.
+model AppointmentSequence {
+  tenantId  String @map("tenant_id") @db.Uuid
+  dateKey   String @map("date_key") @db.Char(8)
+  lastValue Int    @default(0) @map("last_value")
+
+  clinic Clinic @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@id([tenantId, dateKey])
+  @@map("appointment_sequences")
+}
+
+/// Append-only history of every appointment status transition.
+model AppointmentStatusLog {
+  id            String             @id @default(uuid(7)) @db.Uuid
+  tenantId      String             @map("tenant_id") @db.Uuid
+  appointmentId String             @map("appointment_id") @db.Uuid
+  fromStatus    AppointmentStatus? @map("from_status")
+  toStatus      AppointmentStatus  @map("to_status")
+  actorType     ActorType          @map("actor_type")
+  actorId       String?            @map("actor_id") @db.Uuid
+  actorName     String?            @map("actor_name") @db.VarChar(160)
+  reason        String?            @db.VarChar(500)
+  metadata      Json               @default("{}")
+  createdAt     DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  appointment Appointment @relation(fields: [tenantId, appointmentId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId, appointmentId, createdAt])
+  @@map("appointment_status_logs")
+}
+
+/// Proposed slot changes for an existing appointment; restores previous_status on reject/expiry.
+model AppointmentRescheduleRequest {
+  id               String            @id @default(uuid(7)) @db.Uuid
+  tenantId         String            @map("tenant_id") @db.Uuid
+  appointmentId    String            @map("appointment_id") @db.Uuid
+  status           RequestStatus     @default(PENDING)
+  previousStatus   AppointmentStatus @map("previous_status")
+  initiatedByRole  String            @map("initiated_by_role") @db.VarChar(32)
+  requestedBy      String?           @map("requested_by") @db.Uuid
+  previousBranchId String            @map("previous_branch_id") @db.Uuid
+  previousStartsAt DateTime          @map("previous_starts_at") @db.Timestamptz(3)
+  previousEndsAt   DateTime          @map("previous_ends_at") @db.Timestamptz(3)
+  proposedBranchId String            @map("proposed_branch_id") @db.Uuid
+  proposedStartsAt DateTime          @map("proposed_starts_at") @db.Timestamptz(3)
+  proposedEndsAt   DateTime          @map("proposed_ends_at") @db.Timestamptz(3)
+  holdId           String?           @map("hold_id") @db.Uuid
+  reason           String?           @db.VarChar(500)
+  decidedBy        String?           @map("decided_by") @db.Uuid
+  decidedAt        DateTime?         @map("decided_at") @db.Timestamptz(3)
+  decisionNote     String?           @map("decision_note") @db.VarChar(500)
+  expiresAt        DateTime?         @map("expires_at") @db.Timestamptz(3)
+  createdAt        DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  appointment    Appointment @relation(fields: [tenantId, appointmentId], references: [tenantId, id], onDelete: Restrict)
+  previousBranch Branch      @relation("ReschedulePreviousBranch", fields: [tenantId, previousBranchId], references: [tenantId, id], onDelete: Restrict)
+  proposedBranch Branch      @relation("RescheduleProposedBranch", fields: [tenantId, proposedBranchId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId, appointmentId, createdAt])
+  @@index([tenantId, status, expiresAt])
+  @@map("appointment_reschedule_requests")
+}
+
+/// Append-only cancellation record. Appointments are never hard-deleted.
+model AppointmentCancellation {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  appointmentId   String   @map("appointment_id") @db.Uuid
+  cancelledByRole String   @map("cancelled_by_role") @db.VarChar(32)
+  cancelledBy     String?  @map("cancelled_by") @db.Uuid
+  reason          String   @db.VarChar(500)
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  appointment Appointment @relation(fields: [tenantId, appointmentId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, appointmentId])
+  @@map("appointment_cancellations")
+}
+
+/// Stored responses for Idempotency-Key replay protection inside a clinic.
+model IdempotencyRecord {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  scope          String   @db.VarChar(80)
+  idempotencyKey String   @map("idempotency_key") @db.VarChar(128)
+  requestHash    String   @map("request_hash") @db.Char(64)
+  statusCode     Int      @map("status_code")
+  responseBody   Json     @map("response_body")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  expiresAt      DateTime @map("expires_at") @db.Timestamptz(3)
+
+  clinic Clinic @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, scope, idempotencyKey])
+  @@index([tenantId, expiresAt])
+  @@map("idempotency_records")
 }
 
 /// The clinic's own rules. No row: the defaults below.
 model SchedulingSettings {
-  tenantId                   String            @id @map("tenant_id") @db.Uuid
-  doctorLeave                DoctorSelfService @default(APPROVAL) @map("doctor_leave")
-  doctorSchedule             DoctorSelfService @default(APPROVAL) @map("doctor_schedule")
+  tenantId                     String            @id @map("tenant_id") @db.Uuid
+  doctorLeave                  DoctorSelfService @default(APPROVAL) @map("doctor_leave")
+  doctorSchedule               DoctorSelfService @default(APPROVAL) @map("doctor_schedule")
   /// Where a half day of leave begins or ends.
-  halfDayMinute              Int               @default(780) @map("half_day_minute") @db.SmallInt
-  allowDuplicateRegistration Boolean           @default(false) @map("allow_duplicate_registration")
-  updatedAt                  DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  halfDayMinute                Int               @default(780) @map("half_day_minute") @db.SmallInt
+  allowDuplicateRegistration   Boolean           @default(false) @map("allow_duplicate_registration")
+  approvalExpiryMinutes        Int               @default(15) @map("approval_expiry_minutes")
+  reschedulePolicy             DoctorSelfService @default(APPROVAL) @map("reschedule_policy")
+  maxReschedulesPerAppointment Int               @default(3) @map("max_reschedules_per_appointment")
+  patientCancelCutoffMinutes   Int               @default(60) @map("patient_cancel_cutoff_minutes")
+  requireApprovalForStaff      Boolean           @default(true) @map("require_approval_for_staff")
+  requireApprovalForExternal   Boolean           @default(true) @map("require_approval_for_external")
+  appointmentTypes             Json              @default("[]") @map("appointment_types")
+  updatedAt                    DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   clinic Clinic @relation(fields: [tenantId], references: [id], onDelete: Restrict)
 
   @@map("scheduling_settings")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 6: Multi-channel Notifications, Reminders & Automation Engine
+// Existing `notification_jobs` serves as the transactional outbox;
+// existing `whatsapp_accounts` & `whatsapp_messages` handle WhatsApp Cloud API.
+// ---------------------------------------------------------------------------
+
+enum NotificationChannel {
+  IN_APP
+  WHATSAPP
+  EMAIL
+  SMS
+}
+
+enum NotificationDeliveryStatus {
+  QUEUED
+  ACCEPTED
+  SENT
+  DELIVERED
+  READ
+  FAILED
+  SKIPPED
+  SUPPRESSED
+  CANCELLED
+}
+
+enum NotificationSeverity {
+  INFO
+  WARNING
+  ALERT
+}
+
+enum TemplateApprovalStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+}
+
+enum ReminderKind {
+  H24
+  H2
+  CUSTOM
+}
+
+enum ReminderStatus {
+  SCHEDULED
+  PROCESSING
+  SENT
+  CANCELLED
+  SKIPPED
+  FAILED
+}
+
+enum NotificationSubjectType {
+  USER
+  PATIENT
+}
+
+/// In-app notification center. tenantId is NULL solely for Super Admin platform alerts.
+model Notification {
+  id                    String               @id @default(uuid(7)) @db.Uuid
+  tenantId              String?              @map("tenant_id") @db.Uuid
+  recipientUserId       String               @map("recipient_user_id") @db.Uuid
+  recipientMembershipId String?              @map("recipient_membership_id") @db.Uuid
+  doctorProfileId       String?              @map("doctor_profile_id") @db.Uuid
+  appointmentId         String?              @map("appointment_id") @db.Uuid
+  eventType             String               @map("event_type") @db.VarChar(80)
+  severity              NotificationSeverity @default(INFO)
+  title                 String               @db.VarChar(160)
+  body                  String               @db.VarChar(500)
+  linkPath              String?              @map("link_path") @db.VarChar(255)
+  isRead                Boolean              @default(false) @map("is_read")
+  readAt                DateTime?            @map("read_at") @db.Timestamptz(3)
+  dedupeKey             String               @map("dedupe_key") @db.VarChar(160)
+  createdAt             DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  clinic      Clinic?      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  appointment Appointment? @relation(fields: [tenantId, appointmentId], references: [tenantId, id], onDelete: SetNull)
+
+  @@unique([recipientUserId, dedupeKey])
+  @@index([tenantId, recipientUserId, isRead, createdAt(sort: Desc)])
+  @@index([recipientUserId, createdAt(sort: Desc)])
+  @@map("notifications")
+}
+
+/// Per-user or per-patient channel communication preferences and quiet hours.
+model NotificationPreference {
+  id              String                  @id @default(uuid(7)) @db.Uuid
+  tenantId        String                  @map("tenant_id") @db.Uuid
+  subjectType     NotificationSubjectType @map("subject_type")
+  userId          String?                 @map("user_id") @db.Uuid
+  patientId       String?                 @map("patient_id") @db.Uuid
+  inAppEnabled    Boolean                 @default(true) @map("in_app_enabled")
+  emailEnabled    Boolean                 @default(true) @map("email_enabled")
+  whatsappEnabled Boolean                 @default(true) @map("whatsapp_enabled")
+  smsEnabled      Boolean                 @default(true) @map("sms_enabled")
+  quietHoursStart String?                 @map("quiet_hours_start") @db.Char(5)
+  quietHoursEnd   String?                 @map("quiet_hours_end") @db.Char(5)
+  locale          String                  @default("en") @db.VarChar(10)
+  updatedAt       DateTime                @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  createdAt       DateTime                @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  clinic Clinic @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, subjectType])
+  @@map("notification_preferences")
+}
+
+/// Multi-channel message template definitions with allow-listed variables & approval state.
+model NotificationTemplate {
+  id                   String                 @id @default(uuid(7)) @db.Uuid
+  tenantId             String                 @map("tenant_id") @db.Uuid
+  channel              NotificationChannel
+  eventType            String                 @map("event_type") @db.VarChar(80)
+  code                 String                 @db.VarChar(80)
+  name                 String                 @db.VarChar(160)
+  language             String                 @default("en") @db.VarChar(10)
+  subject              String?                @db.VarChar(200)
+  bodyText             String                 @map("body_text")
+  bodyHtml             String?                @map("body_html")
+  whatsappTemplateName String?                @map("whatsapp_template_name") @db.VarChar(80)
+  requiredVariables    String[]               @default([]) @map("required_variables")
+  approvalStatus       TemplateApprovalStatus @default(DRAFT) @map("approval_status")
+  isActive             Boolean                @default(true) @map("is_active")
+  createdAt            DateTime               @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime               @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  clinic     Clinic                 @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  deliveries NotificationDelivery[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, channel, code, language])
+  @@index([tenantId, eventType, channel, isActive])
+  @@map("notification_templates")
+}
+
+/// Predefined event-condition-action automation rules (no arbitrary user-executable code).
+model NotificationRule {
+  id                    String                @id @default(uuid(7)) @db.Uuid
+  tenantId              String                @map("tenant_id") @db.Uuid
+  code                  String                @db.VarChar(80)
+  name                  String                @db.VarChar(160)
+  description           String?               @db.VarChar(500)
+  eventType             String                @map("event_type") @db.VarChar(80)
+  enabled               Boolean               @default(true)
+  conditions            Json                  @default("{}")
+  actions               Json                  @default("[]")
+  channels              NotificationChannel[] @default([IN_APP])
+  templateCode          String?               @map("template_code") @db.VarChar(80)
+  reminderOffsetMinutes Int?                  @map("reminder_offset_minutes")
+  quietHoursStart       String?               @map("quiet_hours_start") @db.Char(5)
+  quietHoursEnd         String?               @map("quiet_hours_end") @db.Char(5)
+  createdAt             DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  clinic     Clinic                 @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  deliveries NotificationDelivery[]
+  reminders  AppointmentReminder[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, code])
+  @@index([tenantId, eventType, enabled])
+  @@map("notification_rules")
+}
+
+/// Canonical outbound delivery log across WhatsApp, Email, SMS, and In-App channels.
+model NotificationDelivery {
+  id                String                     @id @default(uuid(7)) @db.Uuid
+  tenantId          String                     @map("tenant_id") @db.Uuid
+  appointmentId     String?                    @map("appointment_id") @db.Uuid
+  patientId         String?                    @map("patient_id") @db.Uuid
+  ruleId            String?                    @map("rule_id") @db.Uuid
+  templateId        String?                    @map("template_id") @db.Uuid
+  channel           NotificationChannel
+  eventType         String                     @map("event_type") @db.VarChar(80)
+  recipientType     String                     @map("recipient_type") @db.VarChar(32)
+  recipientMasked   String?                    @map("recipient_masked") @db.VarChar(120)
+  status            NotificationDeliveryStatus @default(QUEUED)
+  providerName      String?                    @map("provider_name") @db.VarChar(40)
+  providerMessageId String?                    @map("provider_message_id") @db.VarChar(160)
+  attemptCount      Int                        @default(0) @map("attempt_count")
+  maxAttempts       Int                        @default(5) @map("max_attempts")
+  lockedAt          DateTime?                  @map("locked_at") @db.Timestamptz(3)
+  nextRetryAt       DateTime?                  @map("next_retry_at") @db.Timestamptz(3)
+  scheduledFor      DateTime                   @default(now()) @map("scheduled_for") @db.Timestamptz(3)
+  acceptedAt        DateTime?                  @map("accepted_at") @db.Timestamptz(3)
+  sentAt            DateTime?                  @map("sent_at") @db.Timestamptz(3)
+  deliveredAt       DateTime?                  @map("delivered_at") @db.Timestamptz(3)
+  readAt            DateTime?                  @map("read_at") @db.Timestamptz(3)
+  failureCode       String?                    @map("failure_code") @db.VarChar(80)
+  failureReason     String?                    @map("failure_reason") @db.VarChar(500)
+  idempotencyKey    String                     @map("idempotency_key") @db.VarChar(180)
+  metadata          Json                       @default("{}")
+  createdAt         DateTime                   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime                   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  clinic      Clinic                @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  appointment Appointment?          @relation(fields: [tenantId, appointmentId], references: [tenantId, id], onDelete: SetNull)
+  rule        NotificationRule?     @relation(fields: [tenantId, ruleId], references: [tenantId, id], onDelete: SetNull)
+  template    NotificationTemplate? @relation(fields: [tenantId, templateId], references: [tenantId, id], onDelete: SetNull)
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status, scheduledFor])
+  @@index([tenantId, channel, status])
+  @@index([tenantId, providerMessageId])
+  @@index([tenantId, appointmentId])
+  @@index([tenantId, createdAt(sort: Desc)])
+  @@map("notification_deliveries")
+}
+
+/// Scheduled appointment reminders (24h, 2h, custom) cancelled on reschedule/cancel/expiry.
+model AppointmentReminder {
+  id                         String                @id @default(uuid(7)) @db.Uuid
+  tenantId                   String                @map("tenant_id") @db.Uuid
+  appointmentId              String                @map("appointment_id") @db.Uuid
+  patientId                  String                @map("patient_id") @db.Uuid
+  doctorProfileId            String                @map("doctor_profile_id") @db.Uuid
+  ruleId                     String?               @map("rule_id") @db.Uuid
+  kind                       ReminderKind
+  offsetMinutes              Int                   @map("offset_minutes")
+  channels                   NotificationChannel[] @default([WHATSAPP, EMAIL])
+  templateCode               String?               @map("template_code") @db.VarChar(80)
+  scheduledFor               DateTime              @map("scheduled_for") @db.Timestamptz(3)
+  appointmentStartsAtSnapshot DateTime             @map("appointment_starts_at_snapshot") @db.Timestamptz(3)
+  status                     ReminderStatus        @default(SCHEDULED)
+  dedupeKey                  String                @map("dedupe_key") @db.VarChar(180)
+  cancelledReason            String?               @map("cancelled_reason") @db.VarChar(160)
+  processedAt                DateTime?             @map("processed_at") @db.Timestamptz(3)
+  createdAt                  DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                  DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  clinic      Clinic            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  appointment Appointment       @relation(fields: [tenantId, appointmentId], references: [tenantId, id], onDelete: Cascade)
+  rule        NotificationRule? @relation(fields: [tenantId, ruleId], references: [tenantId, id], onDelete: SetNull)
+
+  @@unique([tenantId, dedupeKey])
+  @@index([tenantId, status, scheduledFor])
+  @@index([tenantId, appointmentId, status])
+  @@map("appointment_reminders")
+}
+
+/// Encrypted Email/SMS provider credentials per clinic. WhatsApp reuses `whatsapp_accounts`.
+model NotificationProviderAccount {
+  id                   String              @id @default(uuid(7)) @db.Uuid
+  tenantId             String              @map("tenant_id") @db.Uuid
+  channel              NotificationChannel
+  providerType         String              @map("provider_type") @db.VarChar(40)
+  isEnabled            Boolean             @default(true) @map("is_enabled")
+  /// AES-256-GCM JSON credentials encrypted via TenantCipher (see src/crypto).
+  credentialsEncrypted Bytes?              @map("credentials_encrypted")
+  encryptionKeyVersion Int?                @map("encryption_key_version")
+  senderAddress        String?             @map("sender_address") @db.VarChar(254)
+  dltEntityId          String?             @map("dlt_entity_id") @db.VarChar(64)
+  webhookSecretHash    String?             @map("webhook_secret_hash") @db.Char(64)
+  lastVerifiedAt       DateTime?           @map("last_verified_at") @db.Timestamptz(3)
+  lastError            String?             @map("last_error") @db.VarChar(500)
+  createdAt            DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime            @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  clinic Clinic @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, channel])
+  @@map("notification_provider_accounts")
+}
+
+/// Append-only idempotent record of processed provider delivery webhooks.
+model NotificationWebhookEvent {
+  id              String              @id @default(uuid(7)) @db.Uuid
+  tenantId        String              @map("tenant_id") @db.Uuid
+  channel         NotificationChannel
+  provider        String              @db.VarChar(40)
+  externalEventId String              @map("external_event_id") @db.VarChar(180)
+  eventStatus     String              @map("event_status") @db.VarChar(40)
+  processedAt     DateTime            @default(now()) @map("processed_at") @db.Timestamptz(3)
+  createdAt       DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  clinic Clinic @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, provider, externalEventId])
+  @@index([tenantId, createdAt(sort: Desc)])
+  @@map("notification_webhook_events")
+}
+
+/// Privacy-preserving suppression list (email bounces, STOP opt-outs) using blind HMAC indexes.
+model NotificationSuppression {
+  id           String              @id @default(uuid(7)) @db.Uuid
+  tenantId     String              @map("tenant_id") @db.Uuid
+  channel      NotificationChannel
+  addressIndex String              @map("address_index") @db.Char(64)
+  addressLast4 String?             @map("address_last4") @db.VarChar(16)
+  reason       String              @db.VarChar(80)
+  source       String              @db.VarChar(40)
+  createdAt    DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  clinic Clinic @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, channel, addressIndex])
+  @@index([tenantId, channel])
+  @@map("notification_suppressions")
 }

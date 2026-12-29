@@ -1,7 +1,8 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
-  ArrayMaxSize, IsArray, IsBoolean, IsEnum, IsIn, IsInt, IsOptional, IsUUID, Max, Min, ValidateNested,
+  ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsEnum, IsIn, IsInt, IsObject, IsOptional, IsString, IsUUID, Length, Matches,
+  Max, Min, ValidateNested,
 } from 'class-validator';
 import { PageQuery } from '../../common/pagination.js';
 import { IfPresent, NullableText, PatchText, RequiredText } from '../../common/validators.js';
@@ -9,6 +10,11 @@ import { BreakKind, DoctorSelfService, LeaveCategory, LeaveDuration, RequestStat
 import { IsDay, IsTime, OptionalDay, OptionalTime } from './time.js';
 
 const Weekday = () => ApiProperty({ minimum: 1, maximum: 7, description: '1 = Monday, 7 = Sunday' });
+const parseQueryBool = ({ value }: { value: unknown }) => {
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  return value;
+};
 
 export class BreakDto {
   @IsTime() start!: string;
@@ -149,6 +155,24 @@ export class CalendarQuery extends PageQuery {
   @OptionalDay() date?: string;
   @ApiPropertyOptional() @IsOptional() @IsUUID() doctorId?: string;
   @ApiPropertyOptional() @IsOptional() @IsUUID() branchId?: string;
+  @ApiPropertyOptional({ type: Boolean, description: 'Include cancelled appointments' })
+  @IsOptional() @Transform(parseQueryBool) @IsBoolean()
+  includeCancelled?: boolean;
+}
+
+export class AppointmentTypeDto {
+  @ApiProperty({ example: 'CONSULTATION', maxLength: 60 })
+  @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString() @Length(1, 60)
+  @Matches(/^[A-Za-z0-9][A-Za-z0-9_-]*$/, { message: 'code may contain letters, digits, hyphens and underscores' })
+  code!: string;
+
+  @RequiredText(1, 100)
+  label!: string;
+
+  @ApiProperty({ minimum: 5, maximum: 240 })
+  @IsInt() @Min(5) @Max(240)
+  durationMinutes!: number;
 }
 
 export class SettingsDto {
@@ -159,4 +183,25 @@ export class SettingsDto {
   /** Where a half day of leave begins or ends */
   @OptionalTime() halfDayTime?: string;
   @ApiPropertyOptional() @IfPresent() @IsBoolean() allowDuplicateRegistration?: boolean;
+  @ApiPropertyOptional({ minimum: 5, maximum: 1440, default: 15, description: 'Minutes before a pending appointment expires' })
+  @IfPresent() @IsInt() @Min(5) @Max(1440) approvalExpiryMinutes?: number;
+  @ApiPropertyOptional({ enum: DoctorSelfService, default: 'APPROVAL', description: 'What doctors and external requests may do to reschedule an appointment' })
+  @IfPresent() @IsEnum(DoctorSelfService) reschedulePolicy?: DoctorSelfService;
+  @ApiPropertyOptional({ minimum: 0, maximum: 20, default: 3 })
+  @IfPresent() @IsInt() @Min(0) @Max(20) maxReschedulesPerAppointment?: number;
+  @ApiPropertyOptional({ minimum: 0, maximum: 10080, default: 60, description: 'Minutes before start after which patients cannot self-cancel' })
+  @IfPresent() @IsInt() @Min(0) @Max(10080) patientCancelCutoffMinutes?: number;
+  @ApiPropertyOptional({ default: true, description: 'Whether staff-created appointments wait for approval' })
+  @IfPresent() @IsBoolean() requireApprovalForStaff?: boolean;
+  @ApiPropertyOptional({ default: true, description: 'Whether external bookings wait for approval' })
+  @IfPresent() @IsBoolean() requireApprovalForExternal?: boolean;
+  @ApiPropertyOptional({ type: [AppointmentTypeDto], description: 'Configured appointment types and durations' })
+  @IfPresent() @IsArray() @ArrayMaxSize(50)
+  @ArrayUnique((t: unknown) => {
+    if (typeof t !== 'object' || t === null) return t;
+    const code = (t as { code?: unknown }).code;
+    return typeof code === 'string' ? code.trim().toLowerCase() : code;
+  }, { message: 'appointmentTypes codes must be unique' })
+  @IsObject({ each: true }) @ValidateNested({ each: true }) @Type(() => AppointmentTypeDto)
+  appointmentTypes?: AppointmentTypeDto[];
 }

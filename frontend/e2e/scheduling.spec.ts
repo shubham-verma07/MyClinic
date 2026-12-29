@@ -129,6 +129,7 @@ test('a doctor gets hours, leave and a calendar', async ({ page: root, browser }
     await admin.getByLabel('Answer to the doctor').fill('Not this month')
     await admin.getByRole('button', { name: 'Refuse request' }).click()
     await expect(admin.getByText('Hours refused')).toBeVisible()
+    await expect(admin.getByRole('button', { name: /^Approve: Dr. Kiran Shah, hours/ })).toHaveCount(0)
     await admin.getByRole('button', { name: /^Approve: Dr. Kiran Shah/ }).click()
     await admin.getByRole('button', { name: 'Approve request' }).click()
     await expect(admin.getByText('Leave approved')).toBeVisible()

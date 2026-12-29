@@ -1,10 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import type { ClinicContext } from '../../common/access.js';
 import { AppError } from '../../common/errors.js';
 import { toPage, toSkipTake } from '../../common/pagination.js';
 import { DbService, type Tx } from '../../database/db.service.js';
 import type { Prisma } from '../../generated/prisma/client.js';
 import { AuditService } from '../audit/audit.service.js';
+import { ENTITLEMENTS, type Entitlements } from '../billing/billing.port.js';
 import { planDay, statusAt } from '../scheduling/engine.js';
 import { loadRules, lockDoctor, todayOf } from '../scheduling/rules.js';
 import { chooseBranches, findDoctor, visibilityOf } from '../scheduling/visibility.js';
@@ -32,6 +33,7 @@ export class DoctorsService {
     private readonly db: DbService,
     private readonly staff: StaffService,
     private readonly audit: AuditService,
+    @Inject(ENTITLEMENTS) private readonly entitlements: Entitlements,
   ) {}
 
   list(ctx: ClinicContext, q: DoctorQuery) {
@@ -101,11 +103,21 @@ export class DoctorsService {
   }
 
   /** Deactivated: no new appointments. The person can still sign in, and existing appointments stay. */
-  setActive(ctx: ClinicContext, id: string, isActive: boolean) {
+  async setActive(ctx: ClinicContext, id: string, isActive: boolean) {
     const { tenantId } = ctx;
+    const limits = isActive ? await this.entitlements.limitsFor(tenantId) : null;
     return this.db.tenant(ctx, async (tx) => {
+      if (isActive && limits?.maxDoctors !== null && limits?.maxDoctors !== undefined) {
+        await tx.$queryRaw`SELECT id FROM clinics WHERE id = ${tenantId}::uuid FOR UPDATE`;
+      }
       const doctor = await findDoctor(tx, ctx, id);
       await lockDoctor(tx, tenantId, id);
+      if (isActive && !doctor.isActive && limits && limits.maxDoctors !== null) {
+        const activeDoctors = await tx.doctorProfile.count({ where: { tenantId, isActive: true } });
+        if (activeDoctors >= limits.maxDoctors) {
+          throw AppError.conflict('PLAN_LIMIT_REACHED', `Your current plan allows up to ${limits.maxDoctors} active doctors.`);
+        }
+      }
       const { count } = await tx.doctorProfile.updateMany({ where: { id, tenantId, isActive: !isActive }, data: { isActive } });
       if (count > 0) {
         await this.audit.record(tx, ctx, {

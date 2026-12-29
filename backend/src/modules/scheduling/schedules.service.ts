@@ -5,6 +5,7 @@ import { AppError } from '../../common/errors.js';
 import { toPage, toSkipTake, type PageQuery } from '../../common/pagination.js';
 import { DbService, type Tx } from '../../database/db.service.js';
 import type { RequestStatus, ScheduleKind } from '../../generated/prisma/enums.js';
+import { NotificationEventsService } from '../notifications/notification-events.service.js';
 import { scheduleFor, scheduleProblems, type WeekSession } from './engine.js';
 import { ScheduleHistory } from './history.service.js';
 import { lockDoctor, sessionInclude, timezoneOf, todayOf, toRule, type ScheduleRow } from './rules.js';
@@ -44,6 +45,7 @@ export class SchedulesService {
   constructor(
     private readonly db: DbService,
     private readonly history: ScheduleHistory,
+    private readonly events: NotificationEventsService,
   ) {}
 
   /** Hours in force, planned changes, open requests and single days from today on. */
@@ -86,6 +88,15 @@ export class SchedulesService {
       }
       const row = await this.create(tx, ctx, doctor, status, { ...dto, kind: 'WEEKLY', from, to: dto.effectiveTo ?? null });
       await this.history.record(tx, ctx, doctor, status === 'PENDING' ? 'schedule.requested' : 'schedule.changed', row.id, toSchedule(row));
+      if (status === 'APPROVED') {
+        await this.events.emitInTx(tx, {
+          tenantId: ctx.tenantId,
+          eventType: 'doctor.schedule_changed',
+          dedupeKey: `sched-changed:${row.id}`,
+          doctorProfileId: doctor.id,
+          metadata: { scheduleId: row.id },
+        });
+      }
       return toSchedule(row);
     });
   }
@@ -167,6 +178,15 @@ export class SchedulesService {
         data: { status: approve ? 'APPROVED' : 'REJECTED', effectiveFrom, decidedBy: ctx.membershipId, decidedAt: new Date(), decisionNote: note },
       });
       await this.history.record(tx, ctx, doctor, approve ? 'schedule.approved' : 'schedule.rejected', scheduleId, toSchedule(saved));
+      if (approve) {
+        await this.events.emitInTx(tx, {
+          tenantId,
+          eventType: 'doctor.schedule_changed',
+          dedupeKey: `sched-approved:${scheduleId}`,
+          doctorProfileId: doctor.id,
+          metadata: { scheduleId },
+        });
+      }
       return toSchedule(saved);
     });
   }

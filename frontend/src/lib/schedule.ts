@@ -95,7 +95,7 @@ export function momentAt(day: CalendarDay, minute: number): Moment {
   if (leave) return { kind: 'LEAVE', until: leave.end }
   const session = day.sessions.find(covers)
   if (session?.holiday) return { kind: 'HOLIDAY', until: session.end }
-  const booked = day.appointments.find((a) => a.status !== 'NO_SHOW' && covers(a))
+  const booked = day.appointments.find((a) => !['NO_SHOW', 'CANCELLED', 'REJECTED', 'EXPIRED'].includes(a.status) && covers(a))
   if (booked) return { kind: 'BOOKED', until: booked.end }
   if (!session) {
     const open = day.sessions.filter((s) => !s.holiday)

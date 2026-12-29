@@ -16,11 +16,11 @@ export async function lastActivity(tx: Tx, tenantId: string, patientId: string):
   return row.at;
 }
 
-/** Patients whose retention period has ended. */
+/** Patients whose retention period has ended. Merged source rows are skipped so their consent proofs remain tied to the target. */
 export function expiredPatients(tx: Tx, tenantId: string, patientDays: number, limit: number): Promise<{ id: string }[]> {
   return tx.$queryRaw`
     SELECT p.id FROM patients p
-    WHERE p.tenant_id = ${tenantId}::uuid AND p.erased_at IS NULL
+    WHERE p.tenant_id = ${tenantId}::uuid AND p.erased_at IS NULL AND p.merged_into_id IS NULL
       AND p.created_at < now() - make_interval(days => ${patientDays}::int)
       AND NOT EXISTS (SELECT 1 FROM appointments a WHERE a.tenant_id = p.tenant_id AND a.patient_id = p.id
         AND a.ends_at >= now() - make_interval(days => ${patientDays}::int))
@@ -34,7 +34,19 @@ export function expiredPatients(tx: Tx, tenantId: string, patientDays: number, l
 export async function eraseIdentity(tx: Tx, tenantId: string, patientId: string): Promise<void> {
   await tx.patient.update({
     where: { id: patientId, tenantId },
-    data: { fullName: 'Erased patient', phoneEncrypted: null, phoneIndex: null, erasedAt: new Date() },
+    data: {
+      fullName: 'Erased patient',
+      phoneEncrypted: null,
+      phoneIndex: null,
+      email: null,
+      dateOfBirth: null,
+      gender: null,
+      addressLine: null,
+      city: null,
+      state: null,
+      postalCode: null,
+      erasedAt: new Date(),
+    },
   });
   await tx.consentRecord.updateMany({ where: { tenantId, patientId, guardianName: { not: null } }, data: { guardianName: null } });
 }

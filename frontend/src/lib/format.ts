@@ -32,7 +32,7 @@ export const formatAddress = (a: { addressLine: string | null; city: string | nu
 const FIELD_LABELS: Record<string, string> = {
   name: 'name', timezone: 'time zone', email: 'email', phone: 'phone', website: 'website', addressLine: 'address', city: 'city',
   state: 'state', postalCode: 'PIN code', isActive: 'open or closed', displayName: 'name', roles: 'roles', branchIds: 'branches',
-  doctorProfile: 'doctor details', managesSchedules: 'schedule rights',
+  doctorProfile: 'doctor details', managesSchedules: 'schedule rights', approvesAppointments: 'appointment approval rights',
 }
 
 /** One audit entry as a sentence that follows the actor's name. */
@@ -74,6 +74,19 @@ export function describeAudit({ action, metadata: m }: Pick<AuditEntry, 'action'
     case 'patient.erasure_requested': return 'asked for a patient record to be erased'
     case 'patient.erasure_rejected': return 'refused to erase a patient record'
     case 'patient.erased': return 'erased a patient record'
+    case 'patient.merged': return 'merged two patient records'
+    case 'appointment.created': return 'booked an appointment'
+    case 'appointment.approved': return 'approved an appointment'
+    case 'appointment.rejected': return 'rejected an appointment'
+    case 'appointment.expired': return 'expired an appointment request'
+    case 'appointment.cancelled': return 'cancelled an appointment'
+    case 'appointment.completed': return 'marked an appointment completed'
+    case 'appointment.no_show': return 'marked an appointment as no-show'
+    case 'appointment.reschedule_requested': return 'requested a reschedule'
+    case 'appointment.rescheduled': return 'rescheduled an appointment'
+    case 'appointment.reschedule_rejected': return 'declined a reschedule request'
+    case 'appointment.reschedule_expired': return 'expired a reschedule request'
+    case 'appointment.alternative_suggested': return 'suggested another time for an appointment'
     case 'doctor.activated': return `lets ${name} take appointments again`
     case 'doctor.deactivated': return `stopped new appointments for ${name}`
     case 'doctor.photo_changed': return `changed the picture of ${name}`
