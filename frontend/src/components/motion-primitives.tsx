@@ -101,7 +101,7 @@ export function ViewCrossfade({ viewKey, className, children }: {
 }) {
   return (
     <AnimatePresence mode="wait" initial={false}>
-      <m.div key={viewKey} {...viewCrossfade} className={className}>
+      <m.div key={viewKey} {...viewCrossfade} className={cn('min-w-0', className)}>
         {children}
       </m.div>
     </AnimatePresence>

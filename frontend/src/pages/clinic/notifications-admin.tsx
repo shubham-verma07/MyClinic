@@ -535,58 +535,64 @@ export function NotificationsAdminPage() {
               return (
                 <div className="grid gap-4 md:grid-cols-3">
                   <Panel title="WhatsApp Provider" className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <StatusBadge tone={data.whatsapp?.status === 'CONNECTED' ? 'good' : data.whatsapp?.status === 'ERROR' ? 'alert' : 'waiting'}>
+                    <div className="p-5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <StatusBadge tone={data.whatsapp?.status === 'CONNECTED' ? 'good' : data.whatsapp?.status === 'ERROR' ? 'alert' : 'waiting'}>
+                          {data.whatsappActiveProvider === 'openwa'
+                            ? 'OpenWA (active)'
+                            : data.whatsappActiveProvider === 'meta'
+                              ? 'Meta Cloud API'
+                              : 'Disabled'}
+                        </StatusBadge>
+                        <span className="text-xs font-medium text-muted-foreground">{data.whatsapp?.status ?? 'DISCONNECTED'}</span>
+                      </div>
+                      <p className="mt-2 text-sm text-muted-foreground">
                         {data.whatsappActiveProvider === 'openwa'
-                          ? 'OpenWA (active)'
+                          ? 'Self-hosted OpenWA gateway with QR pairing and HMAC-signed webhooks.'
                           : data.whatsappActiveProvider === 'meta'
-                            ? 'Meta Cloud API'
-                            : 'Disabled'}
-                      </StatusBadge>
-                      <span className="text-xs font-medium text-muted-foreground">{data.whatsapp?.status ?? 'DISCONNECTED'}</span>
-                    </div>
-                    <p className="mt-2 text-sm text-muted-foreground">
-                      {data.whatsappActiveProvider === 'openwa'
-                        ? 'Self-hosted OpenWA gateway with QR pairing and HMAC-signed webhooks.'
-                        : data.whatsappActiveProvider === 'meta'
-                          ? 'Official Meta WhatsApp Business Cloud API.'
-                          : 'No WhatsApp provider is currently active.'}
-                    </p>
-                    {data.whatsapp?.lastWebhookAt && (
-                      <p className="mt-1 text-xs text-muted-foreground tabular-nums">
-                        Last webhook: {formatDateTime(data.whatsapp.lastWebhookAt, clinic.timezone)}
+                            ? 'Official Meta WhatsApp Business Cloud API.'
+                            : 'No WhatsApp provider is currently active.'}
                       </p>
-                    )}
-                    {data.whatsapp?.lastError && (
-                      <p className="mt-1 text-xs text-destructive">{data.whatsapp.lastError}</p>
-                    )}
-                    <p className="mt-2 text-xs text-muted-foreground">
-                      Meta Cloud API: <span className="font-medium">Not configured / Coming later</span>
-                    </p>
-                    <Button asChild size="sm" variant="outline" className="mt-4">
-                      <Link to={`/c/${clinicId}/integrations/whatsapp`}>Manage WhatsApp</Link>
-                    </Button>
+                      {data.whatsapp?.lastWebhookAt && (
+                        <p className="mt-1 text-xs text-muted-foreground tabular-nums">
+                          Last webhook: {formatDateTime(data.whatsapp.lastWebhookAt, clinic.timezone)}
+                        </p>
+                      )}
+                      {data.whatsapp?.lastError && (
+                        <p className="mt-1 text-xs text-destructive">{data.whatsapp.lastError}</p>
+                      )}
+                      <p className="mt-2 text-xs text-muted-foreground">
+                        Meta Cloud API: <span className="font-medium">Not configured / Coming later</span>
+                      </p>
+                      <Button asChild size="sm" variant="outline" className="mt-4">
+                        <Link to={`/c/${clinicId}/integrations/whatsapp`}>Manage WhatsApp</Link>
+                      </Button>
+                    </div>
                   </Panel>
 
                   <Panel title="Transactional Email (SMTP)" className="min-w-0">
-                    <p className="text-sm text-muted-foreground">
-                      Status: <span className="font-medium text-foreground">{email?.isEnabled ? 'Configured' : 'Using server default / off'}</span>
-                    </p>
-                    <p className="mt-1 text-sm text-muted-foreground break-all">Sender: {email?.senderAddress ?? '—'}</p>
-                    <Button size="sm" variant="outline" className="mt-4" onClick={() => setProviderDialog('EMAIL')}>
-                      Configure SMTP
-                    </Button>
+                    <div className="p-5">
+                      <p className="text-sm text-muted-foreground">
+                        Status: <span className="font-medium text-foreground">{email?.isEnabled ? 'Configured' : 'Using server default / off'}</span>
+                      </p>
+                      <p className="mt-1 text-sm text-muted-foreground break-all">Sender: {email?.senderAddress ?? '—'}</p>
+                      <Button size="sm" variant="outline" className="mt-4" onClick={() => setProviderDialog('EMAIL')}>
+                        Configure SMTP
+                      </Button>
+                    </div>
                   </Panel>
 
                   <Panel title="SMS Gateway (India DLT)" className="min-w-0">
-                    <p className="text-sm text-muted-foreground">
-                      Status: <span className="font-medium text-foreground">{sms?.isEnabled ? sms.providerType : 'Not configured'}</span>
-                    </p>
-                    <p className="mt-1 text-sm text-muted-foreground">Sender ID: {sms?.senderAddress ?? '—'}</p>
-                    <p className="mt-1 text-xs text-muted-foreground">DLT Entity ID: {sms?.dltEntityId ?? '—'}</p>
-                    <Button size="sm" variant="outline" className="mt-4" onClick={() => setProviderDialog('SMS')}>
-                      Configure SMS
-                    </Button>
+                    <div className="p-5">
+                      <p className="text-sm text-muted-foreground">
+                        Status: <span className="font-medium text-foreground">{sms?.isEnabled ? sms.providerType : 'Not configured'}</span>
+                      </p>
+                      <p className="mt-1 text-sm text-muted-foreground">Sender ID: {sms?.senderAddress ?? '—'}</p>
+                      <p className="mt-1 text-xs text-muted-foreground">DLT Entity ID: {sms?.dltEntityId ?? '—'}</p>
+                      <Button size="sm" variant="outline" className="mt-4" onClick={() => setProviderDialog('SMS')}>
+                        Configure SMS
+                      </Button>
+                    </div>
                   </Panel>
                 </div>
               )

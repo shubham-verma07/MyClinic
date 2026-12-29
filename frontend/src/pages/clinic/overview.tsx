@@ -221,7 +221,7 @@ function AppointmentDistributionPanel({ data, base }: { data: ClinicAnalytics; b
                 fontSize: '0.8125rem',
               }}
             />
-            <Bar dataKey="value" radius={[6, 6, 0, 0]} maxBarSize={44} isAnimationActive={!prefersReduced} animationDuration={450} animationEasing="ease-out">
+            <Bar dataKey="value" radius={[6, 6, 0, 0]} maxBarSize={44} isAnimationActive={!prefersReduced} animationBegin={0} animationDuration={450} animationEasing="ease-out">
               {rows.map((entry) => <Cell key={entry.name} fill={entry.fill} />)}
             </Bar>
           </BarChart>

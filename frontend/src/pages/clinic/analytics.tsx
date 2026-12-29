@@ -89,10 +89,10 @@ export function ClinicAnalyticsPage() {
                             }}
                           />
                           <Legend wrapperStyle={{ fontSize: '0.75rem' }} />
-                          <Bar dataKey="Confirmed" stackId="a" fill="var(--primary)" isAnimationActive={!prefersReduced} animationDuration={460} />
-                          <Bar dataKey="Completed" stackId="a" fill="var(--navy)" isAnimationActive={!prefersReduced} animationDuration={460} />
-                          <Bar dataKey="Pending" stackId="a" fill="var(--waiting)" isAnimationActive={!prefersReduced} animationDuration={460} />
-                          <Bar dataKey="Cancelled" stackId="a" fill="var(--away)" radius={[4, 4, 0, 0]} isAnimationActive={!prefersReduced} animationDuration={460} />
+                          <Bar dataKey="Confirmed" stackId="a" fill="var(--primary)" isAnimationActive={!prefersReduced} animationBegin={0} animationDuration={460} />
+                          <Bar dataKey="Completed" stackId="a" fill="var(--navy)" isAnimationActive={!prefersReduced} animationBegin={0} animationDuration={460} />
+                          <Bar dataKey="Pending" stackId="a" fill="var(--waiting)" isAnimationActive={!prefersReduced} animationBegin={0} animationDuration={460} />
+                          <Bar dataKey="Cancelled" stackId="a" fill="var(--away)" radius={[4, 4, 0, 0]} isAnimationActive={!prefersReduced} animationBegin={0} animationDuration={460} />
                         </BarChart>
                       </ResponsiveContainer>
                     </div>
@@ -117,6 +117,7 @@ export function ClinicAnalyticsPage() {
                               outerRadius={80}
                               paddingAngle={2}
                               isAnimationActive={!prefersReduced}
+                              animationBegin={0}
                               animationDuration={480}
                             >
                               {sourceChartData.map((entry) => <Cell key={entry.name} fill={entry.fill} />)}

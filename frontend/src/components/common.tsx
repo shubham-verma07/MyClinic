@@ -169,7 +169,7 @@ export function Panel({ title, description, action, className, children }: {
   children: ReactNode
 }) {
   return (
-    <section className={cn('rounded-xl border border-border bg-card shadow-[var(--shadow-card)]', className)}>
+    <section className={cn('min-w-0 rounded-xl border border-border bg-card shadow-[var(--shadow-card)]', className)}>
       {title && (
         <div className="flex min-h-14 flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3">
           <div className="min-w-0">
