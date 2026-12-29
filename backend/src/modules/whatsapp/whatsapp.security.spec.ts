@@ -91,4 +91,38 @@ describe('whatsapp security helpers', () => {
     ]);
     expect(buildTemplateComponents({})).toEqual([]);
   });
+
+  it('throws WhatsappApiError on Meta API authentication failure and timeout', async () => {
+    const { WhatsappApiError, WhatsappClient } = await import('./whatsapp.client.js');
+    const mockConfig = { get: () => 'https://graph.example.test' } as never;
+    const client = new WhatsappClient(mockConfig);
+    const origFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = (async () => new Response(JSON.stringify({
+        error: { code: 190, message: 'Invalid OAuth access token.' },
+      }), { status: 401, headers: { 'Content-Type': 'application/json' } })) as typeof fetch;
+
+      await expect(client.sendText({
+        apiVersion: 'v25.0',
+        phoneNumberId: '12345',
+        accessToken: 'bad-token',
+        to: '+919876543210',
+        body: 'Hi',
+      })).rejects.toSatisfy((err: unknown) => err instanceof WhatsappApiError && err.statusCode === 401 && err.errorCode === '190');
+
+      globalThis.fetch = (async () => {
+        throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+      }) as typeof fetch;
+
+      await expect(client.sendText({
+        apiVersion: 'v25.0',
+        phoneNumberId: '12345',
+        accessToken: 'good-token',
+        to: '+919876543210',
+        body: 'Hi',
+      })).rejects.toMatchObject({ statusCode: 0, errorCode: 'NETWORK_ERROR' });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });

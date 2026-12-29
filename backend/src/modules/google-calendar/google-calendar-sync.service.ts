@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Env } from '../../config/env.js';
+import { buildGoogleWebhookUrl } from '../../config/urls.js';
 import { DbService, type Tx } from '../../database/db.service.js';
 import type { CalendarUnavailablePolicy, IntegrationStatus } from '../../generated/prisma/enums.js';
 import { AuditService } from '../audit/audit.service.js';
@@ -746,7 +747,7 @@ export class GoogleCalendarSyncService {
     const { accessToken } = await this.oauth.getValidAccessToken(tenantId, account.id);
     const channelId = `mc-${randomBytes(16).toString('hex')}`;
     const channelToken = randomBytes(32).toString('base64url');
-    const webhookAddress = `${webhookBase}/api/v1/webhooks/google-calendar`;
+    const webhookAddress = buildGoogleWebhookUrl(webhookBase);
 
     const watch = await this.google.watchCalendar(accessToken, account.calendarId, {
       channelId,

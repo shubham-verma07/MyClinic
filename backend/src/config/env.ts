@@ -2,6 +2,7 @@ import { plainToInstance, Type } from 'class-transformer';
 import {
   IsIn, IsInt, IsNotIn, IsOptional, IsString, IsUrl, Matches, Max, Min, MinLength, ValidateIf, validateSync,
 } from 'class-validator';
+import { DEFAULT_WHATSAPP_WEBHOOK_PATH, isLoopbackHttpUrl } from './urls.js';
 
 /** Compose passes unset variables as empty strings. */
 const IfSet = () => ValidateIf((_e, value) => value !== undefined && value !== '');
@@ -9,6 +10,12 @@ const IfSet = () => ValidateIf((_e, value) => value !== undefined && value !== '
 export class Env {
   @IsIn(['development', 'test', 'production'])
   NODE_ENV: 'development' | 'test' | 'production' = 'development';
+
+  @IfSet() @IsString() @MinLength(1)
+  APP_NAME = 'DocDin';
+
+  @IfSet() @IsIn(['development', 'staging', 'production', 'test'])
+  APP_ENVIRONMENT?: 'development' | 'staging' | 'production' | 'test';
 
   @Type(() => Number) @IsInt() @Min(1) @Max(65535)
   PORT = 3000;
@@ -39,6 +46,18 @@ export class Env {
   /** Public origin of the web app; used to build invitation and reset links. */
   @IsUrl({ require_tld: false, require_protocol: true })
   APP_PUBLIC_URL!: string;
+
+  /** Optional explicit public API base URL (defaults to `${APP_PUBLIC_URL}/api/v1`). */
+  @IfSet() @IsUrl({ require_tld: false, require_protocol: true })
+  API_BASE_URL?: string;
+
+  /** Optional explicit frontend origin (defaults to `APP_PUBLIC_URL`). */
+  @IfSet() @IsUrl({ require_tld: false, require_protocol: true })
+  FRONTEND_URL?: string;
+
+  /** Internal backend address used by reverse proxies / service tooling. */
+  @IfSet() @IsUrl({ require_tld: false, require_protocol: true })
+  BACKEND_INTERNAL_URL = 'http://backend:3000';
 
   /** Set to 'false' only when serving over plain HTTP during local development. */
   @IsIn(['true', 'false'])
@@ -139,7 +158,43 @@ export class Env {
   @Type(() => Number) @IsInt() @Min(5) @Max(1440)
   GOOGLE_STALE_SYNC_MINUTES = 30;
 
-  // WhatsApp Business Cloud API (Meta Graph API). Override only for isolated tests.
+  // WhatsApp Business Cloud API (Meta Graph API).
+  // Per-clinic encrypted credentials in `whatsapp_accounts` take precedence;
+  // WHATSAPP_PROVIDER=meta enables an optional platform-wide env fallback.
+  @IsIn(['none', 'meta'])
+  WHATSAPP_PROVIDER: 'none' | 'meta' = 'none';
+
+  @ValidateIf((e: Env) => e.WHATSAPP_PROVIDER === 'meta') @IsString() @MinLength(1)
+  WHATSAPP_ACCESS_TOKEN?: string;
+
+  @ValidateIf((e: Env) => e.WHATSAPP_PROVIDER === 'meta') @IsString() @MinLength(1)
+  WHATSAPP_PHONE_NUMBER_ID?: string;
+
+  @ValidateIf((e: Env) => e.WHATSAPP_PROVIDER === 'meta') @IsString() @MinLength(1)
+  WHATSAPP_BUSINESS_ACCOUNT_ID?: string;
+
+  @IfSet() @Matches(/^v\d{1,2}\.\d{1,2}$/)
+  WHATSAPP_API_VERSION = 'v25.0';
+
+  @ValidateIf((e: Env) => e.WHATSAPP_PROVIDER === 'meta') @IsString() @MinLength(1)
+  WHATSAPP_WEBHOOK_VERIFY_TOKEN?: string;
+
+  @ValidateIf((e: Env) => e.WHATSAPP_PROVIDER === 'meta') @IsString() @MinLength(1)
+  WHATSAPP_APP_SECRET?: string;
+
+  /** Optional clinic UUID when routing platform .env WhatsApp webhooks without a clinic row. */
+  @IfSet() @Matches(/^[0-9a-f-]{36}$/i)
+  WHATSAPP_DEFAULT_CLINIC_ID?: string;
+
+  /** Public base URL (origin only) for Meta WhatsApp webhooks. Defaults to APP_PUBLIC_URL. */
+  @IfSet() @IsUrl({ require_tld: false, require_protocol: true })
+  WHATSAPP_WEBHOOK_BASE_URL?: string;
+
+  /** Stable registered backend webhook route path for Meta WhatsApp webhooks. */
+  @IfSet() @Matches(/^\/[a-zA-Z0-9/_-]+$/)
+  WHATSAPP_WEBHOOK_PATH = DEFAULT_WHATSAPP_WEBHOOK_PATH;
+
+  // Override only for isolated tests.
   @IfSet() @IsUrl({ require_tld: false, require_protocol: true })
   WHATSAPP_GRAPH_BASE_URL = 'https://graph.facebook.com';
 
@@ -186,8 +241,8 @@ export function validateEnv(raw: Record<string, unknown>): Env {
     if (env.GOOGLE_API_BASE_URL !== 'https://www.googleapis.com') {
       throw new Error('Invalid environment configuration:\n  GOOGLE_API_BASE_URL: override is not allowed in production');
     }
-    if (env.GOOGLE_INTEGRATION_ENABLED === 'true' && env.GOOGLE_REDIRECT_URI && !env.GOOGLE_REDIRECT_URI.startsWith('https://')) {
-      throw new Error('Invalid environment configuration:\n  GOOGLE_REDIRECT_URI: must use https:// in production');
+    if (env.GOOGLE_INTEGRATION_ENABLED === 'true' && env.GOOGLE_REDIRECT_URI && !isHttpsOrLoopbackHttp(env.GOOGLE_REDIRECT_URI)) {
+      throw new Error('Invalid environment configuration:\n  GOOGLE_REDIRECT_URI: must use https:// in production (or http://localhost / 127.0.0.1 for local dev)');
     }
     if (env.GOOGLE_WEBHOOK_BASE_URL && !env.GOOGLE_WEBHOOK_BASE_URL.startsWith('https://')) {
       throw new Error('Invalid environment configuration:\n  GOOGLE_WEBHOOK_BASE_URL: must use https:// in production');
@@ -195,9 +250,21 @@ export function validateEnv(raw: Record<string, unknown>): Env {
     if (env.WHATSAPP_GRAPH_BASE_URL !== 'https://graph.facebook.com') {
       throw new Error('Invalid environment configuration:\n  WHATSAPP_GRAPH_BASE_URL: override is not allowed in production');
     }
+    if (env.WHATSAPP_WEBHOOK_BASE_URL && !isHttpsOrLoopbackHttp(env.WHATSAPP_WEBHOOK_BASE_URL)) {
+      throw new Error('Invalid environment configuration:\n  WHATSAPP_WEBHOOK_BASE_URL: must use https:// in production (or http://localhost / 127.0.0.1 for local dev)');
+    }
     if (env.SMS_API_URL && !env.SMS_API_URL.startsWith('https://')) {
       throw new Error('Invalid environment configuration:\n  SMS_API_URL: must use https:// in production');
     }
   }
   return env;
+}
+
+/** RFC 8252 loopback exception: Google OAuth and local dev permit http://localhost and 127.0.0.1. */
+function isHttpsOrLoopbackHttp(rawUrl: string): boolean {
+  try {
+    return new URL(rawUrl).protocol === 'https:' || isLoopbackHttpUrl(rawUrl);
+  } catch {
+    return false;
+  }
 }

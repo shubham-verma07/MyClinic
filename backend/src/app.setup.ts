@@ -7,6 +7,7 @@ import cookieParser from 'cookie-parser';
 import { json } from 'express';
 import helmet from 'helmet';
 import { BRAND } from './common/brand.js';
+import { DEFAULT_WHATSAPP_WEBHOOK_PATH } from './config/urls.js';
 import { PHOTO_MAX_BYTES, PHOTO_TYPES } from './modules/doctors/doctors.dto.js';
 import type { Env } from './config/env.js';
 
@@ -21,8 +22,10 @@ export function configureApp(app: NestExpressApplication): void {
     limit: '100kb',
     verify: (req: IncomingMessage & { originalUrl?: string; rawBody?: Buffer }, _res: unknown, buf: Buffer) => {
       // Only capture raw bytes for HMAC-SHA256 webhook signature verification.
+      const waPath = process.env.WHATSAPP_WEBHOOK_PATH?.trim() || DEFAULT_WHATSAPP_WEBHOOK_PATH;
       if (
-        req.originalUrl?.startsWith('/api/v1/webhooks/whatsapp')
+        req.originalUrl?.startsWith(waPath)
+        || req.originalUrl?.startsWith(DEFAULT_WHATSAPP_WEBHOOK_PATH)
         || req.originalUrl?.startsWith('/api/v1/webhooks/email')
         || req.originalUrl?.startsWith('/api/v1/webhooks/sms')
       ) {

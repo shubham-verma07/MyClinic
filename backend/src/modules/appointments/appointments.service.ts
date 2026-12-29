@@ -485,6 +485,197 @@ export class AppointmentsService {
     return body;
   }
 
+  /**
+   * Books an appointment from a trusted external channel (e.g. WhatsApp self-service)
+   * without impersonating a staff member. Enforces the exact same locks, availability,
+   * Google Calendar BLOCK check, double-booking guard, numbering, approval policy, and outbox.
+   */
+  async createExternalBooking(
+    tenantId: string,
+    input: {
+      branchId: string;
+      doctorId: string;
+      patientId: string;
+      startsAt: Date;
+      source: 'WHATSAPP';
+      idempotencyKey: string;
+      notes?: string;
+    },
+  ) {
+    let pendingCalendarJob: { syncJobId: string; doctorProfileId: string; appointmentId: string } | null = null;
+    const { body } = await this.db.tenant({ tenantId, userId: '' }, (tx) =>
+      this.idempotency.run(tx, tenantId, 'appointments.external', input.idempotencyKey, {
+        branchId: input.branchId,
+        doctorId: input.doctorId,
+        patientId: input.patientId,
+        startsAt: input.startsAt.toISOString(),
+        source: input.source,
+      }, async () => {
+        const [clinic] = await tx.$queryRaw<{ id: string; code: string; timezone: string }[]>`
+          SELECT id, code, timezone FROM clinics WHERE id = ${tenantId}::uuid FOR SHARE
+        `;
+        if (!clinic) throw AppError.notFound('Clinic');
+
+        await lockDoctor(tx, tenantId, input.doctorId);
+
+        const doctor = await tx.doctorProfile.findFirst({
+          where: { id: input.doctorId, tenantId, isActive: true, membership: { status: 'ACTIVE' } },
+          select: { id: true, membership: { select: { displayName: true } } },
+        });
+        if (!doctor) throw AppError.notFound('Doctor');
+
+        const branch = await tx.branch.findFirst({
+          where: { id: input.branchId, tenantId, isActive: true },
+          select: { id: true, name: true },
+        });
+        if (!branch) throw AppError.notFound('Branch');
+
+        const patient = await tx.patient.findFirst({
+          where: { id: input.patientId, tenantId, isActive: true, erasedAt: null, mergedIntoId: null },
+          select: { id: true, fullName: true },
+        });
+        if (!patient) throw AppError.notFound('Patient');
+
+        const { settings, appointmentType, durationMinutes } = await resolveAppointmentType(tx, tenantId, undefined);
+        const now = new Date();
+
+        await tx.appointmentHold.deleteMany({
+          where: { tenantId, doctorProfileId: input.doctorId, expiresAt: { lte: now } },
+        });
+
+        const staleMinutes = this.config.get('GOOGLE_STALE_SYNC_MINUTES', { infer: true });
+        const syncHealth = (await calendarSyncHealthOf(tx, tenantId, [input.doctorId], staleMinutes, now)).get(input.doctorId);
+        if (syncHealth && syncHealth.isStale && syncHealth.unavailablePolicy === 'BLOCK') {
+          throw AppError.conflict(
+            'CALENDAR_UNAVAILABLE',
+            syncHealth.warning ?? 'Google Calendar is currently unavailable; booking is paused for this doctor.',
+          );
+        }
+
+        const slot = await this.availabilityService.assertFree(tx, tenantId, {
+          doctorId: input.doctorId,
+          branchId: input.branchId,
+          startsAt: input.startsAt,
+          durationMinutes,
+        });
+
+        const needsApproval = settings.requireApprovalForExternal;
+        const status: AppointmentStatus = needsApproval ? 'PENDING_APPROVAL' : 'CONFIRMED';
+        const approvalExpiresAt = needsApproval
+          ? new Date(now.getTime() + settings.approvalExpiryMinutes * 60_000)
+          : null;
+
+        const dateKey = localDay(slot.startsAt, clinic.timezone).replaceAll('-', '');
+        const appointmentNumber = await this.numbering.next(tx, tenantId, clinic.code, dateKey);
+
+        const appointment = await tx.appointment
+          .create({
+            data: {
+              tenantId,
+              branchId: branch.id,
+              doctorProfileId: doctor.id,
+              patientId: patient.id,
+              appointmentNumber,
+              source: input.source,
+              appointmentType,
+              notes: input.notes ?? null,
+              status,
+              startsAt: slot.startsAt,
+              endsAt: slot.endsAt,
+              createdBy: null,
+              approvalExpiresAt,
+            },
+          })
+          .catch(rethrowSlotError);
+
+        const statusLog = await tx.appointmentStatusLog.create({
+          data: {
+            tenantId,
+            appointmentId: appointment.id,
+            fromStatus: null,
+            toStatus: status,
+            actorType: 'SYSTEM',
+            actorId: null,
+            actorName: 'WhatsApp Bot',
+            metadata: { source: input.source, autoConfirmed: !needsApproval },
+          },
+        });
+
+        const eventMeta = {
+          branchId: branch.id,
+          doctorProfileId: doctor.id,
+          appointmentNumber,
+          status,
+          source: input.source,
+        };
+        await this.outbox.enqueueAppointmentEvent(tx, {
+          tenantId,
+          appointmentId: appointment.id,
+          statusLogId: statusLog.id,
+          eventType: 'appointment.created',
+          metadata: eventMeta,
+        });
+        await this.outbox.enqueueAppointmentEvent(tx, {
+          tenantId,
+          appointmentId: appointment.id,
+          statusLogId: statusLog.id,
+          eventType: needsApproval ? 'appointment.pending_approval' : 'appointment.approved',
+          metadata: eventMeta,
+        });
+
+        if (!needsApproval) {
+          const syncJobId = await this.calendarQueue.enqueueInTx(tx, {
+            tenantId,
+            doctorProfileId: doctor.id,
+            appointmentId: appointment.id,
+            jobType: 'EVENT_CREATE',
+            dedupeKey: `appt-create:${appointment.id}:${statusLog.id}`,
+            payload: { appointmentNumber },
+          });
+          if (syncJobId) {
+            pendingCalendarJob = { syncJobId, doctorProfileId: doctor.id, appointmentId: appointment.id };
+          }
+        }
+
+        await this.audit.record(tx, null, {
+          action: 'appointment.created',
+          entityType: 'appointment',
+          entityId: appointment.id,
+          tenantId,
+          metadata: { appointmentNumber, doctorProfileId: doctor.id, branchId: branch.id, source: input.source, status },
+        });
+
+        return {
+          statusCode: 201,
+          body: {
+            id: appointment.id,
+            appointmentNumber: appointment.appointmentNumber,
+            status: appointment.status,
+            startsAt: appointment.startsAt,
+            endsAt: appointment.endsAt,
+            doctorName: doctor.membership.displayName,
+            branchName: branch.name,
+            timezone: clinic.timezone,
+          },
+        };
+      }),
+    );
+
+    if (pendingCalendarJob) {
+      const job = pendingCalendarJob as { syncJobId: string; doctorProfileId: string; appointmentId: string };
+      void this.calendarQueue
+        .dispatchToBullMq({
+          syncJobId: job.syncJobId,
+          tenantId,
+          doctorProfileId: job.doctorProfileId,
+          appointmentId: job.appointmentId,
+          jobType: 'EVENT_CREATE',
+        })
+        .catch(() => {});
+    }
+    return body;
+  }
+
   async list(ctx: ClinicContext, q: AppointmentListQuery) {
     if (q.from && q.to && q.to < q.from) {
       throw AppError.badRequest('INVALID_DATES', 'The last day must not be before the first day.');

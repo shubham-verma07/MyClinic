@@ -5,6 +5,7 @@ import type { Redis } from 'ioredis';
 import type { ClinicContext } from '../../common/access.js';
 import { AppError } from '../../common/errors.js';
 import type { Env } from '../../config/env.js';
+import { DEFAULT_GOOGLE_CALLBACK_PATH } from '../../config/urls.js';
 import { CryptoService } from '../../crypto/crypto.service.js';
 import { TenantCipher } from '../../crypto/tenant-cipher.js';
 import { DbService } from '../../database/db.service.js';
@@ -15,7 +16,7 @@ import { sanitizeErrorMessage } from './recurrence.js';
 
 export const OAUTH_STATE_TTL_SECONDS = 600;
 export const OAUTH_BIND_COOKIE = 'gc_oauth_bind';
-export const OAUTH_COOKIE_PATH = '/api/v1/integrations/google/callback';
+export const OAUTH_COOKIE_PATH = DEFAULT_GOOGLE_CALLBACK_PATH;
 
 const REFRESH_COL = 'google_calendar_accounts.refresh_token_encrypted';
 const ACCESS_COL = 'google_calendar_accounts.access_token_encrypted';

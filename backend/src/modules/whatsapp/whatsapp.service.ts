@@ -5,6 +5,7 @@ import type { ClinicContext } from '../../common/access.js';
 import { AppError } from '../../common/errors.js';
 import { toPage, toSkipTake } from '../../common/pagination.js';
 import type { Env } from '../../config/env.js';
+import { buildWhatsappWebhookUrl } from '../../config/urls.js';
 import { CryptoService } from '../../crypto/crypto.service.js';
 import { DbService } from '../../database/db.service.js';
 import { Prisma } from '../../generated/prisma/client.js';
@@ -36,8 +37,25 @@ export class WhatsappService implements WhatsappMessenger {
     private readonly config: ConfigService<Env, true>,
   ) {}
 
+  private getPlatformEnvConfig() {
+    if (this.config.get('WHATSAPP_PROVIDER', { infer: true }) !== 'meta') return null;
+    const accessToken = this.config.get('WHATSAPP_ACCESS_TOKEN', { infer: true });
+    const phoneNumberId = this.config.get('WHATSAPP_PHONE_NUMBER_ID', { infer: true });
+    const wabaId = this.config.get('WHATSAPP_BUSINESS_ACCOUNT_ID', { infer: true });
+    const apiVersion = this.config.get('WHATSAPP_API_VERSION', { infer: true }) || 'v25.0';
+    const appSecret = this.config.get('WHATSAPP_APP_SECRET', { infer: true });
+    const verifyToken = this.config.get('WHATSAPP_WEBHOOK_VERIFY_TOKEN', { infer: true });
+    if (!accessToken || !phoneNumberId || !wabaId) return null;
+    return { accessToken, phoneNumberId, wabaId, apiVersion, appSecret, verifyToken };
+  }
+
   getStatus(ctx: ClinicContext) {
-    const publicUrl = this.config.get('APP_PUBLIC_URL', { infer: true }).replace(/\/+$/, '');
+    const webhookUrl = buildWhatsappWebhookUrl({
+      appPublicUrl: this.config.get('APP_PUBLIC_URL', { infer: true }),
+      whatsappWebhookBaseUrl: this.config.get('WHATSAPP_WEBHOOK_BASE_URL', { infer: true }),
+      whatsappWebhookPath: this.config.get('WHATSAPP_WEBHOOK_PATH', { infer: true }),
+    });
+    const platformConfig = this.getPlatformEnvConfig();
     return this.db.tenant(ctx, async (tx) => {
       const account = await tx.whatsappAccount.findFirst({
         where: { tenantId: ctx.tenantId },
@@ -61,15 +79,40 @@ export class WhatsappService implements WhatsappMessenger {
         },
       });
       if (!account) {
+        if (platformConfig) {
+          return {
+            configured: true,
+            source: 'env' as const,
+            webhookUrl,
+            account: {
+              id: 'env-default',
+              wabaId: platformConfig.wabaId,
+              phoneNumberId: platformConfig.phoneNumberId,
+              displayPhone: 'Platform default (.env)',
+              apiVersion: platformConfig.apiVersion,
+              status: 'CONNECTED' as const,
+              hasAccessToken: true,
+              hasAppSecret: Boolean(platformConfig.appSecret),
+              hasVerifyToken: Boolean(platformConfig.verifyToken),
+              webhookVerifiedAt: null,
+              lastMessageAt: null,
+              lastError: null,
+              connectedAt: null,
+              disconnectedAt: null,
+              updatedAt: null,
+            },
+          };
+        }
         return {
           configured: false,
-          webhookUrl: `${publicUrl}/api/v1/webhooks/whatsapp`,
+          webhookUrl,
           account: null,
         };
       }
       return {
         configured: Boolean(account.accessTokenEncrypted && account.appSecretEncrypted),
-        webhookUrl: `${publicUrl}/api/v1/webhooks/whatsapp`,
+        source: 'clinic' as const,
+        webhookUrl,
         account: {
           id: account.id,
           wabaId: account.wabaId,
@@ -149,7 +192,7 @@ export class WhatsappService implements WhatsappMessenger {
               wabaId: dto.wabaId.trim(),
               phoneNumberId: dto.phoneNumberId.trim(),
               displayPhone: normalizedPhone,
-              apiVersion: dto.apiVersion ?? 'v22.0',
+              apiVersion: dto.apiVersion ?? this.config.get('WHATSAPP_API_VERSION', { infer: true }) ?? 'v25.0',
               accessTokenEncrypted,
               appSecretEncrypted,
               verifyTokenHash,
@@ -287,14 +330,12 @@ export class WhatsappService implements WhatsappMessenger {
     if (!normalized) throw AppError.badRequest('INVALID_PHONE', 'Invalid recipient phone number.');
 
     const cipher = await this.crypto.forTenant(scope);
-    const prep = await this.db.tenant(scope, async (tx) => {
+    const platformConfig = this.getPlatformEnvConfig();
+    const preparedSend = await this.db.tenant(scope, async (tx) => {
       const account = await tx.whatsappAccount.findFirst({
         where: { tenantId: message.tenantId, status: 'CONNECTED' },
         select: { id: true, phoneNumberId: true, apiVersion: true, accessTokenEncrypted: true },
       });
-      if (!account?.accessTokenEncrypted) {
-        throw AppError.conflict('WHATSAPP_NOT_CONNECTED', 'WhatsApp Business Cloud API is not connected for this clinic.');
-      }
 
       const phoneIndex = cipher.lookup('patients.phone_encrypted', normalized);
       const suppressed = await tx.notificationSuppression.findUnique({
@@ -305,86 +346,145 @@ export class WhatsappService implements WhatsappMessenger {
         throw AppError.conflict('NO_MESSAGE_CONSENT', `Recipient is suppressed (${suppressed.reason}).`);
       }
 
-      if (message.patientId) {
-        const consented = await isConsented(tx, message.tenantId, message.patientId, 'APPOINTMENT_MESSAGES');
-        if (!consented) {
-          await tx.whatsappMessage.create({
-            data: {
-              tenantId: message.tenantId,
-              accountId: account.id,
-              patientId: message.patientId,
-              appointmentId: message.appointmentId,
-              direction: 'OUTBOUND',
-              messageType: 'TEMPLATE',
-              templateName: message.template,
-              phoneIndex: cipher.lookup('patients.phone_encrypted', normalized),
-              phoneLast4: phoneLast4(normalized),
-              summary: `Skipped template ${message.template}: no active consent`,
-              status: 'SKIPPED_NO_CONSENT',
-            },
-          });
-          throw AppError.conflict('NO_MESSAGE_CONSENT', 'Patient has not granted APPOINTMENT_MESSAGES consent.');
+      if (account?.accessTokenEncrypted) {
+        if (message.patientId) {
+          const consented = await isConsented(tx, message.tenantId, message.patientId, 'APPOINTMENT_MESSAGES');
+          if (!consented) {
+            await tx.whatsappMessage.create({
+              data: {
+                tenantId: message.tenantId,
+                accountId: account.id,
+                patientId: message.patientId,
+                appointmentId: message.appointmentId,
+                direction: 'OUTBOUND',
+                messageType: 'TEMPLATE',
+                templateName: message.template,
+                phoneIndex,
+                phoneLast4: phoneLast4(normalized),
+                summary: `Skipped template ${message.template}: no active consent`,
+                status: 'SKIPPED_NO_CONSENT',
+              },
+            });
+            throw AppError.conflict('NO_MESSAGE_CONSENT', 'Patient has not granted APPOINTMENT_MESSAGES consent.');
+          }
         }
+
+        const logRow = await tx.whatsappMessage.create({
+          data: {
+            tenantId: message.tenantId,
+            accountId: account.id,
+            patientId: message.patientId,
+            appointmentId: message.appointmentId,
+            direction: 'OUTBOUND',
+            messageType: 'TEMPLATE',
+            templateName: message.template,
+            phoneIndex,
+            phoneLast4: phoneLast4(normalized),
+            summary: `Template: ${message.template}`,
+            status: 'QUEUED',
+          },
+          select: { id: true },
+        });
+        return {
+          accountId: account.id,
+          phoneNumberId: account.phoneNumberId,
+          apiVersion: account.apiVersion,
+          accessToken: cipher.decrypt('whatsapp_accounts.access_token_encrypted', account.id, account.accessTokenEncrypted),
+          logId: logRow.id,
+        };
       }
 
-      const logRow = await tx.whatsappMessage.create({
-        data: {
-          tenantId: message.tenantId,
-          accountId: account.id,
-          patientId: message.patientId,
-          appointmentId: message.appointmentId,
-          direction: 'OUTBOUND',
-          messageType: 'TEMPLATE',
-          templateName: message.template,
-          phoneIndex: cipher.lookup('patients.phone_encrypted', normalized),
-          phoneLast4: phoneLast4(normalized),
-          summary: `Template: ${message.template}`,
-          status: 'QUEUED',
-        },
-        select: { id: true },
-      });
-      return {
-        accountId: account.id,
-        phoneNumberId: account.phoneNumberId,
-        apiVersion: account.apiVersion,
-        accessToken: cipher.decrypt('whatsapp_accounts.access_token_encrypted', account.id, account.accessTokenEncrypted),
-        logId: logRow.id,
-      };
+      if (platformConfig) {
+        if (message.patientId) {
+          const consented = await isConsented(tx, message.tenantId, message.patientId, 'APPOINTMENT_MESSAGES');
+          if (!consented) {
+            await tx.whatsappMessage.create({
+              data: {
+                tenantId: message.tenantId,
+                accountId: null,
+                patientId: message.patientId,
+                appointmentId: message.appointmentId,
+                direction: 'OUTBOUND',
+                messageType: 'TEMPLATE',
+                templateName: message.template,
+                phoneIndex,
+                phoneLast4: phoneLast4(normalized),
+                summary: `Skipped template ${message.template}: no active consent`,
+                status: 'SKIPPED_NO_CONSENT',
+              },
+            });
+            throw AppError.conflict('NO_MESSAGE_CONSENT', 'Patient has not granted APPOINTMENT_MESSAGES consent.');
+          }
+        }
+        const logRow = await tx.whatsappMessage.create({
+          data: {
+            tenantId: message.tenantId,
+            accountId: null,
+            patientId: message.patientId,
+            appointmentId: message.appointmentId,
+            direction: 'OUTBOUND',
+            messageType: 'TEMPLATE',
+            templateName: message.template,
+            phoneIndex,
+            phoneLast4: phoneLast4(normalized),
+            summary: `Template: ${message.template}`,
+            status: 'QUEUED',
+          },
+          select: { id: true },
+        });
+        return {
+          accountId: null as string | null,
+          phoneNumberId: platformConfig.phoneNumberId,
+          apiVersion: platformConfig.apiVersion,
+          accessToken: platformConfig.accessToken,
+          logId: logRow.id as string | null,
+        };
+      }
+
+      throw AppError.conflict('WHATSAPP_NOT_CONNECTED', 'WhatsApp Business Cloud API is not connected for this clinic.');
     });
 
     try {
       const result = await this.client.sendTemplate({
-        apiVersion: prep.apiVersion,
-        phoneNumberId: prep.phoneNumberId,
-        accessToken: prep.accessToken,
+        apiVersion: preparedSend.apiVersion,
+        phoneNumberId: preparedSend.phoneNumberId,
+        accessToken: preparedSend.accessToken,
         to: normalized,
         template: message.template,
         variables: message.variables,
       });
-      await this.db.tenant(scope, async (tx) => {
-        await tx.whatsappMessage.update({
-          where: { id: prep.logId },
-          data: { status: 'SENT', providerMessageId: result.providerMessageId },
+      if (preparedSend.logId) {
+        await this.db.tenant(scope, async (tx) => {
+          await tx.whatsappMessage.update({
+            where: { id: preparedSend.logId! },
+            data: { status: 'SENT', providerMessageId: result.providerMessageId },
+          });
+          if (preparedSend.accountId) {
+            await tx.whatsappAccount.update({
+              where: { id: preparedSend.accountId },
+              data: { lastMessageAt: new Date(), lastError: null },
+            });
+          }
         });
-        await tx.whatsappAccount.update({
-          where: { id: prep.accountId },
-          data: { lastMessageAt: new Date(), lastError: null },
-        });
-      });
+      }
       return result;
     } catch (err) {
       const errorCode = err instanceof WhatsappApiError ? err.errorCode : 'SEND_FAILED';
       const errorMessage = sanitizeWhatsappError((err as Error).message || 'WhatsApp send failed');
-      await this.db.tenant(scope, async (tx) => {
-        await tx.whatsappMessage.update({
-          where: { id: prep.logId },
-          data: { status: 'FAILED', errorCode, errorMessage },
+      if (preparedSend.logId) {
+        await this.db.tenant(scope, async (tx) => {
+          await tx.whatsappMessage.update({
+            where: { id: preparedSend.logId! },
+            data: { status: 'FAILED', errorCode, errorMessage },
+          });
+          if (preparedSend.accountId) {
+            await tx.whatsappAccount.update({
+              where: { id: preparedSend.accountId },
+              data: { lastError: errorMessage },
+            });
+          }
         });
-        await tx.whatsappAccount.update({
-          where: { id: prep.accountId },
-          data: { lastError: errorMessage },
-        });
-      });
+      }
       throw err;
     }
   }
@@ -396,6 +496,7 @@ export async function runWhatsappWorkerTick(
   crypto: CryptoService,
   client: WhatsappClient,
   now = new Date(),
+  config?: ConfigService<Env, true>,
 ): Promise<WhatsappWorkerResult> {
   const clinics = await db.platform('', (tx) => tx.clinic.findMany({ where: { status: 'ACTIVE' }, select: { id: true } }));
   const totals: WhatsappWorkerResult = { sent: 0, skippedNoConsent: 0, failed: 0, dead: 0 };
@@ -428,9 +529,13 @@ export async function runWhatsappWorkerTick(
       if (jobs.length === 0) continue;
 
       const cipher = await crypto.forTenant(scope);
-      const service = new WhatsappService(db, crypto, { record: async () => undefined } as unknown as AuditService, client, {
-        get: () => 'https://graph.facebook.com',
-      } as unknown as ConfigService<Env, true>);
+      const service = new WhatsappService(
+        db,
+        crypto,
+        { record: async () => undefined } as unknown as AuditService,
+        client,
+        config ?? ({ get: (key: string) => (key === 'WHATSAPP_GRAPH_BASE_URL' ? 'https://graph.facebook.com' : key === 'WHATSAPP_PROVIDER' ? 'none' : undefined) } as unknown as ConfigService<Env, true>),
+      );
 
       for (const job of jobs) {
         const payload = (job.payload && typeof job.payload === 'object' ? job.payload : {}) as Record<string, string>;

@@ -64,7 +64,8 @@ model Clinic {
   memberships          Membership[]
   auditLogs            AuditLog[]
   patients             Patient[]
-  whatsappAccounts     WhatsappAccount[]
+  whatsappAccounts      WhatsappAccount[]
+  whatsappConversations WhatsappConversation[]
   notificationJobs     NotificationJob[]
   subscriptions        Subscription[]
   dataKeys             TenantDataKey[]
@@ -492,7 +493,8 @@ model Patient {
   consents        ConsentRecord[]
   erasureRequests ErasureRequest[]
   accessLogs      PatientAccessLog[]
-  whatsappMessages WhatsappMessage[]
+  whatsappMessages      WhatsappMessage[]
+  whatsappConversations WhatsappConversation[]
 
   @@unique([tenantId, id])
   @@index([tenantId, phoneIndex])
@@ -574,8 +576,9 @@ model WhatsappAccount {
   createdAt            DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt            DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  clinic   Clinic            @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  messages WhatsappMessage[]
+  clinic        Clinic                 @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  messages      WhatsappMessage[]
+  conversations WhatsappConversation[]
 
   @@unique([tenantId, id])
   @@index([tenantId])
@@ -586,7 +589,7 @@ model WhatsappAccount {
 model WhatsappMessage {
   id                String                @id @default(uuid(7)) @db.Uuid
   tenantId          String                @map("tenant_id") @db.Uuid
-  accountId         String                @map("account_id") @db.Uuid
+  accountId         String?               @map("account_id") @db.Uuid
   patientId         String?               @map("patient_id") @db.Uuid
   appointmentId     String?               @map("appointment_id") @db.Uuid
   providerMessageId String?               @map("provider_message_id") @db.VarChar(160)
@@ -602,14 +605,37 @@ model WhatsappMessage {
   createdAt         DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  account     WhatsappAccount @relation(fields: [tenantId, accountId], references: [tenantId, id], onDelete: Cascade)
-  patient     Patient?        @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: SetNull)
-  appointment Appointment?    @relation(fields: [tenantId, appointmentId], references: [tenantId, id], onDelete: SetNull)
+  account     WhatsappAccount? @relation(fields: [tenantId, accountId], references: [tenantId, id], onDelete: Cascade)
+  patient     Patient?         @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: SetNull)
+  appointment Appointment?     @relation(fields: [tenantId, appointmentId], references: [tenantId, id], onDelete: SetNull)
 
   @@index([tenantId, createdAt(sort: Desc)])
   @@index([tenantId, status])
   @@index([tenantId, patientId])
   @@map("whatsapp_messages")
+}
+
+/// Durable WhatsApp self-service appointment booking conversation state per (clinic, phone).
+model WhatsappConversation {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  accountId  String?  @map("account_id") @db.Uuid
+  patientId  String?  @map("patient_id") @db.Uuid
+  phoneIndex String   @map("phone_index") @db.Char(64)
+  phoneLast4 String?  @map("phone_last4") @db.VarChar(4)
+  state      String   @default("IDLE") @db.VarChar(32)
+  data       Json     @default("{}")
+  expiresAt  DateTime @map("expires_at") @db.Timestamptz(3)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  clinic  Clinic           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  account WhatsappAccount? @relation(fields: [tenantId, accountId], references: [tenantId, id], onDelete: SetNull)
+  patient Patient?         @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: SetNull)
+
+  @@unique([tenantId, phoneIndex])
+  @@index([tenantId, expiresAt])
+  @@map("whatsapp_conversations")
 }
 
 model GoogleCalendarAccount {

@@ -89,6 +89,9 @@ beforeAll(async () => {
     const { rows: [wa] } = await owner.query(`SELECT id FROM whatsapp_accounts WHERE tenant_id = $1`, [t]);
     await q(`INSERT INTO whatsapp_messages (id, tenant_id, account_id, patient_id, direction, message_type, status)
              VALUES ($1, $2, $3, $4, 'OUTBOUND', 'TEMPLATE', 'SENT')`, [randomUUID(), t, wa.id, f.patient]);
+    await q(`INSERT INTO whatsapp_conversations (id, tenant_id, account_id, patient_id, phone_index, phone_last4, state, data, expires_at)
+             VALUES ($1, $2, $3, $4, $5, '1234', 'IDLE', '{}'::jsonb, now() + interval '15 minutes')`,
+      [randomUUID(), t, wa.id, f.patient, 'b'.repeat(64)]);
     await q(`INSERT INTO google_calendar_accounts (id, tenant_id, doctor_profile_id, google_email, calendar_id) VALUES ($1, $2, $3, 'g', 'c') RETURNING id`, [randomUUID(), t, f.doctor]);
     const { rows: [gc] } = await owner.query(`SELECT id FROM google_calendar_accounts WHERE tenant_id = $1`, [t]);
     const extEventId = randomUUID();
@@ -208,6 +211,7 @@ describe('every table with a tenant_id', () => {
       'calendar_conflicts',
       'calendar_sync_logs',
       'whatsapp_messages',
+      'whatsapp_conversations',
       'notifications',
       'notification_preferences',
       'notification_templates',
@@ -389,7 +393,7 @@ describe('sensitive data', () => {
       'doctor_leaves', 'clinic_holidays', 'schedule_changes', 'appointment_holds', 'scheduling_settings',
       'appointment_sequences', 'appointment_status_logs', 'appointment_reschedule_requests', 'appointment_cancellations', 'idempotency_records',
       'google_calendar_selections', 'calendar_events', 'external_calendar_events', 'external_calendar_busy_periods',
-      'calendar_sync_states', 'calendar_watch_channels', 'calendar_sync_jobs', 'calendar_conflicts', 'calendar_sync_logs', 'whatsapp_messages',
+      'calendar_sync_states', 'calendar_watch_channels', 'calendar_sync_jobs', 'calendar_conflicts', 'calendar_sync_logs', 'whatsapp_messages', 'whatsapp_conversations',
       'notifications', 'notification_preferences', 'notification_templates', 'notification_rules',
       'notification_deliveries', 'appointment_reminders', 'notification_provider_accounts', 'notification_webhook_events', 'notification_suppressions']) {
       expect((await as({ scope: 'platform' }, `SELECT 1 FROM ${table}`)).rowCount, table).toBe(0);

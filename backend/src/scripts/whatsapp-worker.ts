@@ -1,3 +1,4 @@
+import 'reflect-metadata';
 import { ConfigService } from '@nestjs/config';
 import { validateEnv, type Env } from '../config/env.js';
 import { CryptoService } from '../crypto/crypto.service.js';
@@ -13,10 +14,11 @@ const keys = env.KMS_PROVIDER === 'aws'
   ? new AwsKeyManager(env.KMS_KEY_ID!, env.AWS_REGION!, env.KMS_ENDPOINT || undefined)
   : new LocalKeyManager(env.ENCRYPTION_LOCAL_KEYS!);
 const crypto = new CryptoService(db, keys);
-const client = new WhatsappClient({ get: (k: keyof Env) => env[k] } as unknown as ConfigService<Env, true>);
+const config = { get: (k: keyof Env) => env[k] } as unknown as ConfigService<Env, true>;
+const client = new WhatsappClient(config);
 
 try {
-  const result = await runWhatsappWorkerTick(db, crypto, client);
+  const result = await runWhatsappWorkerTick(db, crypto, client, new Date(), config);
   console.log(
     `WhatsApp outbox: ${result.sent} sent, ${result.skippedNoConsent} skipped (no consent), `
       + `${result.failed} failed, ${result.dead} dead.`,

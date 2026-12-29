@@ -1,9 +1,12 @@
+import { timingSafeEqual } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { AppError } from '../../common/errors.js';
+import type { Env } from '../../config/env.js';
 import { CryptoService } from '../../crypto/crypto.service.js';
 import { DbService } from '../../database/db.service.js';
 import type { NotificationDeliveryStatus, WhatsappMessageStatus } from '../../generated/prisma/enums.js';
-import { isConsented } from '../privacy/consent.js';
+import { WhatsappBookingService } from './whatsapp-booking.service.js';
 import { WhatsappClient } from './whatsapp.client.js';
 import {
   classifyInboundCommand,
@@ -15,7 +18,7 @@ import {
 } from './whatsapp.security.js';
 
 interface LookedUpAccount {
-  id: string;
+  id: string | null;
   tenant_id: string;
   waba_id: string;
   phone_number_id: string;
@@ -31,17 +34,46 @@ export class WhatsappWebhookService {
     private readonly db: DbService,
     private readonly crypto: CryptoService,
     private readonly client: WhatsappClient,
+    private readonly config: ConfigService<Env, true>,
+    private readonly booking: WhatsappBookingService,
   ) {}
 
+  private getPlatformEnvConfig() {
+    if (this.config.get('WHATSAPP_PROVIDER', { infer: true }) !== 'meta') return null;
+    const phoneNumberId = this.config.get('WHATSAPP_PHONE_NUMBER_ID', { infer: true });
+    const wabaId = this.config.get('WHATSAPP_BUSINESS_ACCOUNT_ID', { infer: true }) ?? '';
+    const appSecret = this.config.get('WHATSAPP_APP_SECRET', { infer: true });
+    const verifyToken = this.config.get('WHATSAPP_WEBHOOK_VERIFY_TOKEN', { infer: true });
+    const accessToken = this.config.get('WHATSAPP_ACCESS_TOKEN', { infer: true }) ?? null;
+    const apiVersion = this.config.get('WHATSAPP_API_VERSION', { infer: true }) || 'v25.0';
+    const defaultClinicId = this.config.get('WHATSAPP_DEFAULT_CLINIC_ID', { infer: true });
+    if (!phoneNumberId || !appSecret) return null;
+    return { phoneNumberId, wabaId, appSecret, verifyToken, accessToken, apiVersion, defaultClinicId };
+  }
+
+  /**
+   * Meta GET webhook verification challenge.
+   * Returns HTTP 403 for missing parameters, invalid hub.mode, or unrecognized verify tokens.
+   */
   async verifyChallenge(mode?: string, token?: string, challenge?: string): Promise<string> {
     if (mode !== 'subscribe' || !token || !challenge) {
-      throw AppError.unauthorized('INVALID_WEBHOOK', 'Invalid WhatsApp webhook verification parameters.');
+      throw AppError.forbidden('INVALID_WEBHOOK', 'Invalid WhatsApp webhook verification parameters.');
     }
     const tokenHash = hashVerifyToken(token);
     const matches = await this.db.auth((tx) => tx.$queryRaw<{ id: string; tenant_id: string }[]>`
       SELECT id, tenant_id FROM app.lookup_whatsapp_verify_token(${tokenHash}::char(64))`);
     if (matches.length === 0) {
-      throw AppError.unauthorized('INVALID_WEBHOOK', 'Webhook verify token was not recognized.');
+      const envVerifyToken = this.config.get('WHATSAPP_PROVIDER', { infer: true }) === 'meta'
+        ? this.config.get('WHATSAPP_WEBHOOK_VERIFY_TOKEN', { infer: true })
+        : undefined;
+      if (envVerifyToken) {
+        const expectedHash = Buffer.from(hashVerifyToken(envVerifyToken), 'hex');
+        const actualHash = Buffer.from(tokenHash, 'hex');
+        if (expectedHash.length === actualHash.length && timingSafeEqual(expectedHash, actualHash)) {
+          return challenge;
+        }
+      }
+      throw AppError.forbidden('INVALID_WEBHOOK', 'Webhook verify token was not recognized.');
     }
     const match = matches[0];
     await this.db.tenant({ tenantId: match.tenant_id, userId: '' }, (tx) => tx.whatsappAccount.update({
@@ -69,13 +101,36 @@ export class WhatsappWebhookService {
     let processedMessages = 0;
     let processedStatuses = 0;
 
-    // Verify signature for every referenced account BEFORE writing or reading tenant data.
+    // Verify X-Hub-Signature-256 for every referenced account BEFORE reading or writing tenant data.
+    const platformConfig = this.getPlatformEnvConfig();
     const verifiedAccounts = new Map<string, { account: LookedUpAccount; accessToken: string | null }>();
     for (const phoneNumberId of phoneNumberIds) {
-      const found = await this.db.auth((tx) => tx.$queryRaw<LookedUpAccount[]>`
+      const found = await this.db.auth((tx) => tx.$queryRaw<(Omit<LookedUpAccount, 'id'> & { id: string })[]>`
         SELECT id, tenant_id, waba_id, phone_number_id, status, api_version
         FROM app.lookup_whatsapp_account(${phoneNumberId})`);
       if (found.length === 0) {
+        if (platformConfig && phoneNumberId === platformConfig.phoneNumberId) {
+          if (!verifyMetaSignature(params.rawBody, params.signatureHeader, platformConfig.appSecret)) {
+            throw AppError.unauthorized('INVALID_SIGNATURE', 'Invalid Meta webhook signature.');
+          }
+          const tenantId = await this.resolveDefaultClinicId(platformConfig.defaultClinicId);
+          if (!tenantId) {
+            this.logger.warn('Received valid platform WhatsApp webhook but no ACTIVE clinic exists to route it.');
+            continue;
+          }
+          verifiedAccounts.set(phoneNumberId, {
+            account: {
+              id: null,
+              tenant_id: tenantId,
+              waba_id: platformConfig.wabaId,
+              phone_number_id: platformConfig.phoneNumberId,
+              status: 'CONNECTED',
+              api_version: platformConfig.apiVersion,
+            },
+            accessToken: platformConfig.accessToken,
+          });
+          continue;
+        }
         throw AppError.unauthorized('INVALID_WEBHOOK', 'Unknown WhatsApp phone number ID.');
       }
       const account = found[0];
@@ -101,52 +156,56 @@ export class WhatsappWebhookService {
     }
 
     for (const status of parsed.statuses) {
-      const ctx = verifiedAccounts.get(status.phoneNumberId);
-      if (!ctx) continue;
-      const scope = { tenantId: ctx.account.tenant_id, userId: '' };
+      const verifiedAccount = verifiedAccounts.get(status.phoneNumberId);
+      if (!verifiedAccount) continue;
+      const scope = { tenantId: verifiedAccount.account.tenant_id, userId: '' };
       const now = new Date();
-      await this.db.tenant(scope, async (tx) => {
+      const recorded = await this.db.tenant(scope, async (tx) => {
         try {
           await tx.notificationWebhookEvent.create({
             data: {
-              tenantId: ctx.account.tenant_id,
+              tenantId: verifiedAccount.account.tenant_id,
               channel: 'WHATSAPP',
               provider: 'whatsapp_cloud_api',
-              externalEventId: `${status.providerMessageId}:${status.status}`,
+              externalEventId: `status:${status.providerMessageId}:${status.status}`,
               eventStatus: status.status,
               processedAt: now,
             },
           });
         } catch (err) {
           if ((err as { code?: string }).code === 'P2002') {
-            return;
+            return false;
           }
           throw err;
         }
-        const allowedWa: WhatsappMessageStatus[] =
+        const allowedWhatsappStatuses: WhatsappMessageStatus[] =
           status.status === 'SENT' ? ['QUEUED', 'SENT']
             : status.status === 'DELIVERED' ? ['QUEUED', 'SENT', 'DELIVERED']
               : status.status === 'READ' ? ['QUEUED', 'SENT', 'DELIVERED', 'READ']
                 : ['QUEUED', 'SENT', 'FAILED'];
         await tx.whatsappMessage.updateMany({
-          where: { tenantId: ctx.account.tenant_id, providerMessageId: status.providerMessageId, status: { in: allowedWa } },
+          where: {
+            tenantId: verifiedAccount.account.tenant_id,
+            providerMessageId: status.providerMessageId,
+            status: { in: allowedWhatsappStatuses },
+          },
           data: {
             status: status.status,
             ...(status.errorCode ? { errorCode: status.errorCode } : {}),
             ...(status.errorMessage ? { errorMessage: status.errorMessage } : {}),
           },
         });
-        const allowedDel: NotificationDeliveryStatus[] =
+        const allowedDeliveryStatuses: NotificationDeliveryStatus[] =
           status.status === 'SENT' ? ['QUEUED', 'ACCEPTED', 'SENT']
             : status.status === 'DELIVERED' ? ['QUEUED', 'ACCEPTED', 'SENT', 'DELIVERED']
               : status.status === 'READ' ? ['QUEUED', 'ACCEPTED', 'SENT', 'DELIVERED', 'READ']
                 : ['QUEUED', 'ACCEPTED', 'SENT', 'FAILED'];
         await tx.notificationDelivery.updateMany({
           where: {
-            tenantId: ctx.account.tenant_id,
+            tenantId: verifiedAccount.account.tenant_id,
             channel: 'WHATSAPP',
             providerMessageId: status.providerMessageId,
-            status: { in: allowedDel },
+            status: { in: allowedDeliveryStatuses },
           },
           data: {
             status: status.status,
@@ -157,40 +216,49 @@ export class WhatsappWebhookService {
             ...(status.errorMessage ? { failureReason: status.errorMessage } : {}),
           },
         });
+        return true;
       });
-      processedStatuses += 1;
+      if (recorded) processedStatuses += 1;
     }
 
     for (const msg of parsed.messages) {
-      const ctx = verifiedAccounts.get(msg.phoneNumberId);
-      if (!ctx) continue;
-      const scope = { tenantId: ctx.account.tenant_id, userId: '' };
+      const verifiedAccount = verifiedAccounts.get(msg.phoneNumberId);
+      if (!verifiedAccount) continue;
+      const scope = { tenantId: verifiedAccount.account.tenant_id, userId: '' };
       const cipher = await this.crypto.forTenant(scope);
       const phoneIndex = cipher.lookup('patients.phone_encrypted', msg.from);
       const command = classifyInboundCommand(msg.text);
 
-      const outcome = await this.db.tenant(scope, async (tx) => {
-        const existing = await tx.whatsappMessage.findFirst({
-          where: { tenantId: ctx.account.tenant_id, providerMessageId: msg.providerMessageId },
-          select: { id: true },
-        });
-        if (existing) return null;
+      // Persist & deduplicate inbound webhook event immediately.
+      const inbound = await this.db.tenant(scope, async (tx) => {
+        try {
+          await tx.notificationWebhookEvent.create({
+            data: {
+              tenantId: verifiedAccount.account.tenant_id,
+              channel: 'WHATSAPP',
+              provider: 'whatsapp_cloud_api',
+              externalEventId: `msg:${msg.providerMessageId}`,
+              eventStatus: 'RECEIVED',
+              processedAt: new Date(),
+            },
+          });
+        } catch (err) {
+          if ((err as { code?: string }).code === 'P2002') return { duplicate: true as const };
+          throw err;
+        }
 
         const matchingPatients = await tx.patient.findMany({
-          where: { tenantId: ctx.account.tenant_id, phoneIndex, erasedAt: null, isActive: true },
-          select: { id: true, fullName: true },
+          where: { tenantId: verifiedAccount.account.tenant_id, phoneIndex, erasedAt: null, isActive: true },
+          select: { id: true, mergedIntoId: true },
         });
-        const patient = matchingPatients[0] ?? null;
-        const clinic = await tx.clinic.findUnique({
-          where: { id: ctx.account.tenant_id },
-          select: { name: true, timezone: true },
-        });
+        // Prefer an unmerged record for message/booking linkage, while STOP withdraws across all matches.
+        const patient = matchingPatients.find((p) => !p.mergedIntoId) ?? matchingPatients[0] ?? null;
 
         try {
           await tx.whatsappMessage.create({
             data: {
-              tenantId: ctx.account.tenant_id,
-              accountId: ctx.account.id,
+              tenantId: verifiedAccount.account.tenant_id,
+              accountId: verifiedAccount.account.id,
               patientId: patient?.id ?? null,
               providerMessageId: msg.providerMessageId,
               direction: 'INBOUND',
@@ -202,19 +270,23 @@ export class WhatsappWebhookService {
             },
           });
         } catch (err) {
-          if ((err as { code?: string }).code === 'P2002') return null;
+          if ((err as { code?: string }).code === 'P2002') return { duplicate: true as const };
           throw err;
         }
-        await tx.whatsappAccount.update({
-          where: { id: ctx.account.id },
-          data: { lastMessageAt: new Date() },
-        });
 
+        if (verifiedAccount.account.id) {
+          await tx.whatsappAccount.update({
+            where: { id: verifiedAccount.account.id },
+            data: { lastMessageAt: new Date() },
+          });
+        }
+
+        // STOP executes synchronously for immediate DPDP opt-out compliance.
         if (command === 'STOP') {
           if (matchingPatients.length > 0) {
             await tx.consentRecord.createMany({
               data: matchingPatients.map((p) => ({
-                tenantId: ctx.account.tenant_id,
+                tenantId: verifiedAccount.account.tenant_id,
                 patientId: p.id,
                 purpose: 'APPOINTMENT_MESSAGES' as const,
                 action: 'WITHDRAWN' as const,
@@ -225,7 +297,7 @@ export class WhatsappWebhookService {
           }
           await tx.notificationSuppression.createMany({
             data: [{
-              tenantId: ctx.account.tenant_id,
+              tenantId: verifiedAccount.account.tenant_id,
               channel: 'WHATSAPP',
               addressIndex: phoneIndex,
               addressLast4: phoneLast4(msg.from),
@@ -234,93 +306,155 @@ export class WhatsappWebhookService {
             }],
             skipDuplicates: true,
           });
-          return {
-            reply: `You have been opted out of appointment messages from ${clinic?.name ?? 'our clinic'}. You can contact the reception desk anytime.`,
-            patientId: patient?.id ?? null,
-          };
-        }
-
-        if (!patient) {
-          return null;
-        }
-        const consented = await isConsented(tx, ctx.account.tenant_id, patient.id, 'APPOINTMENT_MESSAGES');
-        if (!consented) return null;
-
-        if (command === 'STATUS') {
-          const upcoming = await tx.appointment.findMany({
-            where: {
-              tenantId: ctx.account.tenant_id,
-              patientId: patient.id,
-              startsAt: { gte: new Date() },
-              status: { in: ['PENDING_APPROVAL', 'CONFIRMED', 'RESCHEDULE_REQUESTED'] },
-            },
-            orderBy: { startsAt: 'asc' },
-            take: 3,
-            select: {
-              appointmentNumber: true,
-              startsAt: true,
-              status: true,
-              doctorProfile: { select: { membership: { select: { displayName: true } } } },
-            },
+          await tx.whatsappConversation.updateMany({
+            where: { tenantId: verifiedAccount.account.tenant_id, phoneIndex },
+            data: { state: 'IDLE', data: {} },
           });
-          if (upcoming.length === 0) {
-            return {
-              reply: `You have no upcoming appointments at ${clinic?.name ?? 'the clinic'}. Reply HELP for options.`,
-              patientId: patient.id,
-            };
-          }
-          const tz = clinic?.timezone ?? 'Asia/Kolkata';
-          const lines = upcoming.map((a) => {
-            const when = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone: tz }).format(a.startsAt);
-            return `• ${a.appointmentNumber} — ${when} with ${a.doctorProfile.membership.displayName} (${a.status})`;
+          const clinic = await tx.clinic.findUnique({
+            where: { id: verifiedAccount.account.tenant_id },
+            select: { name: true },
           });
           return {
-            reply: `Upcoming appointments at ${clinic?.name ?? 'the clinic'}:\n${lines.join('\n')}\nReply STOP to opt out.`,
-            patientId: patient.id,
+            duplicate: false as const,
+            stopReply: {
+              reply: `You have been opted out of appointment messages from ${clinic?.name ?? 'our clinic'}. Reply START anytime to opt back in.`,
+              patientId: patient?.id ?? null,
+              summary: 'Opt-out confirmation (STOP)',
+            },
           };
         }
 
-        if (command === 'BOOK' || command === 'CANCEL' || command === 'HELP') {
-          return {
-            reply: `${clinic?.name ?? 'Clinic'} Desk:\n• Reply STATUS to view upcoming appointments\n• Reply STOP to opt out of WhatsApp messages\nTo book or cancel an appointment, please call the clinic reception desk.`,
-            patientId: patient.id,
-          };
-        }
-
-        return null;
+        return { duplicate: false as const, stopReply: null };
       });
 
-      if (outcome && ctx.accessToken && ctx.account.status === 'CONNECTED') {
-        try {
-          const sent = await this.client.sendText({
-            apiVersion: ctx.account.api_version,
-            phoneNumberId: ctx.account.phone_number_id,
-            accessToken: ctx.accessToken,
-            to: msg.from,
-            body: outcome.reply,
-          });
-          await this.db.tenant(scope, (tx) => tx.whatsappMessage.create({
-            data: {
-              tenantId: ctx.account.tenant_id,
-              accountId: ctx.account.id,
-              patientId: outcome.patientId,
-              providerMessageId: sent.providerMessageId,
-              direction: 'OUTBOUND',
-              messageType: 'TEXT',
-              phoneIndex,
-              phoneLast4: phoneLast4(msg.from),
-              summary: `Auto-reply for ${command}`,
-              status: 'SENT',
-            },
-          }));
-        } catch (err) {
-          // Do not fail webhook acknowledgement on auto-reply network errors.
-          this.logger.warn(`WhatsApp auto-reply failed for ${command}: ${sanitizeWhatsappError((err as Error).message || 'send_failed')}`);
-        }
-      }
+      if (inbound.duplicate) continue;
       processedMessages += 1;
+
+      if (inbound.stopReply) {
+        this.scheduleReply(
+          verifiedAccount,
+          phoneIndex,
+          msg.from,
+          inbound.stopReply.patientId,
+          inbound.stopReply.reply,
+          inbound.stopReply.summary,
+        );
+        continue;
+      }
+
+      // Run DB-backed appointment booking state machine without blocking on Meta outbound HTTP.
+      try {
+        const bookingReply = await this.booking.handleInboundMessage({
+          tenantId: verifiedAccount.account.tenant_id,
+          accountId: verifiedAccount.account.id,
+          fromPhone: msg.from,
+          phoneIndex,
+          text: msg.text,
+        });
+        if (bookingReply) {
+          this.scheduleReply(
+            verifiedAccount,
+            phoneIndex,
+            msg.from,
+            bookingReply.patientId,
+            bookingReply.reply,
+            bookingReply.summary,
+            bookingReply.appointmentId,
+          );
+        }
+      } catch (err) {
+        this.logger.error(`WhatsApp booking handler failed: ${sanitizeWhatsappError((err as Error).message || 'handler_error')}`);
+      }
     }
 
     return { processedMessages, processedStatuses };
+  }
+
+  private scheduleReply(
+    ctx: { account: LookedUpAccount; accessToken: string | null },
+    phoneIndex: string,
+    toPhone: string,
+    patientId: string | null,
+    body: string,
+    summary: string,
+    appointmentId?: string,
+  ): void {
+    if (!ctx.accessToken || ctx.account.status !== 'CONNECTED') return;
+    // Dispatch outbound Meta Graph API call asynchronously so webhook HTTP ACK stays fast.
+    void this.sendAndLogReply(ctx, phoneIndex, toPhone, patientId, body, summary, appointmentId);
+  }
+
+  private async sendAndLogReply(
+    ctx: { account: LookedUpAccount; accessToken: string | null },
+    phoneIndex: string,
+    toPhone: string,
+    patientId: string | null,
+    body: string,
+    summary: string,
+    appointmentId?: string,
+  ): Promise<void> {
+    if (!ctx.accessToken) return;
+    const scope = { tenantId: ctx.account.tenant_id, userId: '' };
+    try {
+      const sent = await this.client.sendText({
+        apiVersion: ctx.account.api_version,
+        phoneNumberId: ctx.account.phone_number_id,
+        accessToken: ctx.accessToken,
+        to: toPhone,
+        body,
+      });
+      await this.db.tenant(scope, (tx) => tx.whatsappMessage.create({
+        data: {
+          tenantId: ctx.account.tenant_id,
+          accountId: ctx.account.id,
+          patientId,
+          appointmentId: appointmentId ?? null,
+          providerMessageId: sent.providerMessageId,
+          direction: 'OUTBOUND',
+          messageType: 'TEXT',
+          phoneIndex,
+          phoneLast4: phoneLast4(toPhone),
+          summary: summary.slice(0, 240),
+          status: 'SENT',
+        },
+      }));
+    } catch (err) {
+      const errorText = sanitizeWhatsappError((err as Error).message || 'send_failed');
+      this.logger.warn(`WhatsApp outbound reply failed: ${errorText}`);
+      await this.db.tenant(scope, (tx) => tx.whatsappMessage.create({
+        data: {
+          tenantId: ctx.account.tenant_id,
+          accountId: ctx.account.id,
+          patientId,
+          appointmentId: appointmentId ?? null,
+          direction: 'OUTBOUND',
+          messageType: 'TEXT',
+          phoneIndex,
+          phoneLast4: phoneLast4(toPhone),
+          summary: summary.slice(0, 240),
+          status: 'FAILED',
+          errorCode: 'SEND_FAILED',
+          errorMessage: errorText,
+        },
+      })).catch(() => {});
+    }
+  }
+
+  private async resolveDefaultClinicId(configuredId?: string): Promise<string | null> {
+    if (configuredId) {
+      const found = await this.db.platform('', (tx) =>
+        tx.clinic.findFirst({ where: { id: configuredId, status: 'ACTIVE' }, select: { id: true } }),
+      );
+      if (found) return found.id;
+      this.logger.warn('WHATSAPP_DEFAULT_CLINIC_ID is not an ACTIVE clinic; falling back to first active clinic.');
+    }
+    const active = await this.db.platform('', (tx) =>
+      tx.clinic.findMany({ where: { status: 'ACTIVE' }, orderBy: { createdAt: 'asc' }, take: 2, select: { id: true } }),
+    );
+    if (active.length === 0) return null;
+    if (active.length > 1) {
+      this.logger.warn('Multiple ACTIVE clinics exist without WHATSAPP_DEFAULT_CLINIC_ID; routing platform webhook to earliest active clinic.');
+    }
+    return active[0].id;
   }
 }
