@@ -1,8 +1,10 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import type { ClinicContext, Principal } from '../../common/access.js';
 import { AppError } from '../../common/errors.js';
 import { toPage, toSkipTake } from '../../common/pagination.js';
+import type { Env } from '../../config/env.js';
 import { CryptoService } from '../../crypto/crypto.service.js';
 import { DbService } from '../../database/db.service.js';
 import type { Prisma } from '../../generated/prisma/client.js';
@@ -25,6 +27,7 @@ import type {
   UpdateNotificationPreferencesDto,
   UpdateTemplateDto,
 } from './notifications.dto.js';
+import { assertSafeSmsUrl } from './providers/sms.adapter.js';
 import { renderTemplate, validateTemplateContent } from './providers/template-renderer.js';
 
 function sha256Hex(value: string): string {
@@ -48,6 +51,7 @@ export class NotificationsService {
     private readonly audit: AuditService,
     private readonly automation: AutomationService,
     private readonly events: NotificationEventsService,
+    private readonly config: ConfigService<Env, true>,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -59,9 +63,13 @@ export class NotificationsService {
       if (!principal.isSuperAdmin) {
         throw AppError.badRequest('CLINIC_REQUIRED', 'Specify X-Clinic-Id to read clinic notifications.');
       }
+      if (this.config.get('SUPER_ADMIN_MFA', { infer: true }) === 'required' && !principal.mfaVerified) {
+        throw AppError.forbidden('MFA_REQUIRED', 'Set up and verify two-step sign-in before using platform notifications.');
+      }
       return null;
     }
-    const member = principal.memberships.find((m) => m.tenantId === clinicHeader && m.clinicStatus === 'ACTIVE');
+    const normalized = clinicHeader.trim().toLowerCase();
+    const member = principal.memberships.find((m) => m.tenantId.toLowerCase() === normalized && m.clinicStatus === 'ACTIVE');
     if (!member) {
       throw AppError.forbidden('CLINIC_ACCESS_DENIED', 'You do not have active access to this clinic.');
     }
@@ -266,6 +274,9 @@ export class NotificationsService {
 
     const approvalStatus: TemplateApprovalStatus = dto.approvalStatus
       ?? (dto.channel === 'EMAIL' ? 'APPROVED' : 'DRAFT');
+    if (approvalStatus === 'APPROVED' && dto.channel === 'WHATSAPP' && !dto.whatsappTemplateName) {
+      throw AppError.badRequest('WHATSAPP_TEMPLATE_REQUIRED', 'Link a Meta WhatsApp template name before marking it approved.');
+    }
 
     try {
       return await this.db.tenant(ctx, async (tx) => {
@@ -310,9 +321,19 @@ export class NotificationsService {
       const subject = dto.subject !== undefined ? dto.subject : existing.subject;
       const bodyText = dto.bodyText !== undefined ? dto.bodyText : existing.bodyText;
       const bodyHtml = dto.bodyHtml !== undefined ? dto.bodyHtml : existing.bodyHtml;
+      const whatsappTemplateName = dto.whatsappTemplateName !== undefined ? dto.whatsappTemplateName : existing.whatsappTemplateName;
       const check = validateTemplateContent({ subject, bodyText, bodyHtml });
       if (check.issues.length > 0) {
         throw AppError.badRequest('INVALID_TEMPLATE', check.issues.map((i) => i.reason).join(' '));
+      }
+      const contentChanged = subject !== existing.subject || bodyText !== existing.bodyText || bodyHtml !== existing.bodyHtml;
+      const nextApproval: TemplateApprovalStatus = dto.approvalStatus !== undefined
+        ? dto.approvalStatus
+        : (contentChanged && (existing.channel === 'SMS' || existing.channel === 'WHATSAPP') && existing.approvalStatus === 'APPROVED'
+            ? 'DRAFT'
+            : existing.approvalStatus);
+      if (nextApproval === 'APPROVED' && existing.channel === 'WHATSAPP' && !whatsappTemplateName) {
+        throw AppError.badRequest('WHATSAPP_TEMPLATE_REQUIRED', 'Link a Meta WhatsApp template name before marking it approved.');
       }
       const row = await tx.notificationTemplate.update({
         where: { id },
@@ -321,8 +342,8 @@ export class NotificationsService {
           subject,
           bodyText,
           bodyHtml,
-          ...(dto.whatsappTemplateName !== undefined ? { whatsappTemplateName: dto.whatsappTemplateName } : {}),
-          ...(dto.approvalStatus !== undefined ? { approvalStatus: dto.approvalStatus } : {}),
+          whatsappTemplateName,
+          approvalStatus: nextApproval,
           requiredVariables: check.variables,
         },
       });
@@ -583,13 +604,14 @@ export class NotificationsService {
     const row = await this.db.tenant(ctx, async (tx) => {
       const existing = await tx.notificationDelivery.findFirst({ where: { id, tenantId: ctx.tenantId } });
       if (!existing) throw AppError.notFound('Notification delivery');
-      if (existing.status !== 'FAILED') {
+      const res = await tx.notificationDelivery.updateMany({
+        where: { id, tenantId: ctx.tenantId, status: 'FAILED' },
+        data: { status: 'QUEUED', lockedAt: null, nextRetryAt: null, scheduledFor: now, failureCode: null, failureReason: null, maxAttempts: Math.max(existing.maxAttempts, existing.attemptCount + 1) },
+      });
+      if (res.count === 0) {
         throw AppError.conflict('NOT_RETRYABLE', 'Only failed deliveries can be retried.');
       }
-      const updated = await tx.notificationDelivery.update({
-        where: { id },
-        data: { status: 'QUEUED', nextRetryAt: null, scheduledFor: now, failureCode: null, failureReason: null, maxAttempts: Math.max(existing.maxAttempts, existing.attemptCount + 1) },
-      });
+      const updated = await tx.notificationDelivery.findUniqueOrThrow({ where: { id } });
       await this.audit.record(tx, ctx, {
         action: 'notification_delivery.retried',
         entityType: 'notification_delivery',
@@ -676,7 +698,14 @@ export class NotificationsService {
         if (dto.smtpPassword !== undefined) currentCreds.password = dto.smtpPassword;
         if (dto.fromEmail !== undefined) currentCreds.from = dto.fromEmail;
       } else {
-        if (dto.apiUrl !== undefined) currentCreds.apiUrl = dto.apiUrl;
+        if (dto.apiUrl !== undefined) {
+          try {
+            assertSafeSmsUrl(dto.apiUrl, this.config.get('NODE_ENV', { infer: true }));
+          } catch (err) {
+            throw AppError.badRequest('INVALID_SMS_URL', (err as Error).message);
+          }
+          currentCreds.apiUrl = dto.apiUrl;
+        }
         if (dto.apiKey !== undefined) currentCreds.apiKey = dto.apiKey;
         if (dto.authHeader !== undefined) currentCreds.authHeader = dto.authHeader;
         if (dto.senderAddress !== undefined) currentCreds.senderId = dto.senderAddress;
@@ -736,7 +765,7 @@ export class NotificationsService {
     return {
       ...saved,
       hasCredentials: true,
-      hasWebhookSecret: true,
+      hasWebhookSecret: Boolean(oneTimeWebhookSecret),
       ...(oneTimeWebhookSecret ? { webhookSecret: oneTimeWebhookSecret } : {}),
     };
   }
@@ -850,8 +879,19 @@ export class NotificationsService {
       }
 
       if (messageId) {
+        const allowedFrom: NotificationDeliveryStatus[] =
+          mappedStatus === 'SENT' ? ['QUEUED', 'ACCEPTED', 'SENT']
+            : mappedStatus === 'DELIVERED' ? ['QUEUED', 'ACCEPTED', 'SENT', 'DELIVERED']
+              : mappedStatus === 'READ' ? ['QUEUED', 'ACCEPTED', 'SENT', 'DELIVERED', 'READ']
+                : mappedStatus === 'FAILED' ? ['QUEUED', 'ACCEPTED', 'SENT', 'FAILED']
+                  : ['QUEUED', 'ACCEPTED', 'SENT', 'SUPPRESSED'];
         await tx.notificationDelivery.updateMany({
-          where: { tenantId, channel: params.channel, providerMessageId: messageId },
+          where: {
+            tenantId,
+            channel: params.channel,
+            providerMessageId: messageId,
+            status: { in: allowedFrom },
+          },
           data: {
             status: mappedStatus,
             ...(mappedStatus === 'SENT' ? { sentAt: now } : {}),

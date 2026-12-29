@@ -16,6 +16,7 @@ import { APPOINTMENT_STATUS_LABELS, APPOINTMENT_STATUS_TONES } from '@/lib/appoi
 import { formatAddress, formatDate, formatDateTime, formatPhone } from '@/lib/format'
 import { formatDay } from '@/lib/schedule'
 import { queryClient, useClinic } from '@/lib/session'
+import type { NotificationPreferenceItem } from '@/lib/notifications'
 import type {
   ConsentAction, ConsentGiver, ConsentHistoryItem, ConsentMethod, ConsentPurpose, Page, PatientAccess,
   PatientAppointment, PatientAppointmentBucket, PatientDetail, PatientExport, PatientGender, PrivacyNotice,
@@ -228,6 +229,7 @@ export function PatientPage() {
                   </dl>
                 </Section>
                 <PatientAppointments key={p.id} patientId={p.id} />
+                {canManage && isEditable && <PatientCommunicationPreferences key={`pref-${p.id}`} clinicId={clinic.id} patientId={p.id} />}
                 {canPrivacy && <AccessLog patientId={p.id} />}
               </div>
               <Dialog open={editing} onOpenChange={setEditing}>
@@ -528,6 +530,60 @@ function RecordConsentDialog({ clinicId, patient, onDone }: { clinicId: string; 
         <Button type="submit" disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save consent'}</Button>
       </DialogFooter>
     </form>
+  )
+}
+
+function PatientCommunicationPreferences({ clinicId, patientId }: { clinicId: string; patientId: string }) {
+  const prefs = useQuery({
+    queryKey: ['clinic', clinicId, 'patients', 'notification-prefs', patientId],
+    queryFn: () => api<NotificationPreferenceItem>(`/notification-preferences${query({ patientId })}`, { clinicId }),
+  })
+  const update = useMutation({
+    mutationFn: (patch: Partial<Pick<NotificationPreferenceItem, 'whatsappEnabled' | 'emailEnabled' | 'smsEnabled'>>) =>
+      api<NotificationPreferenceItem>('/notification-preferences', {
+        method: 'PUT',
+        clinicId,
+        body: { patientId, ...patch },
+      }),
+    onSuccess: async () => {
+      toast.success('Communication preferences updated.')
+      await queryClient.invalidateQueries({ queryKey: ['clinic', clinicId, 'patients', 'notification-prefs', patientId] })
+    },
+    onError: (err: Error) => toast.error(err.message),
+  })
+  return (
+    <Section title="Communication preferences">
+      <Loaded query={prefs}>
+        {(p) => (
+          <dl className="divide-y">
+            {([
+              ['whatsappEnabled', 'WhatsApp messages'],
+              ['emailEnabled', 'Email notifications'],
+              ['smsEnabled', 'SMS notifications'],
+            ] as const).map(([key, label]) => (
+              <div key={key} className="flex items-center justify-between gap-4 py-3">
+                <dt className="text-sm">{label}</dt>
+                <dd>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={p[key] ? 'default' : 'outline'}
+                    disabled={update.isPending}
+                    aria-pressed={p[key]}
+                    onClick={() => update.mutate({ [key]: !p[key] })}
+                  >
+                    {p[key] ? 'Enabled' : 'Opted out'}
+                  </Button>
+                </dd>
+              </div>
+            ))}
+          </dl>
+        )}
+      </Loaded>
+      <p className="mt-2 text-xs text-muted-foreground">
+        Appointment messages also require active APPOINTMENT_MESSAGES consent.
+      </p>
+    </Section>
   )
 }
 

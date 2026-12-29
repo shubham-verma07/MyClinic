@@ -7,6 +7,7 @@ import type { Env } from '../../config/env.js';
 import { DbService } from '../../database/db.service.js';
 import type { Prisma } from '../../generated/prisma/client.js';
 import type { CalendarConflictStatus } from '../../generated/prisma/enums.js';
+import { actorAccessOf, canApprove } from '../appointments/appointment-visibility.js';
 import { AuditService } from '../audit/audit.service.js';
 import { visibilityOf } from '../scheduling/visibility.js';
 import { GoogleCalendarClient } from './google-calendar.client.js';
@@ -490,6 +491,7 @@ export class GoogleCalendarService {
   async listConflicts(ctx: ClinicContext, q: ConflictListQuery) {
     return this.db.tenant(ctx, async (tx) => {
       const visibility = await visibilityOf(tx, ctx);
+      const access = await actorAccessOf(tx, ctx);
       const where: Prisma.CalendarConflictWhereInput = {
         tenantId: ctx.tenantId,
         ...(q.status ? { status: q.status } : {}),
@@ -542,9 +544,7 @@ export class GoogleCalendarService {
           createdAt: r.createdAt,
           doctor: { id: r.doctorProfile.id, displayName: r.doctorProfile.membership.displayName },
           appointment: r.appointment,
-          canResolve: r.doctorProfile.membershipId === ctx.membershipId
-            || ctx.permissions.includes('doctor:manage')
-            || ctx.permissions.includes('appointment:approve'),
+          canResolve: canApprove(access, r.doctorProfile.membershipId) || ctx.permissions.includes('doctor:manage'),
         })),
         total,
         q,
@@ -555,6 +555,7 @@ export class GoogleCalendarService {
   async getConflict(ctx: ClinicContext, id: string) {
     return this.db.tenant(ctx, async (tx) => {
       const visibility = await visibilityOf(tx, ctx);
+      const access = await actorAccessOf(tx, ctx);
       const r = await tx.calendarConflict.findFirst({
         where: { tenantId: ctx.tenantId, id, doctorProfile: visibility.where },
         select: {
@@ -599,9 +600,7 @@ export class GoogleCalendarService {
         updatedAt: r.updatedAt,
         doctor: { id: r.doctorProfile.id, displayName: r.doctorProfile.membership.displayName },
         appointment: r.appointment,
-        canResolve: r.doctorProfile.membershipId === ctx.membershipId
-          || ctx.permissions.includes('doctor:manage')
-          || ctx.permissions.includes('appointment:approve'),
+        canResolve: canApprove(access, r.doctorProfile.membershipId) || ctx.permissions.includes('doctor:manage'),
       };
     });
   }
@@ -614,6 +613,7 @@ export class GoogleCalendarService {
   ) {
     return this.db.tenant(ctx, async (tx) => {
       const visibility = await visibilityOf(tx, ctx);
+      const access = await actorAccessOf(tx, ctx);
       const existing = await tx.calendarConflict.findFirst({
         where: { tenantId: ctx.tenantId, id, doctorProfile: visibility.where },
         select: {
@@ -625,9 +625,7 @@ export class GoogleCalendarService {
         },
       });
       if (!existing) throw AppError.notFound('Calendar conflict');
-      const allowed = existing.doctorProfile.membershipId === ctx.membershipId
-        || ctx.permissions.includes('doctor:manage')
-        || ctx.permissions.includes('appointment:approve');
+      const allowed = canApprove(access, existing.doctorProfile.membershipId) || ctx.permissions.includes('doctor:manage');
       if (!allowed) {
         throw AppError.forbidden('CONFLICT_FORBIDDEN', 'You do not have permission to resolve this calendar conflict.');
       }

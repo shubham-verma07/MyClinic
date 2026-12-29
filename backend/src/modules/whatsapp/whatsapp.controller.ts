@@ -11,7 +11,10 @@ import { WhatsappWebhookService } from './whatsapp-webhook.service.js';
 @ApiTags('WhatsApp integration')
 @Controller('integrations/whatsapp')
 export class WhatsappController {
-  constructor(private readonly whatsapp: WhatsappService) {}
+  constructor(
+    private readonly whatsapp: WhatsappService,
+    private readonly limiter: RateLimiter,
+  ) {}
 
   @Get('status')
   @RequirePermission('doctor:manage')
@@ -46,7 +49,8 @@ export class WhatsappController {
   @HttpCode(200)
   @RequirePermission('doctor:manage')
   @ApiOperation({ summary: 'Send a consent-checked WhatsApp template test message to a patient' })
-  sendTest(@CurrentClinic() ctx: ClinicContext, @Body() dto: SendWhatsappTestDto) {
+  async sendTest(@CurrentClinic() ctx: ClinicContext, @Body() dto: SendWhatsappTestDto) {
+    await this.limiter.consume(`wa-test:${ctx.tenantId}`, 10, 60);
     return this.whatsapp.sendTestMessage(ctx, dto);
   }
 }

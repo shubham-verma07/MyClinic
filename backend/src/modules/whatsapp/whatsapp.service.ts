@@ -107,7 +107,7 @@ export class WhatsappService implements WhatsappMessenger {
         const existing = await tx.whatsappAccount.findFirst({
           where: { tenantId: ctx.tenantId },
           orderBy: { createdAt: 'asc' },
-          select: { id: true, accessTokenEncrypted: true, appSecretEncrypted: true, verifyTokenHash: true, connectedAt: true },
+          select: { id: true, phoneNumberId: true, accessTokenEncrypted: true, appSecretEncrypted: true, verifyTokenHash: true, connectedAt: true },
         });
         const id = existing?.id ?? randomUUID();
         const accessTokenEncrypted = dto.accessToken
@@ -133,6 +133,7 @@ export class WhatsappService implements WhatsappMessenger {
               ...(accessTokenEncrypted ? { accessTokenEncrypted } : {}),
               ...(appSecretEncrypted ? { appSecretEncrypted } : {}),
               ...(verifyTokenHash ? { verifyTokenHash } : {}),
+              ...(verifyTokenHash || dto.phoneNumberId.trim() !== existing.phoneNumberId ? { webhookVerifiedAt: null } : {}),
               encryptionKeyVersion: cipher.activeVersion,
               status: nextStatus,
               lastError: null,
@@ -295,6 +296,15 @@ export class WhatsappService implements WhatsappMessenger {
         throw AppError.conflict('WHATSAPP_NOT_CONNECTED', 'WhatsApp Business Cloud API is not connected for this clinic.');
       }
 
+      const phoneIndex = cipher.lookup('patients.phone_encrypted', normalized);
+      const suppressed = await tx.notificationSuppression.findUnique({
+        where: { tenantId_channel_addressIndex: { tenantId: message.tenantId, channel: 'WHATSAPP', addressIndex: phoneIndex } },
+        select: { reason: true },
+      });
+      if (suppressed) {
+        throw AppError.conflict('NO_MESSAGE_CONSENT', `Recipient is suppressed (${suppressed.reason}).`);
+      }
+
       if (message.patientId) {
         const consented = await isConsented(tx, message.tenantId, message.patientId, 'APPOINTMENT_MESSAGES');
         if (!consented) {
@@ -391,108 +401,118 @@ export async function runWhatsappWorkerTick(
   const totals: WhatsappWorkerResult = { sent: 0, skippedNoConsent: 0, failed: 0, dead: 0 };
 
   for (const clinic of clinics) {
-    const scope = { tenantId: clinic.id, userId: '' };
-    const staleBefore = new Date(now.getTime() - STALE_LOCK_MS);
-    const jobs = await db.tenant(scope, async (tx) => {
-      const rows = await tx.$queryRaw<{
-        id: string; template: string; payload: Prisma.JsonValue; dedupe_key: string; attempts: number; max_attempts: number;
-      }[]>`
-        UPDATE notification_jobs
-        SET status = 'PROCESSING', locked_at = ${now}, updated_at = ${now}
-        WHERE id IN (
-          SELECT id FROM notification_jobs
-          WHERE tenant_id = ${clinic.id}::uuid
-            AND channel = 'WHATSAPP'
-            AND (
-              (status IN ('PENDING', 'FAILED') AND run_at <= ${now})
-              OR (status = 'PROCESSING' AND locked_at < ${staleBefore})
-            )
-          ORDER BY run_at ASC, id ASC
-          LIMIT ${BATCH}
-          FOR UPDATE SKIP LOCKED
-        )
-        RETURNING id, template, payload, dedupe_key, attempts, max_attempts`;
-      return rows;
-    });
-    if (jobs.length === 0) continue;
+    try {
+      const scope = { tenantId: clinic.id, userId: '' };
+      const staleBefore = new Date(now.getTime() - STALE_LOCK_MS);
+      const jobs = await db.tenant(scope, async (tx) => {
+        const rows = await tx.$queryRaw<{
+          id: string; template: string; payload: Prisma.JsonValue; dedupe_key: string; attempts: number; max_attempts: number;
+        }[]>`
+          UPDATE notification_jobs
+          SET status = 'PROCESSING', locked_at = ${now}, updated_at = ${now}
+          WHERE id IN (
+            SELECT id FROM notification_jobs
+            WHERE tenant_id = ${clinic.id}::uuid
+              AND channel = 'WHATSAPP'
+              AND (
+                (status IN ('PENDING', 'FAILED') AND run_at <= ${now})
+                OR (status = 'PROCESSING' AND locked_at < ${staleBefore})
+              )
+            ORDER BY run_at ASC, id ASC
+            LIMIT ${BATCH}
+            FOR UPDATE SKIP LOCKED
+          )
+          RETURNING id, template, payload, dedupe_key, attempts, max_attempts`;
+        return rows;
+      });
+      if (jobs.length === 0) continue;
 
-    const cipher = await crypto.forTenant(scope);
-    const service = new WhatsappService(db, crypto, { record: async () => undefined } as unknown as AuditService, client, {
-      get: () => 'https://graph.facebook.com',
-    } as unknown as ConfigService<Env, true>);
+      const cipher = await crypto.forTenant(scope);
+      const service = new WhatsappService(db, crypto, { record: async () => undefined } as unknown as AuditService, client, {
+        get: () => 'https://graph.facebook.com',
+      } as unknown as ConfigService<Env, true>);
 
-    for (const job of jobs) {
-      const payload = (job.payload && typeof job.payload === 'object' ? job.payload : {}) as Record<string, string>;
-      const patientId = payload.patientId;
-      try {
-        let to = payload.to;
-        if (!to && patientId) {
-          const patient = await db.tenant(scope, async (tx) => {
-            const p = await tx.patient.findFirst({
-              where: { id: patientId, tenantId: clinic.id, erasedAt: null },
-              select: { id: true, phoneEncrypted: true },
-            });
-            if (!p?.phoneEncrypted) return null;
-            return { consented: await isConsented(tx, clinic.id, p.id, 'APPOINTMENT_MESSAGES'), phone: cipher.decrypt('patients.phone_encrypted', p.id, p.phoneEncrypted) };
-          });
-          if (!patient || !patient.consented) {
+      for (const job of jobs) {
+        const payload = (job.payload && typeof job.payload === 'object' ? job.payload : {}) as Record<string, string>;
+        const patientId = payload.patientId;
+        try {
+          if (!patientId) {
             await db.tenant(scope, (tx) => tx.notificationJob.update({
               where: { id: job.id },
-              data: { status: 'SKIPPED', lockedAt: null, lastError: 'Patient missing phone or APPOINTMENT_MESSAGES consent', processedAt: now },
+              data: { status: 'SKIPPED', lockedAt: null, lastError: 'Missing patientId for consent verification', processedAt: now },
             }));
             totals.skippedNoConsent += 1;
             continue;
           }
-          to = patient.phone;
-        }
-        if (!to) {
-          throw new Error('Missing recipient phone or patientId in WhatsApp job payload');
-        }
-        const variables: Record<string, string> = {};
-        for (const [k, v] of Object.entries(payload)) {
-          if (k === 'patientId' || k === 'appointmentId' || k === 'to') continue;
-          if (typeof v === 'string') variables[k] = v;
-        }
-        await service.sendTemplate({
-          tenantId: clinic.id,
-          patientId,
-          appointmentId: payload.appointmentId,
-          to,
-          template: job.template,
-          variables,
-          idempotencyKey: job.dedupe_key,
-        });
-        await db.tenant(scope, (tx) => tx.notificationJob.update({
-          where: { id: job.id },
-          data: { status: 'SENT', lockedAt: null, lastError: null, processedAt: now },
-        }));
-        totals.sent += 1;
-      } catch (err) {
-        if ((err as { code?: string }).code === 'NO_MESSAGE_CONSENT') {
+          let to = payload.to;
+          if (!to) {
+            const patient = await db.tenant(scope, async (tx) => {
+              const p = await tx.patient.findFirst({
+                where: { id: patientId, tenantId: clinic.id, erasedAt: null },
+                select: { id: true, phoneEncrypted: true },
+              });
+              if (!p?.phoneEncrypted) return null;
+              return { consented: await isConsented(tx, clinic.id, p.id, 'APPOINTMENT_MESSAGES'), phone: cipher.decrypt('patients.phone_encrypted', p.id, p.phoneEncrypted) };
+            });
+            if (!patient || !patient.consented) {
+              await db.tenant(scope, (tx) => tx.notificationJob.update({
+                where: { id: job.id },
+                data: { status: 'SKIPPED', lockedAt: null, lastError: 'Patient missing phone or APPOINTMENT_MESSAGES consent', processedAt: now },
+              }));
+              totals.skippedNoConsent += 1;
+              continue;
+            }
+            to = patient.phone;
+          }
+          const variables: Record<string, string> = {};
+          for (const [k, v] of Object.entries(payload)) {
+            if (k === 'patientId' || k === 'appointmentId' || k === 'to') continue;
+            if (typeof v === 'string') variables[k] = v;
+          }
+          await service.sendTemplate({
+            tenantId: clinic.id,
+            patientId,
+            appointmentId: payload.appointmentId,
+            to,
+            template: job.template,
+            variables,
+            idempotencyKey: job.dedupe_key,
+          });
           await db.tenant(scope, (tx) => tx.notificationJob.update({
             where: { id: job.id },
-            data: { status: 'SKIPPED', lockedAt: null, lastError: 'NO_MESSAGE_CONSENT', processedAt: now },
+            data: { status: 'SENT', lockedAt: null, lastError: null, processedAt: now },
           }));
-          totals.skippedNoConsent += 1;
-          continue;
+          totals.sent += 1;
+        } catch (err) {
+          if ((err as { code?: string }).code === 'NO_MESSAGE_CONSENT') {
+            await db.tenant(scope, (tx) => tx.notificationJob.update({
+              where: { id: job.id },
+              data: { status: 'SKIPPED', lockedAt: null, lastError: 'NO_MESSAGE_CONSENT', processedAt: now },
+            }));
+            totals.skippedNoConsent += 1;
+            continue;
+          }
+          const attempts = job.attempts + 1;
+          const dead = attempts >= job.max_attempts;
+          const nextRunAt = new Date(now.getTime() + computeOutboxBackoffMs(attempts));
+          const errorText = sanitizeWhatsappError((err as Error).message || 'Delivery failed');
+          await db.tenant(scope, (tx) => tx.notificationJob.update({
+            where: { id: job.id },
+            data: {
+              status: dead ? 'DEAD' : 'FAILED',
+              attempts,
+              lockedAt: null,
+              lastError: errorText,
+              ...(dead ? {} : { runAt: nextRunAt }),
+            },
+          }));
+          if (dead) totals.dead += 1;
+          else totals.failed += 1;
         }
-        const attempts = job.attempts + 1;
-        const dead = attempts >= job.max_attempts;
-        const nextRunAt = new Date(now.getTime() + computeOutboxBackoffMs(attempts));
-        const errorText = sanitizeWhatsappError((err as Error).message || 'Delivery failed');
-        await db.tenant(scope, (tx) => tx.notificationJob.update({
-          where: { id: job.id },
-          data: {
-            status: dead ? 'DEAD' : 'FAILED',
-            attempts,
-            lockedAt: null,
-            lastError: errorText,
-            ...(dead ? {} : { runAt: nextRunAt }),
-          },
-        }));
-        if (dead) totals.dead += 1;
-        else totals.failed += 1;
       }
+    } catch (err) {
+      // Isolate per-clinic failures (e.g. KMS unavailability) so other clinics continue dispatching.
+      void err;
     }
   }
 

@@ -218,6 +218,7 @@ export class GoogleCalendarWorkerRunner {
           where: { tenantId, status: { in: ['CONNECTED', 'ERROR'] }, autoSyncEnabled: true },
           select: {
             id: true,
+            status: true,
             doctorProfileId: true,
             calendarId: true,
             accessTokenExpiresAt: true,
@@ -246,8 +247,9 @@ export class GoogleCalendarWorkerRunner {
           queuedSyncs += 1;
         }
 
+        const webhookConfigured = Boolean(this.config.get('GOOGLE_WEBHOOK_BASE_URL', { infer: true }));
         const activeWatch = a.watchChannels[0];
-        if (!activeWatch || activeWatch.expiresAt <= watchCutoff) {
+        if (webhookConfigured && a.status === 'CONNECTED' && (!activeWatch || activeWatch.expiresAt <= watchCutoff)) {
           await this.queue.enqueue({
             tenantId,
             doctorProfileId: a.doctorProfileId,

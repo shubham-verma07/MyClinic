@@ -24,6 +24,6 @@ import { Mailer } from './mailer.service.js';
     },
     Mailer,
   ],
-  exports: [Mailer],
+  exports: [Mailer, MAIL_TRANSPORT],
 })
 export class MailModule {}

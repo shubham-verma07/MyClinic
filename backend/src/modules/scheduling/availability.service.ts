@@ -83,6 +83,15 @@ export class AvailabilityService {
     wanted: WantedSlot & { excludeAppointmentId?: string; excludeHoldId?: string },
   ): Promise<Slot> {
     await lockDoctor(tx, tenantId, wanted.doctorId);
+    const now = new Date();
+    const staleMinutes = this.config?.get?.('GOOGLE_STALE_SYNC_MINUTES', { infer: true }) ?? 30;
+    const calHealth = (await calendarSyncHealthOf(tx, tenantId, [wanted.doctorId], staleMinutes, now)).get(wanted.doctorId);
+    if (calHealth && calHealth.isStale && calHealth.unavailablePolicy === 'BLOCK') {
+      throw AppError.conflict(
+        'CALENDAR_UNAVAILABLE',
+        calHealth.warning ?? 'Doctor Google Calendar sync is unavailable; booking is paused.',
+      );
+    }
     const day = localDay(wanted.startsAt, await timezoneOf(tx, tenantId));
     const rules = (
       await loadRules(tx, tenantId, [wanted.doctorId], day, day, {
@@ -91,7 +100,7 @@ export class AvailabilityService {
       })
     ).get(wanted.doctorId);
     if (!rules) throw AppError.notFound('Doctor');
-    const slot = freeSlots(rules, planDay(rules, day), { now: new Date(), branchIds: [wanted.branchId], durationMinutes: wanted.durationMinutes })
+    const slot = freeSlots(rules, planDay(rules, day), { now, branchIds: [wanted.branchId], durationMinutes: wanted.durationMinutes })
       .find((s) => s.startsAt.getTime() === wanted.startsAt.getTime());
     if (!slot) throw AppError.conflict('SLOT_TAKEN', 'This time is no longer free. Choose another one.');
     return slot;

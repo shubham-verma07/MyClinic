@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Queue, Worker, type Job } from 'bullmq';
+import { Queue, UnrecoverableError, Worker, type Job } from 'bullmq';
 import { Redis } from 'ioredis';
 import type { Env } from '../../config/env.js';
 import { AutomationService } from './automation.service.js';
@@ -85,6 +85,9 @@ export class NotificationsWorkerRunner {
     } else if (kind === 'delivery') {
       const outcome = await this.automation.deliverById(tenantId, targetId, new Date());
       if (outcome.status === 'FAILED') {
+        if (outcome.retryable === false) {
+          throw new UnrecoverableError(`Notification delivery ${targetId} failed permanently`);
+        }
         throw new Error(`Notification delivery ${targetId} failed`);
       }
     } else if (kind === 'reminder') {

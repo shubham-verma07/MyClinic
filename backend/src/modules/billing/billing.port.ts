@@ -7,5 +7,5 @@ export const ENTITLEMENTS = Symbol('ENTITLEMENTS');
 
 export interface Entitlements {
   /** Limits of the clinic's current plan. */
-  limitsFor(tenantId: string): Promise<{ maxBranches: number | null; maxStaff: number | null }>;
+  limitsFor(tenantId: string): Promise<{ maxBranches: number | null; maxStaff: number | null; maxDoctors: number | null }>;
 }

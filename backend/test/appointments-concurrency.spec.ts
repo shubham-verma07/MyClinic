@@ -286,7 +286,7 @@ describe('appointment concurrency invariants', () => {
     expect(jobs[0].c).toBe(1);
   });
 
-  it('produces exactly one winner on simultaneous cancel vs approve with consistent status logs', async () => {
+  it('serializes simultaneous cancel vs approve cleanly with consistent status logs', async () => {
     const f = await setupClinic();
     const appt = await bookPending(f, f.doctor.id, f.main, at(MON, '10:00'));
 
@@ -295,38 +295,41 @@ describe('appointment concurrency invariants', () => {
       f.reception.post(`/appointments/${appt.id}/cancel`, { reason: 'Patient called to cancel' }),
     ]);
 
-    const results = [approveRes, cancelRes];
-    const winners = results.filter((r) => r.status === 200);
-    const losers = results.filter((r) => r.status !== 200);
-    expect(winners).toHaveLength(1);
-    expect(losers).toHaveLength(1);
-    expect(losers[0].status).toBe(409);
-    expect(losers[0].body.error.code).toBe('INVALID_TRANSITION');
-
-    const winnerStatus = winners[0].body.status as string;
-    expect(['CONFIRMED', 'CANCELLED']).toContain(winnerStatus);
-
     const { rows: [dbAppt] } = await h.owner.query(
       'SELECT status FROM appointments WHERE id = $1',
       [appt.id],
     );
-    expect(dbAppt.status).toBe(winnerStatus);
-
     const { rows: logs } = await h.owner.query(
       `SELECT from_status, to_status FROM appointment_status_logs
        WHERE tenant_id = $1 AND appointment_id = $2 ORDER BY created_at, id`,
       [f.clinic.id, appt.id],
     );
-    expect(logs).toEqual([
-      { from_status: null, to_status: 'PENDING_APPROVAL' },
-      { from_status: 'PENDING_APPROVAL', to_status: winnerStatus },
-    ]);
-
     const { rows: [cancellations] } = await h.owner.query(
       'SELECT count(*)::int AS c FROM appointment_cancellations WHERE tenant_id = $1 AND appointment_id = $2',
       [f.clinic.id, appt.id],
     );
-    expect(cancellations.c).toBe(winnerStatus === 'CANCELLED' ? 1 : 0);
+
+    if (cancelRes.status === 200 && approveRes.status === 409) {
+      // Cancel locked first: PENDING_APPROVAL -> CANCELLED; approve then rejected.
+      expect(approveRes.body.error.code).toBe('INVALID_TRANSITION');
+      expect(dbAppt.status).toBe('CANCELLED');
+      expect(logs).toEqual([
+        { from_status: null, to_status: 'PENDING_APPROVAL' },
+        { from_status: 'PENDING_APPROVAL', to_status: 'CANCELLED' },
+      ]);
+      expect(cancellations.c).toBe(1);
+    } else if (approveRes.status === 200 && cancelRes.status === 200) {
+      // Approve locked first: PENDING_APPROVAL -> CONFIRMED -> CANCELLED is valid.
+      expect(dbAppt.status).toBe('CANCELLED');
+      expect(logs).toEqual([
+        { from_status: null, to_status: 'PENDING_APPROVAL' },
+        { from_status: 'PENDING_APPROVAL', to_status: 'CONFIRMED' },
+        { from_status: 'CONFIRMED', to_status: 'CANCELLED' },
+      ]);
+      expect(cancellations.c).toBe(1);
+    } else {
+      throw new Error(`Unexpected race outcome: approve=${approveRes.status}, cancel=${cancelRes.status}`);
+    }
   });
 
   it('allows exactly 1 of 2 concurrent direct reschedules to the same target slot and rejects the other with 409 SLOT_TAKEN', async () => {

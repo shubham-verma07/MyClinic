@@ -28,15 +28,15 @@ export class BillingService implements Entitlements {
   ) {}
 
   /** Returns active plan limits for a clinic. Null limits mean unlimited. */
-  async limitsFor(tenantId: string): Promise<{ maxBranches: number | null; maxStaff: number | null }> {
+  async limitsFor(tenantId: string): Promise<{ maxBranches: number | null; maxStaff: number | null; maxDoctors: number | null }> {
     const scope = { tenantId, userId: '' };
     const sub = await this.db.tenant(scope, (tx) => tx.subscription.findFirst({
       where: { tenantId, status: { in: ['ACTIVE', 'TRIALING'] } },
       orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
-      select: { plan: { select: { maxBranches: true, maxStaff: true } } },
+      select: { plan: { select: { maxBranches: true, maxStaff: true, maxDoctors: true } } },
     }));
-    if (!sub) return { maxBranches: null, maxStaff: null };
-    return { maxBranches: sub.plan.maxBranches, maxStaff: sub.plan.maxStaff };
+    if (!sub) return { maxBranches: null, maxStaff: null, maxDoctors: null };
+    return { maxBranches: sub.plan.maxBranches, maxStaff: sub.plan.maxStaff, maxDoctors: sub.plan.maxDoctors };
   }
 
   listPlans(userId: string) {
@@ -137,9 +137,14 @@ export class BillingService implements Entitlements {
       const existing = await tx.subscription.findFirst({
         where: { tenantId: clinicId },
         orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
-        select: { id: true },
+        select: { id: true, planId: true, currentPeriodEnd: true },
       });
-      const currentPeriodEnd = dto.currentPeriodEnd ? new Date(dto.currentPeriodEnd) : null;
+      if (!plan.isActive && existing?.planId !== plan.id) {
+        throw AppError.conflict('PLAN_INACTIVE', 'Cannot assign an inactive subscription plan.');
+      }
+      const currentPeriodEnd = dto.currentPeriodEnd === undefined
+        ? (existing?.currentPeriodEnd ?? null)
+        : (dto.currentPeriodEnd ? new Date(dto.currentPeriodEnd) : null);
       const sub = existing
         ? await tx.subscription.update({
           where: { id: existing.id },

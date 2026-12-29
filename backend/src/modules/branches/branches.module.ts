@@ -54,6 +54,7 @@ export class BranchesService {
   async create(ctx: ClinicContext, dto: CreateBranchDto) {
     const limits = await this.entitlements.limitsFor(ctx.tenantId);
     return this.db.tenant(ctx, async (tx) => {
+      await tx.$queryRaw`SELECT id FROM clinics WHERE id = ${ctx.tenantId}::uuid FOR UPDATE`;
       const totalBranches = await tx.branch.count({ where: { tenantId: ctx.tenantId } });
       if (totalBranches >= MAX_BRANCHES) {
         throw AppError.conflict('BRANCH_LIMIT', `A clinic can have up to ${MAX_BRANCHES} branches.`);
@@ -73,10 +74,20 @@ export class BranchesService {
     });
   }
 
-  update(ctx: ClinicContext, id: string, dto: UpdateBranchDto) {
+  async update(ctx: ClinicContext, id: string, dto: UpdateBranchDto) {
+    const limits = dto.isActive === true ? await this.entitlements.limitsFor(ctx.tenantId) : null;
     return this.db.tenant(ctx, async (tx) => {
+      if (limits?.maxBranches !== null && limits?.maxBranches !== undefined) {
+        await tx.$queryRaw`SELECT id FROM clinics WHERE id = ${ctx.tenantId}::uuid FOR UPDATE`;
+      }
       const existing = await tx.branch.findFirst({ where: { id, tenantId: ctx.tenantId } });
       if (!existing) throw AppError.notFound('Branch');
+      if (!existing.isActive && dto.isActive === true && limits && limits.maxBranches !== null) {
+        const activeBranches = await tx.branch.count({ where: { tenantId: ctx.tenantId, isActive: true } });
+        if (activeBranches >= limits.maxBranches) {
+          throw AppError.conflict('PLAN_LIMIT_REACHED', `Your current plan allows up to ${limits.maxBranches} active branches.`);
+        }
+      }
       if (dto.name && dto.name !== existing.name) await this.assertNameFree(tx, ctx, dto.name);
       const branch = await tx.branch.update({ where: { id, tenantId: ctx.tenantId }, data: { ...dto } });
       await this.audit.record(tx, ctx, {

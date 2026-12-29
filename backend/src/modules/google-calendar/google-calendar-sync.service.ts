@@ -204,7 +204,11 @@ export class GoogleCalendarSyncService {
 
     const now = new Date();
     const durationMs = Date.now() - startedAt;
-    await this.db.tenant({ tenantId, userId: '' }, async (tx) => {
+    const cancelledWhileSyncing = await this.db.tenant({ tenantId, userId: '' }, async (tx) => {
+      const latest = await tx.appointment.findFirst({
+        where: { tenantId, id: appt.id },
+        select: { status: true },
+      });
       await tx.calendarEvent.upsert({
         where: {
           tenantId_appointmentId_integrationId: {
@@ -260,7 +264,15 @@ export class GoogleCalendarSyncService {
           metadata: { appointmentId: appt.id, appointmentNumber: appt.appointmentNumber },
         },
       });
+      return latest?.status === 'CANCELLED';
     });
+
+    // If EVENT_CANCEL ran concurrently before this insert committed, remove the orphan now.
+    if (cancelledWhileSyncing) {
+      await this.syncAppointmentCancel(tenantId, appt.id, jobId).catch((err) => {
+        this.logger.warn(`Failed cleaning up event for concurrently cancelled appointment ${appt.id}: ${sanitizeErrorMessage(err)}`);
+      });
+    }
 
     return { action, googleEventId: result.id || targetEventId };
   }
@@ -616,7 +628,8 @@ export class GoogleCalendarSyncService {
         });
       }
 
-      if (activeMode === 'full') {
+      // Only sweep unseen events on a complete full sync (when Google returned a final syncToken).
+      if (activeMode === 'full' && nextSyncToken) {
         await tx.externalCalendarEvent.updateMany({
           where: {
             tenantId,

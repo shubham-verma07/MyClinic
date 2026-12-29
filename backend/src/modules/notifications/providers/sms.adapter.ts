@@ -38,6 +38,26 @@ export interface SmsProvider {
   send(payload: SmsSendPayload): Promise<{ providerMessageId?: string }>;
 }
 
+const PRIVATE_HOST_RE =
+  /^(localhost|127\.|10\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\]|\[fc|\[fd|\[fe80|postgres|redis|kms|egress|backend|frontend|nginx)/i;
+
+/** Validates SMS gateway URLs to prevent SSRF and credential exfiltration. */
+export function assertSafeSmsUrl(rawUrl: string, nodeEnv: string): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('SMS gateway URL must be a valid URL');
+  }
+  const allowLocalTest = nodeEnv === 'test' && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
+  if (parsed.protocol !== 'https:' && !allowLocalTest) {
+    throw new Error('SMS gateway URL must use HTTPS');
+  }
+  if (!allowLocalTest && PRIVATE_HOST_RE.test(parsed.hostname)) {
+    throw new Error('SMS gateway URL must not target a private or internal host');
+  }
+}
+
 export class HttpSmsProvider implements SmsProvider {
   readonly name: string;
 
@@ -57,6 +77,7 @@ export class HttpSmsProvider implements SmsProvider {
 
     const res = await fetch(this.creds.apiUrl, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         [authHeader]: authValue,
@@ -171,9 +192,7 @@ export class SmsNotificationAdapter {
         if (!creds.apiUrl || !creds.apiKey) {
           throw new Error('Incomplete SMS gateway credentials');
         }
-        if (this.config.get('NODE_ENV', { infer: true }) === 'production' && !creds.apiUrl.startsWith('https://')) {
-          throw new Error('SMS gateway URL must use HTTPS in production');
-        }
+        assertSafeSmsUrl(creds.apiUrl, this.config.get('NODE_ENV', { infer: true }));
         provider = new HttpSmsProvider(prep.account.providerType || 'http_sms', {
           ...creds,
           senderId: creds.senderId ?? prep.account.senderAddress ?? undefined,

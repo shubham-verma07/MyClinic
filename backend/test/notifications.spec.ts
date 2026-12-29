@@ -201,7 +201,7 @@ describe('Phase 6 notifications, reminders, rules, templates, webhooks, and secu
     const approved = await clinic.admin.post(`/appointments/${apptId}/approve`, {});
     expect(approved.status, JSON.stringify(approved.body)).toBe(200);
 
-    await automation.runSweepTick(new Date());
+    await automation.runSweepTick(new Date(), { tenantId: clinic.id });
 
     // Assigned doctor sees in-app notification; other doctor MUST NOT see it.
     const doc1Inbox = await doctor1Client.get('/notifications');
@@ -272,7 +272,7 @@ describe('Phase 6 notifications, reminders, rules, templates, webhooks, and secu
       direct: true,
     });
     expect(resch.status, JSON.stringify(resch.body)).toBe(200);
-    await automation.runSweepTick(new Date());
+    await automation.runSweepTick(new Date(), { tenantId: clinic.id });
 
     const cancelledAfterResch = await db.tenant({ tenantId: clinic.id, userId: '' }, (tx) =>
       tx.appointmentReminder.findMany({ where: { tenantId: clinic.id, appointmentId: apptId, status: 'CANCELLED' } }),
@@ -281,7 +281,7 @@ describe('Phase 6 notifications, reminders, rules, templates, webhooks, and secu
 
     const cancel = await clinic.admin.post(`/appointments/${apptId}/cancel`, { reason: 'Patient requested' });
     expect(cancel.status).toBe(200);
-    await automation.runSweepTick(new Date());
+    await automation.runSweepTick(new Date(), { tenantId: clinic.id });
 
     const stillScheduled = await db.tenant({ tenantId: clinic.id, userId: '' }, (tx) =>
       tx.appointmentReminder.count({ where: { tenantId: clinic.id, appointmentId: apptId, status: 'SCHEDULED' } }),
@@ -307,7 +307,7 @@ describe('Phase 6 notifications, reminders, rules, templates, webhooks, and secu
         doctorProfileId: doctor1Id,
       });
     });
-    await automation.runSweepTick(new Date());
+    await automation.runSweepTick(new Date(), { tenantId: clinic.id });
 
     const docAlerts = await doctor1Client.get('/notifications');
     expect(docAlerts.body.items.some((n: { eventType: string }) => n.eventType === 'calendar.conflict_detected')).toBe(true);
@@ -344,7 +344,7 @@ describe('Phase 6 notifications, reminders, rules, templates, webhooks, and secu
     expect(appt2.status).toBe(201);
     const app2 = await clinic.admin.post(`/appointments/${appt2.body.id}/approve`, {});
     expect(app2.status).toBe(200);
-    await automation.runSweepTick(new Date());
+    await automation.runSweepTick(new Date(), { tenantId: clinic.id });
 
     const del2 = await clinic.admin.get(`/notification-deliveries?appointmentId=${appt2.body.id}`);
     const sms2 = del2.body.items.find((d: { channel: string }) => d.channel === 'SMS');

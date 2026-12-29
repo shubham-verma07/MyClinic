@@ -239,7 +239,7 @@ export class NotificationProvidersController {
   ) {
     const channel = rawChannel.toUpperCase();
     if (channel !== 'EMAIL' && channel !== 'SMS') {
-      throw AppError.badRequest('INVALID_CHANNEL', 'Only EMAIL and SMS are configured here. Use /api/v1/whatsapp for WhatsApp.');
+      throw AppError.badRequest('INVALID_CHANNEL', 'Only EMAIL and SMS are configured here. Use /api/v1/integrations/whatsapp for WhatsApp.');
     }
     return this.service.configureProvider(ctx, channel, dto);
   }

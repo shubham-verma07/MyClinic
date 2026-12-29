@@ -1264,6 +1264,16 @@ export class AppointmentsLifecycleService {
     const code = rules
       ? conflictOf(rules, planDay(rules, day), { start: startsAt, end: endsAt, branchId })
       : null;
+    const bufferMs = (rules?.bufferMinutes ?? 0) * 60_000;
+    const externalOverlap = !code && rules?.externalBusy?.some(
+      (b) => startsAt < b.end && b.start < new Date(endsAt.getTime() + bufferMs),
+    );
+    if (externalOverlap) {
+      return {
+        reason: 'EXTERNAL_BUSY',
+        message: 'Cannot approve: this slot overlaps a busy event on the doctor Google Calendar.',
+      };
+    }
     switch (code) {
       case 'INACTIVE':
         return { reason: code, message: 'Cannot approve: the doctor is no longer accepting appointments.' };

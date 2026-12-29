@@ -77,8 +77,8 @@ export function NotificationsAdminPage() {
   })
 
   const [providerDialog, setProviderDialog] = useState<'EMAIL' | 'SMS' | null>(null)
-  const [emailForm, setEmailForm] = useState({ smtpHost: '', smtpPort: '587', smtpSecurity: 'starttls', smtpUser: '', smtpPassword: '', fromEmail: '' })
-  const [smsForm, setSmsForm] = useState({ providerType: 'http_sms', apiUrl: '', apiKey: '', senderAddress: '', dltEntityId: '' })
+  const [emailForm, setEmailForm] = useState({ smtpHost: '', smtpPort: '587', smtpSecurity: 'starttls', smtpUser: '', smtpPassword: '', fromEmail: '', rotateWebhookSecret: false })
+  const [smsForm, setSmsForm] = useState({ providerType: 'http_sms', apiUrl: '', apiKey: '', senderAddress: '', dltEntityId: '', rotateWebhookSecret: false })
   const [issuedSecret, setIssuedSecret] = useState<{ channel: string; secret: string } | null>(null)
 
   const summary = useQuery({
@@ -216,12 +216,12 @@ export function NotificationsAdminPage() {
         ...(emailForm.smtpPassword ? { smtpPassword: emailForm.smtpPassword } : {}),
         fromEmail: emailForm.fromEmail.trim(),
         senderAddress: emailForm.fromEmail.trim(),
-        rotateWebhookSecret: true,
+        ...(emailForm.rotateWebhookSecret ? { rotateWebhookSecret: true } : {}),
       },
     }),
     onSuccess: (res) => {
       setProviderDialog(null)
-      setEmailForm({ smtpHost: '', smtpPort: '587', smtpSecurity: 'starttls', smtpUser: '', smtpPassword: '', fromEmail: '' })
+      setEmailForm({ smtpHost: '', smtpPort: '587', smtpSecurity: 'starttls', smtpUser: '', smtpPassword: '', fromEmail: '', rotateWebhookSecret: false })
       if (res.webhookSecret) setIssuedSecret({ channel: 'EMAIL', secret: res.webhookSecret })
       toast.success('Email provider saved (encrypted at rest).')
       void refreshAll()
@@ -240,12 +240,12 @@ export function NotificationsAdminPage() {
         ...(smsForm.apiKey ? { apiKey: smsForm.apiKey } : {}),
         ...(smsForm.senderAddress.trim() ? { senderAddress: smsForm.senderAddress.trim() } : {}),
         ...(smsForm.dltEntityId.trim() ? { dltEntityId: smsForm.dltEntityId.trim() } : {}),
-        rotateWebhookSecret: true,
+        ...(smsForm.rotateWebhookSecret ? { rotateWebhookSecret: true } : {}),
       },
     }),
     onSuccess: (res) => {
       setProviderDialog(null)
-      setSmsForm({ providerType: 'http_sms', apiUrl: '', apiKey: '', senderAddress: '', dltEntityId: '' })
+      setSmsForm({ providerType: 'http_sms', apiUrl: '', apiKey: '', senderAddress: '', dltEntityId: '', rotateWebhookSecret: false })
       if (res.webhookSecret) setIssuedSecret({ channel: 'SMS', secret: res.webhookSecret })
       toast.success('SMS provider saved (encrypted at rest).')
       void refreshAll()
@@ -646,6 +646,12 @@ export function NotificationsAdminPage() {
                 <Input id="tpl-new-subject" value={newTpl.subject} onChange={(e) => setNewTpl({ ...newTpl, subject: e.target.value })} />
               </div>
             )}
+            {newTpl.channel === 'WHATSAPP' && (
+              <div className="grid gap-1.5">
+                <Label htmlFor="tpl-new-wa-name">Meta template name (optional)</Label>
+                <Input id="tpl-new-wa-name" placeholder="appointment_confirmed" value={newTpl.whatsappTemplateName} onChange={(e) => setNewTpl({ ...newTpl, whatsappTemplateName: e.target.value })} />
+              </div>
+            )}
             <div className="grid gap-1.5">
               <Label htmlFor="tpl-new-body">Body text</Label>
               <Textarea id="tpl-new-body" rows={4} value={newTpl.bodyText} onChange={(e) => setNewTpl({ ...newTpl, bodyText: e.target.value })} />
@@ -677,6 +683,14 @@ export function NotificationsAdminPage() {
               </div>
             </div>
             <div className="grid gap-1.5">
+              <Label htmlFor="smtp-security">Security</Label>
+              <select id="smtp-security" className="h-9 rounded-md border bg-background px-3 text-sm" value={emailForm.smtpSecurity} onChange={(e) => setEmailForm({ ...emailForm, smtpSecurity: e.target.value })}>
+                <option value="starttls">STARTTLS (port 587)</option>
+                <option value="tls">TLS (port 465)</option>
+                <option value="none">None (test only)</option>
+              </select>
+            </div>
+            <div className="grid gap-1.5">
               <Label htmlFor="smtp-from">From email</Label>
               <Input id="smtp-from" type="email" value={emailForm.fromEmail} onChange={(e) => setEmailForm({ ...emailForm, fromEmail: e.target.value })} />
             </div>
@@ -690,6 +704,10 @@ export function NotificationsAdminPage() {
                 <Input id="smtp-pass" type="password" value={emailForm.smtpPassword} onChange={(e) => setEmailForm({ ...emailForm, smtpPassword: e.target.value })} />
               </div>
             </div>
+            <label className="flex items-center gap-2 text-sm text-muted-foreground">
+              <input type="checkbox" checked={emailForm.rotateWebhookSecret} onChange={(e) => setEmailForm({ ...emailForm, rotateWebhookSecret: e.target.checked })} />
+              Rotate webhook signing secret
+            </label>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setProviderDialog(null)}>Cancel</Button>
@@ -724,6 +742,10 @@ export function NotificationsAdminPage() {
                 <Input id="sms-dlt" value={smsForm.dltEntityId} onChange={(e) => setSmsForm({ ...smsForm, dltEntityId: e.target.value })} />
               </div>
             </div>
+            <label className="flex items-center gap-2 text-sm text-muted-foreground">
+              <input type="checkbox" checked={smsForm.rotateWebhookSecret} onChange={(e) => setSmsForm({ ...smsForm, rotateWebhookSecret: e.target.checked })} />
+              Rotate webhook signing secret
+            </label>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setProviderDialog(null)}>Cancel</Button>

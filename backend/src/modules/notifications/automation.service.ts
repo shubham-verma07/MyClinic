@@ -81,7 +81,10 @@ export interface ProcessEventResult {
 export interface DeliverResult {
   status: string;
   providerMessageId?: string;
+  retryable?: boolean;
 }
+
+const STALE_LOCK_MS = 5 * 60_000;
 
 @Injectable()
 export class AutomationService {
@@ -430,6 +433,7 @@ export class AutomationService {
 
   /** Claims due `appointment_reminders`, revalidates appointment eligibility, and queues deliveries. */
   async enqueueDueReminders(tenantId: string, now = new Date(), limit = 100): Promise<{ processed: number; cancelled: number; deliveryIds: string[] }> {
+    const staleBefore = new Date(now.getTime() - STALE_LOCK_MS);
     return this.db.tenant({ tenantId, userId: '' }, async (tx) => {
       const due = await tx.$queryRaw<{
         id: string;
@@ -446,8 +450,10 @@ export class AutomationService {
         WHERE id IN (
           SELECT id FROM appointment_reminders
           WHERE tenant_id = ${tenantId}::uuid
-            AND status = 'SCHEDULED'
-            AND scheduled_for <= ${now}
+            AND (
+              (status = 'SCHEDULED' AND scheduled_for <= ${now})
+              OR (status = 'PROCESSING' AND updated_at < ${staleBefore})
+            )
           ORDER BY scheduled_for ASC, id ASC
           LIMIT ${limit}
           FOR UPDATE SKIP LOCKED
@@ -537,15 +543,32 @@ export class AutomationService {
    */
   async deliverById(tenantId: string, deliveryId: string, now = new Date()): Promise<DeliverResult> {
     const scope = { tenantId, userId: '' };
+    const staleBefore = new Date(now.getTime() - STALE_LOCK_MS);
     const cipher = await this.crypto.forTenant(scope);
 
     const prep = await this.db.tenant(scope, async (tx) => {
+      // Atomically claim the row lease so concurrent sweeps/workers never double-send.
+      const claimed = await tx.$queryRaw<{ id: string }[]>`
+        UPDATE notification_deliveries
+        SET locked_at = ${now}, updated_at = ${now}
+        WHERE id = ${deliveryId}::uuid
+          AND tenant_id = ${tenantId}::uuid
+          AND (
+            (status = 'QUEUED' AND scheduled_for <= ${now})
+            OR (status = 'FAILED' AND (next_retry_at IS NULL OR next_retry_at <= ${now}))
+          )
+          AND (locked_at IS NULL OR locked_at < ${staleBefore})
+        RETURNING id
+      `;
+      if (claimed.length === 0) {
+        return { skip: true as const, status: 'ALREADY_CLAIMED_OR_DONE' };
+      }
       const row = await tx.notificationDelivery.findFirst({
         where: { id: deliveryId, tenantId },
         include: { template: true },
       });
-      if (!row || (row.status !== 'QUEUED' && row.status !== 'FAILED')) {
-        return { skip: true as const, status: row?.status ?? 'MISSING' };
+      if (!row) {
+        return { skip: true as const, status: 'MISSING' };
       }
 
       const meta = (row.metadata && typeof row.metadata === 'object' ? row.metadata : {}) as Record<string, unknown>;
@@ -563,7 +586,7 @@ export class AutomationService {
         if (pref && !pref.emailEnabled) {
           await tx.notificationDelivery.update({
             where: { id: row.id },
-            data: { status: 'SKIPPED', failureCode: 'CHANNEL_DISABLED_BY_PREFERENCE', failureReason: 'Admin disabled email notifications.' },
+            data: { status: 'SKIPPED', lockedAt: null, failureCode: 'CHANNEL_DISABLED_BY_PREFERENCE', failureReason: 'Admin disabled email notifications.' },
           });
           return { skip: true as const, status: 'SKIPPED' };
         }
@@ -596,7 +619,7 @@ export class AutomationService {
         if (!appt || appt.status !== 'CONFIRMED') {
           await tx.notificationDelivery.update({
             where: { id: row.id },
-            data: { status: 'CANCELLED', failureCode: 'APPOINTMENT_INELIGIBLE', failureReason: `Reminder cancelled (status: ${appt?.status ?? 'MISSING'}).` },
+            data: { status: 'CANCELLED', lockedAt: null, failureCode: 'APPOINTMENT_INELIGIBLE', failureReason: `Reminder cancelled (status: ${appt?.status ?? 'MISSING'}).` },
           });
           return { skip: true as const, status: 'CANCELLED' };
         }
@@ -604,7 +627,7 @@ export class AutomationService {
         if (expected && appt.startsAt.getTime() !== expected.getTime()) {
           await tx.notificationDelivery.update({
             where: { id: row.id },
-            data: { status: 'CANCELLED', failureCode: 'APPOINTMENT_RESCHEDULED', failureReason: 'Appointment time changed after scheduling.' },
+            data: { status: 'CANCELLED', lockedAt: null, failureCode: 'APPOINTMENT_RESCHEDULED', failureReason: 'Appointment time changed after scheduling.' },
           });
           return { skip: true as const, status: 'CANCELLED' };
         }
@@ -613,7 +636,7 @@ export class AutomationService {
       if (!row.patientId) {
         await tx.notificationDelivery.update({
           where: { id: row.id },
-          data: { status: 'SKIPPED', failureCode: 'NO_PATIENT', failureReason: 'Delivery has no patient reference.' },
+          data: { status: 'SKIPPED', lockedAt: null, failureCode: 'NO_PATIENT', failureReason: 'Delivery has no patient reference.' },
         });
         return { skip: true as const, status: 'SKIPPED' };
       }
@@ -623,7 +646,7 @@ export class AutomationService {
       if (!consented) {
         await tx.notificationDelivery.update({
           where: { id: row.id },
-          data: { status: 'SKIPPED', failureCode: 'NO_MESSAGE_CONSENT', failureReason: 'Patient has not granted or withdrew APPOINTMENT_MESSAGES consent.' },
+          data: { status: 'SKIPPED', lockedAt: null, failureCode: 'NO_MESSAGE_CONSENT', failureReason: 'Patient has not granted or withdrew APPOINTMENT_MESSAGES consent.' },
         });
         return { skip: true as const, status: 'SKIPPED' };
       }
@@ -639,7 +662,7 @@ export class AutomationService {
         if (disabled) {
           await tx.notificationDelivery.update({
             where: { id: row.id },
-            data: { status: 'SKIPPED', failureCode: 'CHANNEL_DISABLED_BY_PREFERENCE', failureReason: `Patient disabled ${row.channel} notifications.` },
+            data: { status: 'SKIPPED', lockedAt: null, failureCode: 'CHANNEL_DISABLED_BY_PREFERENCE', failureReason: `Patient disabled ${row.channel} notifications.` },
           });
           return { skip: true as const, status: 'SKIPPED' };
         }
@@ -652,7 +675,7 @@ export class AutomationService {
       if (!patient) {
         await tx.notificationDelivery.update({
           where: { id: row.id },
-          data: { status: 'SKIPPED', failureCode: 'PATIENT_UNAVAILABLE', failureReason: 'Patient record was erased or removed.' },
+          data: { status: 'SKIPPED', lockedAt: null, failureCode: 'PATIENT_UNAVAILABLE', failureReason: 'Patient record was erased or removed.' },
         });
         return { skip: true as const, status: 'SKIPPED' };
       }
@@ -665,7 +688,7 @@ export class AutomationService {
       if (!template || !template.isActive) {
         await tx.notificationDelivery.update({
           where: { id: row.id },
-          data: { status: 'SKIPPED', failureCode: 'TEMPLATE_UNAVAILABLE', failureReason: `No active ${row.channel} template for ${row.eventType}.` },
+          data: { status: 'SKIPPED', lockedAt: null, failureCode: 'TEMPLATE_UNAVAILABLE', failureReason: `No active ${row.channel} template for ${row.eventType}.` },
         });
         return { skip: true as const, status: 'SKIPPED' };
       }
@@ -712,8 +735,8 @@ export class AutomationService {
         text: prep.summary,
         html: `<p>${prep.summary.replaceAll('<', '&lt;').replaceAll('>', '&gt;')}</p>`,
       });
-      await this.recordDeliveryOutcome(tenantId, row.id, attemptCount, row.maxAttempts, maskEmail(prep.to), res, now);
-      return { status: res.status, providerMessageId: res.providerMessageId };
+      const retryable = await this.recordDeliveryOutcome(tenantId, row.id, attemptCount, row.maxAttempts, maskEmail(prep.to), res, now);
+      return { status: res.status, providerMessageId: res.providerMessageId, retryable };
     }
 
     const { template, vars, phone, email } = prep;
@@ -769,8 +792,8 @@ export class AutomationService {
       result = { status: 'FAILED', providerName: row.channel.toLowerCase(), failureCode: 'DISPATCH_ERROR', failureReason: sanitizeNotificationError(err) };
     }
 
-    await this.recordDeliveryOutcome(tenantId, row.id, attemptCount, row.maxAttempts, masked, result, now);
-    return { status: result.status, providerMessageId: result.providerMessageId };
+    const retryable = await this.recordDeliveryOutcome(tenantId, row.id, attemptCount, row.maxAttempts, masked, result, now);
+    return { status: result.status, providerMessageId: result.providerMessageId, retryable };
   }
 
   private async recordDeliveryOutcome(
@@ -781,7 +804,7 @@ export class AutomationService {
     recipientMasked: string | null,
     res: { status: 'ACCEPTED' | 'SKIPPED' | 'SUPPRESSED' | 'FAILED'; providerName: string; providerMessageId?: string; failureCode?: string; failureReason?: string },
     now: Date,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const retryable = res.status === 'FAILED'
       && attemptCount < maxAttempts
       && res.failureCode !== 'SMS_NOT_CONFIGURED'
@@ -793,6 +816,7 @@ export class AutomationService {
         where: { id: deliveryId },
         data: {
           status: res.status,
+          lockedAt: null,
           providerName: res.providerName,
           ...(res.providerMessageId ? { providerMessageId: res.providerMessageId } : {}),
           ...(recipientMasked ? { recipientMasked } : {}),
@@ -809,16 +833,27 @@ export class AutomationService {
         },
       }),
     );
+    return retryable;
   }
 
   private async findTemplate(tx: Tx, tenantId: string, channel: NotificationChannel, eventType: string, preferredCode: string | null) {
     if (preferredCode) {
+      const approved = await tx.notificationTemplate.findFirst({
+        where: { tenantId, channel, code: preferredCode, isActive: true, approvalStatus: 'APPROVED' },
+        orderBy: [{ updatedAt: 'desc' }],
+      });
+      if (approved) return approved;
       const byCode = await tx.notificationTemplate.findFirst({
         where: { tenantId, channel, code: preferredCode, isActive: true },
-        orderBy: [{ approvalStatus: 'asc' }, { updatedAt: 'desc' }],
+        orderBy: [{ updatedAt: 'desc' }],
       });
       if (byCode) return byCode;
     }
+    const approvedEvent = await tx.notificationTemplate.findFirst({
+      where: { tenantId, channel, eventType, isActive: true, approvalStatus: 'APPROVED' },
+      orderBy: [{ updatedAt: 'desc' }],
+    });
+    if (approvedEvent) return approvedEvent;
     return tx.notificationTemplate.findFirst({
       where: { tenantId, channel, eventType, isActive: true },
       orderBy: [{ updatedAt: 'desc' }],
@@ -911,9 +946,12 @@ export class AutomationService {
     }
   }
 
-  /** Safe tick for automated tests & worker daemon sweeps across all active clinics. */
-  async runSweepTick(now = new Date()): Promise<{ eventsProcessed: number; remindersProcessed: number; deliveriesAttempted: number }> {
-    const clinics = await this.db.platform('', (tx) => tx.clinic.findMany({ where: { status: 'ACTIVE' }, select: { id: true } }));
+  /** Safe tick for automated tests & worker daemon sweeps across active clinics. */
+  async runSweepTick(now = new Date(), opts?: { tenantId?: string }): Promise<{ eventsProcessed: number; remindersProcessed: number; deliveriesAttempted: number }> {
+    const clinics = opts?.tenantId
+      ? [{ id: opts.tenantId }]
+      : await this.db.platform('', (tx) => tx.clinic.findMany({ where: { status: 'ACTIVE' }, select: { id: true } }));
+    const staleBefore = new Date(now.getTime() - STALE_LOCK_MS);
     let eventsProcessed = 0;
     let remindersProcessed = 0;
     let deliveriesAttempted = 0;
@@ -922,20 +960,22 @@ export class AutomationService {
       try {
         const scope = { tenantId, userId: '' };
         const eventRows = await this.db.tenant(scope, (tx) =>
-          tx.$queryRaw<{ id: string }[]>`
+          tx.$queryRaw<{ id: string; attempts: number; max_attempts: number }[]>`
             UPDATE notification_jobs
             SET status = 'PROCESSING', locked_at = ${now}, updated_at = ${now}
             WHERE id IN (
               SELECT id FROM notification_jobs
               WHERE tenant_id = ${tenantId}::uuid
                 AND channel = 'NOTIFY_EVENT'
-                AND status IN ('PENDING', 'FAILED')
-                AND run_at <= ${now}
+                AND (
+                  (status IN ('PENDING', 'FAILED') AND run_at <= ${now})
+                  OR (status = 'PROCESSING' AND locked_at < ${staleBefore})
+                )
               ORDER BY run_at ASC, id ASC
               LIMIT 100
               FOR UPDATE SKIP LOCKED
             )
-            RETURNING id
+            RETURNING id, attempts, max_attempts
           `,
         );
         for (const ev of eventRows) {
@@ -943,11 +983,19 @@ export class AutomationService {
             await this.processOutboxEvent(tenantId, ev.id, now);
             eventsProcessed += 1;
           } catch (err) {
+            const nextAttempts = ev.attempts + 1;
+            const dead = nextAttempts >= ev.max_attempts;
             this.logger.warn(`Notification event ${ev.id} failed: ${sanitizeNotificationError(err)}`);
             await this.db.tenant(scope, (tx) =>
               tx.notificationJob.updateMany({
                 where: { id: ev.id, tenantId },
-                data: { status: 'FAILED', lockedAt: null, lastError: sanitizeNotificationError(err) },
+                data: {
+                  status: dead ? 'DEAD' : 'FAILED',
+                  attempts: nextAttempts,
+                  lockedAt: null,
+                  lastError: sanitizeNotificationError(err),
+                  ...(dead ? {} : { runAt: new Date(now.getTime() + computeNotificationBackoffMs(nextAttempts)) }),
+                },
               }),
             );
           }

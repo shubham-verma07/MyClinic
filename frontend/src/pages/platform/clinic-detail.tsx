@@ -179,7 +179,7 @@ function SubscriptionPanel({ clinicId }: { clinicId: string }) {
             <div>
               <p className="font-semibold">{current.plan.name}</p>
               <p className="text-sm text-muted-foreground tabular-nums">
-                {formatMoney(current.plan.monthlyPrice, current.plan.currency)} / month · {current.plan.maxBranches ?? '∞'} branches · {current.plan.maxStaff ?? '∞'} staff
+                {formatMoney(current.plan.monthlyPrice, current.plan.currency)} / month · {current.plan.maxBranches ?? '∞'} branches · {current.plan.maxStaff ?? '∞'} staff · {current.plan.maxDoctors ?? '∞'} doctors
               </p>
             </div>
             <StatusBadge tone={current.status === 'ACTIVE' ? 'good' : current.status === 'TRIALING' ? 'waiting' : current.status === 'PAST_DUE' ? 'alert' : 'off'}>

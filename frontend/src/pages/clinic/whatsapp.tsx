@@ -58,7 +58,7 @@ export function WhatsappSettingsPage() {
 
         <Loaded query={statusQuery}>
           {(status) => tab === 'setup' ? (
-            <SetupTab clinicId={clinicId} timeZone={clinic.timezone} status={status} />
+            <SetupTab key={`${status.account?.id ?? 'none'}-${status.account?.updatedAt ?? ''}`} clinicId={clinicId} timeZone={clinic.timezone} status={status} />
           ) : (
             <MessagesTab clinicId={clinicId} timeZone={clinic.timezone} />
           )}

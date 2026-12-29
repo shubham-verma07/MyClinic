@@ -208,9 +208,8 @@ Leave `GOOGLE_INTEGRATION_ENABLED=false` until Google Cloud OAuth credentials ar
 
 ## Known limits
 
-- WhatsApp Cloud API (Phase 4), live e-mail delivery and billing are not built yet.
-- Google Calendar integration requires Google Cloud OAuth credentials (and an HTTPS public URL for push webhooks) before live accounts can connect; scheduled reconciliation handles sync when webhooks are unset.
-- Without an e-mail provider, one-time links are shown to the person who creates them, and doctors and receptionists
-  cannot recover a forgotten password.
-- Recording consent, privacy notices, retention, export and erasure have an API but no screens yet.
+- External channels require live operator credentials before production sending: Google Cloud OAuth 2.0 (and public HTTPS webhook origin), Meta WhatsApp Business Cloud API (and approved templates), SMTP/Amazon SES, and an HTTPS SMS gateway with India TRAI DLT registration.
+- WhatsApp inbound self-service currently implements `STOP` opt-out and `STATUS` lookup; automated `BOOK`, `CANCEL`, `RESCHEDULE`, and `START` opt-in flows are not yet built.
+- Without an e-mail provider, one-time links are shown to the person who creates them, and doctors and receptionists cannot recover a forgotten password.
+- Legal review of DPDP Act consent notices, retention schedules, and opt-out wording is still outstanding.
 - Prisma stays on 7.10.1: the version 8 CLI had no matching client package when this was built.

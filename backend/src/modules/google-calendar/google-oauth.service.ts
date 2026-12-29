@@ -229,14 +229,15 @@ export class GoogleOAuthService {
       }),
     );
 
-    if (!tokens.refreshToken && !existing?.refreshTokenEncrypted) {
+    const isDifferentSub = Boolean(existing?.googleAccountSub && existing.googleAccountSub !== userInfo.sub);
+    if (!tokens.refreshToken && (!existing?.refreshTokenEncrypted || isDifferentSub)) {
       return fail('missing_refresh_token', stored.tenantId);
     }
 
     const accountSwitched = Boolean(
       existing
       && (
-        (existing.googleAccountSub && existing.googleAccountSub !== userInfo.sub)
+        isDifferentSub
         || existing.calendarId !== selectedCalendarId
       ),
     );
@@ -641,6 +642,10 @@ export class GoogleOAuthService {
       });
       await tx.googleCalendarSelection.deleteMany({
         where: { tenantId: ctx.tenantId, integrationId: snapshot.id },
+      });
+      await tx.calendarConflict.updateMany({
+        where: { tenantId: ctx.tenantId, integrationId: snapshot.id, status: 'OPEN' },
+        data: { status: 'RESOLVED', resolvedAt: now, resolutionNote: 'Google Calendar account was disconnected.' },
       });
       await tx.googleCalendarAccount.update({
         where: { id: snapshot.id },

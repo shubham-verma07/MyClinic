@@ -1,7 +1,8 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { AppError } from '../../common/errors.js';
 import { CryptoService } from '../../crypto/crypto.service.js';
 import { DbService } from '../../database/db.service.js';
+import type { NotificationDeliveryStatus, WhatsappMessageStatus } from '../../generated/prisma/enums.js';
 import { isConsented } from '../privacy/consent.js';
 import { WhatsappClient } from './whatsapp.client.js';
 import {
@@ -9,6 +10,7 @@ import {
   hashVerifyToken,
   parseWhatsappWebhook,
   phoneLast4,
+  sanitizeWhatsappError,
   verifyMetaSignature,
 } from './whatsapp.security.js';
 
@@ -23,6 +25,8 @@ interface LookedUpAccount {
 
 @Injectable()
 export class WhatsappWebhookService {
+  private readonly logger = new Logger('WhatsappWebhookService');
+
   constructor(
     private readonly db: DbService,
     private readonly crypto: CryptoService,
@@ -119,19 +123,30 @@ export class WhatsappWebhookService {
           }
           throw err;
         }
+        const allowedWa: WhatsappMessageStatus[] =
+          status.status === 'SENT' ? ['QUEUED', 'SENT']
+            : status.status === 'DELIVERED' ? ['QUEUED', 'SENT', 'DELIVERED']
+              : status.status === 'READ' ? ['QUEUED', 'SENT', 'DELIVERED', 'READ']
+                : ['QUEUED', 'SENT', 'FAILED'];
         await tx.whatsappMessage.updateMany({
-          where: { tenantId: ctx.account.tenant_id, providerMessageId: status.providerMessageId },
+          where: { tenantId: ctx.account.tenant_id, providerMessageId: status.providerMessageId, status: { in: allowedWa } },
           data: {
             status: status.status,
             ...(status.errorCode ? { errorCode: status.errorCode } : {}),
             ...(status.errorMessage ? { errorMessage: status.errorMessage } : {}),
           },
         });
+        const allowedDel: NotificationDeliveryStatus[] =
+          status.status === 'SENT' ? ['QUEUED', 'ACCEPTED', 'SENT']
+            : status.status === 'DELIVERED' ? ['QUEUED', 'ACCEPTED', 'SENT', 'DELIVERED']
+              : status.status === 'READ' ? ['QUEUED', 'ACCEPTED', 'SENT', 'DELIVERED', 'READ']
+                : ['QUEUED', 'ACCEPTED', 'SENT', 'FAILED'];
         await tx.notificationDelivery.updateMany({
           where: {
             tenantId: ctx.account.tenant_id,
             channel: 'WHATSAPP',
             providerMessageId: status.providerMessageId,
+            status: { in: allowedDel },
           },
           data: {
             status: status.status,
@@ -161,45 +176,53 @@ export class WhatsappWebhookService {
         });
         if (existing) return null;
 
-        const patient = await tx.patient.findFirst({
+        const matchingPatients = await tx.patient.findMany({
           where: { tenantId: ctx.account.tenant_id, phoneIndex, erasedAt: null, isActive: true },
           select: { id: true, fullName: true },
         });
+        const patient = matchingPatients[0] ?? null;
         const clinic = await tx.clinic.findUnique({
           where: { id: ctx.account.tenant_id },
           select: { name: true, timezone: true },
         });
 
-        await tx.whatsappMessage.create({
-          data: {
-            tenantId: ctx.account.tenant_id,
-            accountId: ctx.account.id,
-            patientId: patient?.id ?? null,
-            providerMessageId: msg.providerMessageId,
-            direction: 'INBOUND',
-            messageType: msg.type === 'interactive' ? 'INTERACTIVE' : 'TEXT',
-            phoneIndex,
-            phoneLast4: phoneLast4(msg.from),
-            summary: `Command: ${command}`,
-            status: 'DELIVERED',
-          },
-        });
+        try {
+          await tx.whatsappMessage.create({
+            data: {
+              tenantId: ctx.account.tenant_id,
+              accountId: ctx.account.id,
+              patientId: patient?.id ?? null,
+              providerMessageId: msg.providerMessageId,
+              direction: 'INBOUND',
+              messageType: msg.type === 'interactive' ? 'INTERACTIVE' : 'TEXT',
+              phoneIndex,
+              phoneLast4: phoneLast4(msg.from),
+              summary: `Command: ${command}`,
+              status: 'DELIVERED',
+            },
+          });
+        } catch (err) {
+          if ((err as { code?: string }).code === 'P2002') return null;
+          throw err;
+        }
         await tx.whatsappAccount.update({
           where: { id: ctx.account.id },
           data: { lastMessageAt: new Date() },
         });
 
-        if (command === 'STOP' && patient) {
-          await tx.consentRecord.create({
-            data: {
-              tenantId: ctx.account.tenant_id,
-              patientId: patient.id,
-              purpose: 'APPOINTMENT_MESSAGES',
-              action: 'WITHDRAWN',
-              method: 'WHATSAPP',
-              givenBy: 'PATIENT',
-            },
-          });
+        if (command === 'STOP') {
+          if (matchingPatients.length > 0) {
+            await tx.consentRecord.createMany({
+              data: matchingPatients.map((p) => ({
+                tenantId: ctx.account.tenant_id,
+                patientId: p.id,
+                purpose: 'APPOINTMENT_MESSAGES' as const,
+                action: 'WITHDRAWN' as const,
+                method: 'WHATSAPP' as const,
+                givenBy: 'PATIENT' as const,
+              })),
+            });
+          }
           await tx.notificationSuppression.createMany({
             data: [{
               tenantId: ctx.account.tenant_id,
@@ -213,7 +236,7 @@ export class WhatsappWebhookService {
           });
           return {
             reply: `You have been opted out of appointment messages from ${clinic?.name ?? 'our clinic'}. You can contact the reception desk anytime.`,
-            patientId: patient.id,
+            patientId: patient?.id ?? null,
           };
         }
 
@@ -290,8 +313,9 @@ export class WhatsappWebhookService {
               status: 'SENT',
             },
           }));
-        } catch {
+        } catch (err) {
           // Do not fail webhook acknowledgement on auto-reply network errors.
+          this.logger.warn(`WhatsApp auto-reply failed for ${command}: ${sanitizeWhatsappError((err as Error).message || 'send_failed')}`);
         }
       }
       processedMessages += 1;

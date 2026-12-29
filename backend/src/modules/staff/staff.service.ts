@@ -79,10 +79,19 @@ export class StaffService {
     await this.limitInvitations(ctx);
     const limits = await this.entitlements.limitsFor(ctx.tenantId);
     const { staff, invitation, clinicName } = await this.db.tenant(ctx, async (tx) => {
+      if (limits.maxStaff !== null || (dto.roles.includes('DOCTOR') && limits.maxDoctors !== null)) {
+        await tx.$queryRaw`SELECT id FROM clinics WHERE id = ${ctx.tenantId}::uuid FOR UPDATE`;
+      }
       if (limits.maxStaff !== null) {
         const count = await tx.membership.count({ where: { tenantId: ctx.tenantId, status: { in: ['ACTIVE', 'INVITED'] } } });
         if (count >= limits.maxStaff) {
           throw AppError.conflict('PLAN_LIMIT_REACHED', `Your current plan allows up to ${limits.maxStaff} active or invited staff members.`);
+        }
+      }
+      if (dto.roles.includes('DOCTOR') && limits.maxDoctors !== null) {
+        const activeDoctors = await tx.doctorProfile.count({ where: { tenantId: ctx.tenantId, isActive: true } });
+        if (activeDoctors >= limits.maxDoctors) {
+          throw AppError.conflict('PLAN_LIMIT_REACHED', `Your current plan allows up to ${limits.maxDoctors} active doctors.`);
         }
       }
       const { membershipId, invitation } = await this.inviter.invite(tx, ctx, {
@@ -97,8 +106,18 @@ export class StaffService {
   }
 
   async update(ctx: ClinicContext, id: string, dto: UpdateStaffDto) {
+    const limits = dto.roles?.includes('DOCTOR') ? await this.entitlements.limitsFor(ctx.tenantId) : null;
     const { staff, userId } = await this.db.tenant(ctx, async (tx) => {
+      if (limits?.maxDoctors !== null && limits?.maxDoctors !== undefined) {
+        await tx.$queryRaw`SELECT id FROM clinics WHERE id = ${ctx.tenantId}::uuid FOR UPDATE`;
+      }
       const before = await this.lock(tx, ctx, id);
+      if (dto.roles?.includes('DOCTOR') && !before.roles.includes('DOCTOR') && limits && limits.maxDoctors !== null) {
+        const activeDoctors = await tx.doctorProfile.count({ where: { tenantId: ctx.tenantId, isActive: true } });
+        if (activeDoctors >= limits.maxDoctors) {
+          throw AppError.conflict('PLAN_LIMIT_REACHED', `Your current plan allows up to ${limits.maxDoctors} active doctors.`);
+        }
+      }
       if (dto.roles && before.status === 'ACTIVE' && before.roles.includes('CLINIC_ADMIN') && !dto.roles.includes('CLINIC_ADMIN')) {
         await this.assertAnotherAdmin(tx, ctx, id);
       }
@@ -144,9 +163,19 @@ export class StaffService {
   }
 
   async enable(ctx: ClinicContext, id: string) {
+    const limits = await this.entitlements.limitsFor(ctx.tenantId);
     const { staff, userId } = await this.db.tenant(ctx, async (tx) => {
+      if (limits.maxStaff !== null) {
+        await tx.$queryRaw`SELECT id FROM clinics WHERE id = ${ctx.tenantId}::uuid FOR UPDATE`;
+      }
       const before = await this.lock(tx, ctx, id);
       if (before.status === 'DISABLED') {
+        if (limits.maxStaff !== null) {
+          const count = await tx.membership.count({ where: { tenantId: ctx.tenantId, status: { in: ['ACTIVE', 'INVITED'] } } });
+          if (count >= limits.maxStaff) {
+            throw AppError.conflict('PLAN_LIMIT_REACHED', `Your current plan allows up to ${limits.maxStaff} active or invited staff members.`);
+          }
+        }
         // Someone who never accepted goes back to pending and needs a fresh link.
         const status = before.joinedAt ? 'ACTIVE' : 'INVITED';
         await tx.membership.update({ where: { id, tenantId: ctx.tenantId }, data: { status } });
