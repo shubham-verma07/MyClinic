@@ -1,7 +1,7 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link, useParams } from 'react-router'
-import { Chip, ConfirmButton, Empty, Filter, Loaded, PageHeader, Pager, Panel, Status } from '@/components/common'
+import { AddButton, Chip, ConfirmButton, Empty, Filter, Loaded, PageHeader, Pager, Panel, Status } from '@/components/common'
 import { DoctorForm } from '@/components/doctor-form'
 import { DoctorPhoto, PhotoButtons } from '@/components/doctor-photo'
 import { describeLeave, LeaveDialog, LeaveList } from '@/components/leave'
@@ -246,7 +246,7 @@ function LeavePanel({ doctor }: { doctor: Doctor }) {
     queryFn: () => api<Page<Leave>>(`/doctors/${doctor.id}/leaves${query({ page, pageSize: 5 })}`, { clinicId: clinic.id }),
   })
   return (
-    <Panel title="Leave" action={right !== 'NONE' && <Button variant="outline" onClick={() => setAdding(true)}>{right === 'APPROVAL' ? 'Request leave' : 'Add leave'}</Button>}>
+    <Panel title="Leave" action={right !== 'NONE' && <AddButton variant="outline" label={right === 'APPROVAL' ? 'Request Leave' : 'Add Blocked Time / Leave'} onClick={() => setAdding(true)} />}>
       <Loaded query={leaves}>
         {(data) => data.items.length === 0 ? <Empty>No leave entered yet.</Empty> : (
           <><LeaveList leaves={data.items} canChange={right !== 'NONE'} asks={right === 'APPROVAL'} /><Pager data={data} onPage={setPage} /></>

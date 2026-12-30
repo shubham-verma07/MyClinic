@@ -39,6 +39,7 @@ export function BookAppointmentDialog({
   initialDoctorId,
   initialBranchId,
   initialDate,
+  initialTime,
   onBooked,
 }: {
   open: boolean
@@ -47,6 +48,7 @@ export function BookAppointmentDialog({
   initialDoctorId?: string
   initialBranchId?: string
   initialDate?: string
+  initialTime?: string
   onBooked?: (appointment: AppointmentListItem) => void
 }) {
   const clinic = useClinic()
@@ -541,6 +543,7 @@ export function BookAppointmentDialog({
               date={date}
               appointmentType={appointmentType === 'DEFAULT' ? null : appointmentType}
               selectedStartsAt={slot?.startsAt ?? null}
+              preferredTime={open ? initialTime : undefined}
               onSelect={handleSlotSelect}
               refreshKey={refreshKey}
               disabled={busy}

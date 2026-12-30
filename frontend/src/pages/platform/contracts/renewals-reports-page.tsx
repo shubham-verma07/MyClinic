@@ -1,8 +1,8 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { Download, Plus } from 'lucide-react'
+import { Download } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { Empty, Loaded, PageHeader, Panel, StatusBadge } from '@/components/common'
+import { AddButton, Empty, Loaded, PageHeader, Panel, StatusBadge } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -298,9 +298,7 @@ export function ServicePricingPage() {
   return (
     <>
       <PageHeader title="Packages & GST settings" note="Configurable annual service pricing, tax rates, and platform seller billing profile.">
-        <Button onClick={() => setNewPkg(true)}>
-          <Plus aria-hidden className="size-4" /> New package
-        </Button>
+        <AddButton label="Add Package" onClick={() => setNewPkg(true)} />
       </PageHeader>
       <div className="grid gap-6">
         <Panel title="Annual service packages">

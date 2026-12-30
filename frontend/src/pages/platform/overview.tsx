@@ -1,9 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
-import { Plus } from 'lucide-react'
 import * as m from 'motion/react-m'
 import { useState } from 'react'
 import { Link } from 'react-router'
-import { AuditList, EmptyState, Figures, Loaded, Section, Status, Welcome } from '@/components/common'
+import { AddButton, AuditList, EmptyState, Figures, Loaded, Section, Status, Welcome } from '@/components/common'
 import { NoticeList } from '@/components/notices'
 import { SidePanel } from '@/components/side-panel'
 import { Button } from '@/components/ui/button'
@@ -36,7 +35,7 @@ export function PlatformOverview() {
           ]} />}
         </Loaded>}
       >
-        <Button asChild className="bg-white text-navy hover:bg-sage"><Link to={ADD_CLINIC}><Plus />Add clinic</Link></Button>
+        <AddButton label="Add Clinic" to={ADD_CLINIC} className="bg-white text-navy hover:bg-sage" />
         <Button asChild variant="outline" className="border-white/25 bg-white/10 text-white hover:bg-white/18 hover:text-white"><Link to="/platform/clinics">View all clinics</Link></Button>
       </Welcome>
 
@@ -44,7 +43,7 @@ export function PlatformOverview() {
         <div className="grid grid-cols-[minmax(0,1fr)] gap-12">
           <Section title="Recently added clinics">
             <Loaded query={newest}>
-              {(data) => data.items.length === 0 ? <EmptyState art="noClinics" title="No clinics yet" action={<Button asChild><Link to={ADD_CLINIC}>Add the first clinic</Link></Button>}>Its admin gets an invitation and sets up branches and staff.</EmptyState> : (
+              {(data) => data.items.length === 0 ? <EmptyState art="noClinics" title="No clinics yet" action={<AddButton label="Add Clinic" to={ADD_CLINIC} />}>Its admin gets an invitation and sets up branches and staff.</EmptyState> : (
                 <ul className="divide-y">
                   {data.items.map((c) => (
                     <li key={c.id}>

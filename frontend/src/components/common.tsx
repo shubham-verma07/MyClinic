@@ -1,7 +1,7 @@
 import type { UseQueryResult } from '@tanstack/react-query'
 import {
   Building2, CalendarClock, CalendarDays, CalendarOff, Check, CircleAlert, CircleCheck, CircleSlash, Clock3, Copy,
-  GitBranch, History, KeyRound, MapPin, PartyPopper, Plane, Search, ShieldCheck, Stethoscope, TriangleAlert,
+  GitBranch, History, KeyRound, MapPin, PartyPopper, Plane, Plus, Search, ShieldCheck, Stethoscope, TriangleAlert,
   UserRound, Users, type LucideIcon,
 } from 'lucide-react'
 import { AnimatePresence } from 'motion/react'
@@ -20,6 +20,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { pageTitle } from '@/lib/brand'
 import { describeAudit, formatClock, formatDate, formatDateTime, STATUS_LABELS } from '@/lib/format'
 import { AnimatedNumber } from '@/components/motion-primitives'
@@ -42,6 +43,42 @@ const ART_ICONS: Record<Art, LucideIcon> = {
   doctor: Stethoscope,
   patient: UserRound,
   staff: Users,
+}
+
+export function AddButton({
+  label,
+  onClick,
+  to,
+  variant = 'default',
+  size = 'icon',
+  disabled,
+  className,
+}: {
+  label: string
+  onClick?: () => void
+  to?: string
+  variant?: 'default' | 'outline' | 'secondary' | 'ghost'
+  size?: 'icon' | 'icon-sm' | 'icon-lg'
+  disabled?: boolean
+  className?: string
+}) {
+  const trigger = to ? (
+    <Button asChild variant={variant} size={size} className={className}>
+      <Link to={to} aria-label={label}>
+        <Plus aria-hidden className="size-4.5" />
+      </Link>
+    </Button>
+  ) : (
+    <Button type="button" variant={variant} size={size} disabled={disabled} aria-label={label} onClick={onClick} className={className}>
+      <Plus aria-hidden className="size-4.5" />
+    </Button>
+  )
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{trigger}</TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  )
 }
 
 export function PageHeader({ title, note, art, eyebrow, children }: {

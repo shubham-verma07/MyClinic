@@ -1,8 +1,7 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
-import { Empty, Filter, Loaded, PageHeader, Pager, Panel } from '@/components/common'
+import { AddButton, Empty, Filter, Loaded, PageHeader, Pager, Panel } from '@/components/common'
 import { ConflictsPanel, DecisionButtons, LeaveDialog, LeaveList } from '@/components/leave'
-import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { api, query } from '@/lib/api'
 import { formatDays, REQUEST_LABELS, useDoctorNames, useRights } from '@/lib/schedule'
@@ -32,7 +31,7 @@ export function LeavePage() {
   return (
     <>
       <PageHeader title="Leave" art="calendar">
-        {right !== 'NONE' && (seesAll || own.data) && <Button onClick={() => setAdding(true)}>{right === 'APPROVAL' ? 'Request leave' : 'Add leave'}</Button>}
+        {right !== 'NONE' && (seesAll || own.data) && <AddButton label={right === 'APPROVAL' ? 'Request Leave' : 'Add Blocked Time / Leave'} onClick={() => setAdding(true)} />}
       </PageHeader>
       {clinic.can('schedule:approve') && <HoursRequests />}
       <div className="mb-6"><ConflictsPanel always /></div>

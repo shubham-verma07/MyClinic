@@ -1,9 +1,9 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { Pause, Play, Plus, Send, XCircle } from 'lucide-react'
+import { Pause, Play, Send, XCircle } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { appointmentErrorMessage } from '@/components/appointment-dialogs'
-import { Chip, EmptyState, Filter, Loaded, PageHeader, Panel, SearchBox, StatusBadge } from '@/components/common'
+import { AddButton, Chip, EmptyState, Filter, Loaded, PageHeader, Panel, SearchBox, StatusBadge } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -113,10 +113,7 @@ export function WaitingListPage() {
         title="Waiting list"
         note="Manage patient slot interest, temporary offers, expirations, and priority order."
       >
-        <Button onClick={() => setAddOpen(true)}>
-          <Plus aria-hidden />
-          Add to waiting list
-        </Button>
+        <AddButton label="Add to Waiting List" onClick={() => setAddOpen(true)} />
       </PageHeader>
 
       <div className="flex flex-wrap items-center gap-2.5">

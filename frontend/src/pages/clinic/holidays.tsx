@@ -5,7 +5,7 @@ import { useSearchParams } from 'react-router'
 import { useForm } from 'react-hook-form'
 import { toast } from 'sonner'
 import { z } from 'zod'
-import { Chip, ConfirmButton, Empty, Filter, Loaded, PageHeader, Pager, Panel } from '@/components/common'
+import { AddButton, Chip, ConfirmButton, Empty, Filter, Loaded, PageHeader, Pager, Panel } from '@/components/common'
 import { CheckboxField, FormError, SelectField, SubmitButton, TextField } from '@/components/form'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -39,7 +39,7 @@ export function HolidaysPage() {
 
   return (
     <>
-      <PageHeader title="Holidays" art="calendar">{canManage && <Button onClick={() => setEditing('new')}>Add holiday</Button>}</PageHeader>
+      <PageHeader title="Holidays" art="calendar">{canManage && <AddButton label="Add Holiday" onClick={() => setEditing('new')} />}</PageHeader>
       <div className="mb-4 flex flex-wrap gap-3">
         <Filter label="Year" all="All years" options={Object.fromEntries([-1, 0, 1, 2].map((n) => [thisYear + n, String(thisYear + n)]))} value={year} onChange={(v) => { setYear(v); setPage(1) }} />
         <Filter label="Branch" all="All branches" options={Object.fromEntries((branches.data ?? []).map((b) => [b.id, b.name]))} value={branchId} onChange={(v) => { setBranchId(v); setPage(1) }} />

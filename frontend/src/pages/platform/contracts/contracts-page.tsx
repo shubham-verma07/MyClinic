@@ -1,8 +1,8 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { Download, Plus, RefreshCw, ShieldCheck } from 'lucide-react'
+import { Download, RefreshCw, ShieldCheck } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { Empty, Loaded, PageHeader, Panel, StatusBadge } from '@/components/common'
+import { AddButton, Empty, Loaded, PageHeader, Panel, StatusBadge } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -60,10 +60,7 @@ export function ContractsPage() {
         title="Annual contracts"
         note="Create, approve, activate, renew, and export clinic service contracts. Payments never auto-activate contracts."
       >
-        <Button onClick={() => setCreating(true)}>
-          <Plus aria-hidden className="size-4" />
-          New contract
-        </Button>
+        <AddButton label="Add Contract" onClick={() => setCreating(true)} />
       </PageHeader>
 
       <div className="mb-4 flex flex-wrap gap-3">

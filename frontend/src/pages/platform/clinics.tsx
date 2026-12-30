@@ -5,9 +5,8 @@ import { useForm } from 'react-hook-form'
 import { Link, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { z } from 'zod'
-import { Empty, EmptyState, Filter, LinkDialog, Loaded, PageHeader, Pager, Panel, SearchBox, Status, type IssuedLink } from '@/components/common'
+import { AddButton, Empty, EmptyState, Filter, LinkDialog, Loaded, PageHeader, Pager, Panel, SearchBox, Status, type IssuedLink } from '@/components/common'
 import { FormError, SubmitButton, TextField } from '@/components/form'
-import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { api, query } from '@/lib/api'
@@ -31,7 +30,7 @@ export function ClinicsPage() {
 
   return (
     <>
-      <PageHeader title="Clinics" art="clinic"><Button onClick={() => setRegistering(true)}>Add clinic</Button></PageHeader>
+      <PageHeader title="Clinics" art="clinic"><AddButton label="Add Clinic" onClick={() => setRegistering(true)} /></PageHeader>
       <div className="mb-4 flex flex-wrap gap-3">
         <SearchBox label="Search by name or city" onSearch={(text) => { setSearch(text); setPage(1) }} />
         <Filter label="Status" all="All statuses" options={{ ACTIVE: 'Active', SUSPENDED: 'Paused' }} value={status} onChange={(v) => { setStatus(v); setPage(1) }} />
@@ -40,7 +39,7 @@ export function ClinicsPage() {
         <Loaded query={clinics}>
           {(data) => data.items.length === 0 ? (
             search || status ? <Empty>No clinic matches these filters.</Empty>
-              : <EmptyState art="noClinics" title="No clinics yet" action={<Button onClick={() => setRegistering(true)}>Add the first clinic</Button>}>Its admin gets an invitation and sets up branches and staff.</EmptyState>
+              : <EmptyState art="noClinics" title="No clinics yet" action={<AddButton label="Add Clinic" onClick={() => setRegistering(true)} />}>Its admin gets an invitation and sets up branches and staff.</EmptyState>
           ) : (
             <>
               <Table className="text-base">

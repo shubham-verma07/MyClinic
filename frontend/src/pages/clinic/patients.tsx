@@ -1,8 +1,8 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { Plus, X } from 'lucide-react'
+import { X } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
-import { Chip, Empty, EmptyState, Filter, Loaded, PageHeader, Pager, Panel, SearchBox, StatusBadge } from '@/components/common'
+import { AddButton, Chip, Empty, EmptyState, Filter, Loaded, PageHeader, Pager, Panel, SearchBox, StatusBadge } from '@/components/common'
 import { PatientForm } from '@/components/patient-form'
 import { Avatar } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
@@ -70,10 +70,7 @@ export function PatientsPage() {
         art="patient"
       >
         {canManage && (
-          <Button onClick={() => setAdding(true)}>
-            <Plus aria-hidden />
-            Add patient
-          </Button>
+          <AddButton label="Add Patient" onClick={() => setAdding(true)} />
         )}
       </PageHeader>
 

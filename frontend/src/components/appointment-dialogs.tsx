@@ -100,6 +100,7 @@ export function SlotPicker({
   date,
   appointmentType,
   selectedStartsAt,
+  preferredTime,
   onSelect,
   refreshKey,
   disabled,
@@ -111,11 +112,13 @@ export function SlotPicker({
   date: string
   appointmentType: string | null
   selectedStartsAt: string | null
+  preferredTime?: string
   onSelect: (slot: SlotSelection | null) => void
   refreshKey?: number
   disabled?: boolean
 }) {
   const ready = Boolean(doctorId && branchId && date)
+  const autoAppliedRef = useRef<string | null>(null)
   const availability = useQuery({
     queryKey: ['clinic', clinicId, 'appointments', 'availability', doctorId, branchId, date, appointmentType ?? '', refreshKey ?? 0],
     enabled: ready,
@@ -131,6 +134,31 @@ export function SlotPicker({
       { clinicId },
     ),
   })
+
+  useEffect(() => {
+    const key = preferredTime ? `${doctorId}|${branchId}|${date}|${preferredTime}` : null
+    if (!key) {
+      autoAppliedRef.current = null
+      return
+    }
+    if (selectedStartsAt || autoAppliedRef.current === key) return
+    const slots = availability.data?.days[0]?.slots ?? []
+    if (slots.length === 0) return
+    const [ph, pm] = preferredTime!.split(':').map(Number)
+    const targetMin = (ph || 0) * 60 + (pm || 0)
+    const fmt = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone })
+    const toMin = (iso: string) => {
+      const [h, m] = fmt.format(new Date(iso)).split(':').map(Number)
+      return (h % 24) * 60 + m
+    }
+    const match = slots.find((s) => toMin(s.startsAt) === targetMin)
+      ?? slots.find((s) => toMin(s.startsAt) >= targetMin)
+      ?? slots[0]
+    if (match) {
+      autoAppliedRef.current = key
+      onSelect(match)
+    }
+  }, [availability.data, doctorId, branchId, date, preferredTime, selectedStartsAt, timeZone, onSelect])
 
   if (!ready) {
     return (

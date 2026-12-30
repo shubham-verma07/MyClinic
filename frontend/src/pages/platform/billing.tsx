@@ -1,8 +1,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { Plus } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { Empty, Loaded, PageHeader, Panel, StatusBadge } from '@/components/common'
+import { AddButton, Empty, Loaded, PageHeader, Panel, StatusBadge } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -28,10 +27,7 @@ export function PlatformBillingPage() {
   return (
     <>
       <PageHeader title="Plans & billing" note="Subscription plans and clinic limits">
-        <Button onClick={() => setEditing('new')}>
-          <Plus aria-hidden className="size-4" />
-          New plan
-        </Button>
+        <AddButton label="Add Plan" onClick={() => setEditing('new')} />
       </PageHeader>
       <Panel title="Subscription plans">
         <Loaded query={plans}>

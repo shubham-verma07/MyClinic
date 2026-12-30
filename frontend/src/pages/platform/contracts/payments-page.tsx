@@ -1,8 +1,8 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { CheckCircle2, Plus, Undo2, XCircle } from 'lucide-react'
+import { CheckCircle2, Undo2, XCircle } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { Empty, Loaded, PageHeader, Panel, StatusBadge } from '@/components/common'
+import { AddButton, Empty, Loaded, PageHeader, Panel, StatusBadge } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -43,10 +43,7 @@ export function PaymentsPage() {
         title="Payments & verification"
         note="Verify manual proofs, review Razorpay orders, issue verified receipts, and process refunds. Verification never auto-activates contracts."
       >
-        <Button onClick={() => setRecording(true)}>
-          <Plus aria-hidden className="size-4" />
-          Record manual payment
-        </Button>
+        <AddButton label="Add Manual Payment" onClick={() => setRecording(true)} />
       </PageHeader>
 
       <Panel title="Payment ledger">

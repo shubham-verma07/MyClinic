@@ -1,6 +1,6 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import {
-  CalendarClock, CalendarDays, CalendarPlus, Check, CheckCircle2, ExternalLink, Eye, MoreHorizontal, RefreshCw, UserX, X, XCircle,
+  CalendarClock, CalendarDays, Check, CheckCircle2, ExternalLink, Eye, MoreHorizontal, RefreshCw, UserX, X, XCircle,
 } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
@@ -12,7 +12,7 @@ import {
 import { BookAppointmentDialog } from '@/components/book-appointment-dialog'
 import { WalkInDialog } from '@/components/walk-in-dialog'
 import {
-  Chip, Empty, EmptyState, Filter, Loaded, PageHeader, Pager, Panel, SearchBox, StatusBadge,
+  AddButton, Chip, Empty, EmptyState, Filter, Loaded, PageHeader, Pager, Panel, SearchBox, StatusBadge,
 } from '@/components/common'
 import { SidePanel } from '@/components/side-panel'
 import { AnimatedNumber } from '@/components/motion-primitives'
@@ -197,10 +197,7 @@ export function AppointmentsPage() {
             <Button variant="outline" onClick={() => setWalkInOpen(true)}>
               New walk-in
             </Button>
-            <Button onClick={() => setBookingOpen(true)}>
-              <CalendarPlus aria-hidden />
-              Book appointment
-            </Button>
+            <AddButton label="Add Appointment" onClick={() => setBookingOpen(true)} />
           </>
         )}
       </PageHeader>

@@ -1,8 +1,8 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { Download, Plus } from 'lucide-react'
+import { Download } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { Empty, Loaded, PageHeader, Panel } from '@/components/common'
+import { AddButton, Empty, Loaded, PageHeader, Panel } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -42,10 +42,7 @@ export function InvoicesReceiptsPage({ defaultTab = 'invoices' }: { defaultTab?:
         title="Invoices & receipts"
         note="Issued invoices and verified payment receipts are immutable. Tax presentation requires CA review before filing."
       >
-        <Button onClick={() => setIssuing(true)}>
-          <Plus aria-hidden className="size-4" />
-          Issue invoice
-        </Button>
+        <AddButton label="Add Invoice" onClick={() => setIssuing(true)} />
       </PageHeader>
 
       <div className="grid gap-4">

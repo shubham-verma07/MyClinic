@@ -8,7 +8,7 @@ import { useFieldArray, useForm } from 'react-hook-form'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
 import { z } from 'zod'
-import { Chip, Empty, EmptyState, Filter, LinkDialog, Loaded, PageHeader, Pager, Panel, SearchBox, Status, type IssuedLink } from '@/components/common'
+import { AddButton, Chip, Empty, EmptyState, Filter, LinkDialog, Loaded, PageHeader, Pager, Panel, SearchBox, Status, type IssuedLink } from '@/components/common'
 import { DoctorForm } from '@/components/doctor-form'
 import { DoctorPhoto } from '@/components/doctor-photo'
 import { CheckboxField, FormError, SelectField, SubmitButton, TextField } from '@/components/form'
@@ -46,7 +46,7 @@ export function DoctorsPage() {
     <>
       <PageHeader title="Doctors" art="doctor">
         {clinic.can('clinic:update') && <Button variant="outline" onClick={() => setOpen('rules')}>Scheduling rules</Button>}
-        {clinic.can('doctor:manage') && <Button onClick={() => setOpen('doctor')}>Add doctor</Button>}
+        {clinic.can('doctor:manage') && <AddButton label="Add Doctor" onClick={() => setOpen('doctor')} />}
       </PageHeader>
       <div className="mb-4 flex flex-wrap gap-3">
         <SearchBox label="Search by name, email or number" onSearch={filter(setSearch)} />
@@ -58,7 +58,7 @@ export function DoctorsPage() {
         <Loaded query={doctors}>
           {(data) => data.items.length === 0 ? (
             isFiltered ? <Empty>No doctor matches these filters.</Empty>
-              : <EmptyState art="doctor" title="No doctors yet" action={clinic.can('doctor:manage') && <Button onClick={() => setOpen('doctor')}>Add the first doctor</Button>}>After that, set the weekly hours in which they see patients.</EmptyState>
+              : <EmptyState art="doctor" title="No doctors yet" action={clinic.can('doctor:manage') && <AddButton label="Add Doctor" onClick={() => setOpen('doctor')} />}>After that, set the weekly hours in which they see patients.</EmptyState>
           ) : (
             <>
               <ul className="divide-y">

@@ -5,7 +5,7 @@ import { useForm } from 'react-hook-form'
 import { useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { z } from 'zod'
-import { ConfirmButton, Empty, Filter, LinkDialog, Loaded, PageHeader, Pager, Panel, SearchBox, Status, type IssuedLink } from '@/components/common'
+import { AddButton, ConfirmButton, Empty, Filter, LinkDialog, Loaded, PageHeader, Pager, Panel, SearchBox, Status, type IssuedLink } from '@/components/common'
 import { CheckboxField, CheckboxGroup, FormError, SubmitButton, TextField } from '@/components/form'
 import { SidePanel } from '@/components/side-panel'
 import { Avatar } from '@/components/ui/avatar'
@@ -54,7 +54,7 @@ export function StaffPage() {
 
   return (
     <>
-      <PageHeader title="Staff" art="staff">{canManage && <Button onClick={() => setEditing('new')}>Invite staff</Button>}</PageHeader>
+      <PageHeader title="Staff" art="staff">{canManage && <AddButton label="Add Staff" onClick={() => setEditing('new')} />}</PageHeader>
       <div className="mb-4 flex flex-wrap gap-3">
         <SearchBox label="Search by name or email" onSearch={(text) => { setSearch(text); setPage(1) }} />
         <Filter label="Role" all="All roles" options={ROLE_LABELS} value={role} onChange={(v) => { setRole(v); setPage(1) }} />

@@ -1,8 +1,8 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { ArrowRightLeft, Plus } from 'lucide-react'
+import { ArrowRightLeft } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { Empty, Loaded, PageHeader, Panel, StatusBadge } from '@/components/common'
+import { AddButton, Empty, Loaded, PageHeader, Panel, StatusBadge } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -38,10 +38,7 @@ export function QuotationsPage() {
   return (
     <>
       <PageHeader title="Quotations" note="Create immutable pricing quotes and convert accepted quotations into draft contracts.">
-        <Button onClick={() => setCreating(true)}>
-          <Plus aria-hidden className="size-4" />
-          New quotation
-        </Button>
+        <AddButton label="Add Quotation" onClick={() => setCreating(true)} />
       </PageHeader>
 
       <Panel title="Service quotations">

@@ -1,11 +1,11 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery } from '@tanstack/react-query'
-import { Plus, Trash2 } from 'lucide-react'
+import { Trash2 } from 'lucide-react'
 import { useFieldArray, useForm, type UseFormReturn } from 'react-hook-form'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { z } from 'zod'
-import { Loaded, PageHeader, Panel } from '@/components/common'
+import { AddButton, Loaded, PageHeader, Panel } from '@/components/common'
 import { optionalMinutes } from '@/components/doctor-form'
 import { FormError, SelectField, SubmitButton, TextField } from '@/components/form'
 import { Button } from '@/components/ui/button'
@@ -161,7 +161,7 @@ function Editor({ doctor, schedule, isDay, asks }: { doctor: Doctor; schedule: D
                     <SessionRow key={r.id} form={form} index={r.index} label={rows.length > 1 ? `${name}, part ${n + 1}` : name} branches={branches} onRemove={() => sessions.remove(r.index)} />
                   ))}
                   <div className="flex flex-wrap gap-2">
-                    <Button type="button" variant="outline" aria-label={`Add hours on ${name}`} onClick={() => add(weekday)}><Plus />Add hours</Button>
+                    <AddButton variant="outline" label={`Add Schedule hours on ${name}`} onClick={() => add(weekday)} />
                     {!isDay && rows.length > 0 && (
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild><Button type="button" variant="outline" aria-label={`Copy ${name} to other days`}>Copy</Button></DropdownMenuTrigger>
@@ -219,7 +219,7 @@ function SessionRow({ form, index, label, branches, onRemove }: { form: HoursFor
           <Button type="button" variant="outline" size="icon" className="sm:mt-5" aria-label={`Remove break ${j + 1}: ${label}`} onClick={() => breaks.remove(j)}><Trash2 /></Button>
         </div>
       ))}
-      <Button type="button" variant="ghost" className="justify-self-start" aria-label={`Add break: ${label}`} onClick={() => breaks.append({ start: '13:00', end: '13:30', kind: 'LUNCH', label: '' })}><Plus />Add break</Button>
+      <AddButton variant="ghost" className="justify-self-start" label={`Add Break: ${label}`} onClick={() => breaks.append({ start: '13:00', end: '13:30', kind: 'LUNCH', label: '' })} />
     </fieldset>
   )
 }
