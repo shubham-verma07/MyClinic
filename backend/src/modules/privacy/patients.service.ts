@@ -15,9 +15,13 @@ import { toDate, toDay } from '../scheduling/time.js';
 import { compareConsentNewestFirst, consentScopeIds, currentConsents } from './consent.js';
 import { normalizeWhatsappPhone } from '../whatsapp/whatsapp.security.js';
 import type {
-  CreatePatientDto, MergePatientDto, PatientAppointmentBucket, PatientAppointmentsQuery, PatientQuery,
+  CreatePatientDto, FamilyRelationship, MergePatientDto, PatientAppointmentBucket, PatientAppointmentsQuery, PatientQuery,
   PatientSearchQuery, RecordConsentDto, UpdatePatientDto, VerifyPatientDto,
 } from './privacy.dto.js';
+
+export function normalizePersonName(raw: string): string {
+  return raw.replace(/\s+/g, ' ').trim().toLowerCase();
+}
 
 const PHONE = 'patients.phone_encrypted';
 const WA_BODY = 'whatsapp_messages.body_encrypted';
@@ -178,6 +182,97 @@ export class PatientsService {
   }
 
   /**
+   * Lists all active, non-erased, non-merged patient records linked to a blind-indexed phone number
+   * inside one clinic tenant. Never merges records or decrypts phone numbers.
+   */
+  async listByPhoneIndex(tx: Tx, tenantId: string, phoneIndex: string) {
+    return tx.patient.findMany({
+      where: {
+        tenantId,
+        phoneIndex,
+        erasedAt: null,
+        isActive: true,
+        mergedIntoId: null,
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: {
+        id: true,
+        fullName: true,
+        familyRelationship: true,
+        contactOwnerPatientId: true,
+        dateOfBirth: true,
+        isVerified: true,
+        preferredLanguage: true,
+        registrationSource: true,
+        createdAt: true,
+      },
+    });
+  }
+
+  /** Finds active patients sharing a blind-indexed phone number with the same normalized full name. */
+  async findMatchingPatientsByPhoneAndName(tx: Tx, tenantId: string, phoneIndex: string, fullName: string) {
+    const target = normalizePersonName(fullName);
+    const all = await this.listByPhoneIndex(tx, tenantId, phoneIndex);
+    return all.filter((p) => normalizePersonName(p.fullName) === target);
+  }
+
+  /**
+   * Creates a separate family-member patient record securely sharing a blind-indexed WhatsApp phone number.
+   * Never overwrites another patient's identity and never merges family members into one profile.
+   */
+  async createFamilyMemberFromWhatsapp(params: {
+    tx: Tx;
+    tenantId: string;
+    cipher: TenantCipher;
+    fromPhone: string;
+    phoneIndex: string;
+    fullName: string;
+    familyRelationship: FamilyRelationship;
+    dateOfBirth?: string | null;
+    contactOwnerPatientId?: string | null;
+  }): Promise<{ patientId: string; fullName: string; created: boolean }> {
+    const normalizedPhone = normalizeWhatsappPhone(params.fromPhone);
+    if (!normalizedPhone) {
+      throw AppError.badRequest('INVALID_PHONE', 'A valid phone number is required to register a patient.');
+    }
+    const cleanName = params.fullName.replace(/\s+/g, ' ').trim();
+    if (cleanName.length < 2 || cleanName.length > 160) {
+      throw AppError.badRequest('INVALID_NAME', 'A valid patient name is required (2–160 characters).');
+    }
+
+    await lockTenantPhone(params.tx, params.tenantId, params.phoneIndex);
+
+    const newId = randomUUID();
+    await params.tx.patient.create({
+      data: {
+        id: newId,
+        tenantId: params.tenantId,
+        fullName: cleanName,
+        phoneEncrypted: params.cipher.encrypt(PHONE, newId, normalizedPhone),
+        phoneIndex: params.phoneIndex,
+        phoneLast4: last4Of(normalizedPhone),
+        registrationSource: 'WHATSAPP',
+        familyRelationship: params.familyRelationship,
+        contactOwnerPatientId: params.contactOwnerPatientId ?? null,
+        dateOfBirth: params.dateOfBirth ? toDate(params.dateOfBirth) : null,
+        isVerified: false,
+        verifiedAt: null,
+        verifiedBy: null,
+        isActive: true,
+      },
+    });
+    await params.tx.patientAccessLog.create({
+      data: {
+        tenantId: params.tenantId,
+        patientId: newId,
+        membershipId: null,
+        action: 'CREATE',
+      },
+    });
+    return { patientId: newId, fullName: cleanName, created: true };
+  }
+
+  /**
    * Automatic, race-safe patient registration or reuse for WhatsApp self-service booking.
    * Uses a tenant-scoped advisory lock keyed on (tenantId, phoneIndex) so concurrent bookings
    * from the same number never create duplicates, while keeping clinics isolated and never
@@ -280,7 +375,7 @@ export class PatientsService {
       });
       const scopeWhere = await appointmentScopeOf(tx, ctx);
       const now = new Date();
-      const [statusGroups, lastAppt, upcomingCount, noticeExists, verifier] = await Promise.all([
+      const [statusGroups, lastAppt, upcomingCount, noticeExists, verifier, sharedPhonePatients] = await Promise.all([
         tx.appointment.groupBy({
           by: ['status'],
           where: { AND: [{ tenantId: ctx.tenantId, patientId: id }, scopeWhere] },
@@ -298,6 +393,26 @@ export class PatientsService {
         row.verifiedBy
           ? tx.membership.findFirst({ where: { id: row.verifiedBy, tenantId: ctx.tenantId }, select: { displayName: true } })
           : Promise.resolve(null),
+        row.phoneIndex
+          ? tx.patient.findMany({
+              where: {
+                tenantId: ctx.tenantId,
+                phoneIndex: row.phoneIndex,
+                id: { not: id },
+                erasedAt: null,
+                isActive: true,
+                mergedIntoId: null,
+              },
+              orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+              select: {
+                id: true,
+                fullName: true,
+                familyRelationship: true,
+                isVerified: true,
+                registrationSource: true,
+              },
+            })
+          : Promise.resolve([]),
       ]);
       const byStatus = new Map(statusGroups.map((g) => [g.status, g._count._all]));
       const totalAppointments = [...byStatus.values()].reduce((acc, n) => acc + n, 0);
@@ -306,6 +421,7 @@ export class PatientsService {
         ...toPatient(row, cipher),
         verifiedByName: verifier?.displayName ?? null,
         mergedFromIds: mergedFrom.map((m) => m.id),
+        sharedPhonePatients,
         hasPublishedPrivacyNotice: Boolean(noticeExists),
         appointmentStats: {
           total: totalAppointments,
@@ -717,11 +833,12 @@ const decryptPhone = (row: PatientRow, cipher: TenantCipher): string | null =>
 
 const maskPhone = (phone: string | null): string | null => (phone ? `••••${phone.slice(-4)}` : null);
 
-function profileData(dto: Pick<CreatePatientDto, 'email' | 'dateOfBirth' | 'gender' | 'addressLine' | 'city' | 'state' | 'postalCode'>) {
+function profileData(dto: Pick<CreatePatientDto, 'email' | 'dateOfBirth' | 'gender' | 'familyRelationship' | 'addressLine' | 'city' | 'state' | 'postalCode'>) {
   return {
     email: dto.email,
     dateOfBirth: dto.dateOfBirth === undefined ? undefined : dto.dateOfBirth === null ? null : toDate(dto.dateOfBirth),
     gender: dto.gender,
+    familyRelationship: dto.familyRelationship,
     addressLine: dto.addressLine,
     city: dto.city,
     state: dto.state,
@@ -739,6 +856,9 @@ function toPatient(row: PatientRow, cipher: TenantCipher, masked = false) {
     phone: maskedDisplay,
     phoneLast4: row.phoneLast4 ?? (row.phoneEncrypted ? last4Of(decryptPhone(row, cipher)) : null),
     registrationSource: row.registrationSource,
+    preferredLanguage: row.preferredLanguage,
+    familyRelationship: row.familyRelationship,
+    contactOwnerPatientId: row.contactOwnerPatientId,
     isVerified: row.isVerified,
     verifiedAt: row.verifiedAt,
     ...(masked ? {} : { internalNotes: row.internalNotes }),

@@ -6,13 +6,14 @@ import type { Env } from '../../../../config/env.js';
 import { CryptoService } from '../../../../crypto/crypto.service.js';
 import type { TenantCipher } from '../../../../crypto/tenant-cipher.js';
 import { DbService } from '../../../../database/db.service.js';
-import type { BookingReply } from '../../whatsapp-booking.service.js';
+import type { BookingNotificationSync, BookingReply } from '../../whatsapp-booking.service.js';
 import { COPY } from '../../whatsapp-copy.js';
 import { WhatsappConversationService } from '../../services/whatsapp-conversation.service.js';
 import { sanitizeMessagePreview, WhatsappMessageService } from '../../services/whatsapp-message.service.js';
 import { classifyInboundCommand, phoneLast4, sanitizeWhatsappError } from '../../whatsapp.security.js';
 import { OpenWaClient } from './openwa.client.js';
 import { mapSessionToIntegrationStatus, parseOpenWaWebhook, toOpenWaChatId, verifyOpenWaSignature } from './openwa.mapper.js';
+import { OpenWaProvider } from './openwa.provider.js';
 
 interface LookedUpOpenWaSession {
   id: string | null;
@@ -30,6 +31,7 @@ export class OpenWaWebhookService {
     private readonly crypto: CryptoService,
     private readonly config: ConfigService<Env, true>,
     private readonly client: OpenWaClient,
+    private readonly provider: OpenWaProvider,
     private readonly messages: WhatsappMessageService,
     private readonly conversations: WhatsappConversationService,
   ) {}
@@ -111,7 +113,7 @@ export class OpenWaWebhookService {
       if (updated) processedStatuses += 1;
     }
 
-    // 3. Inbound patient messages
+    // 3. Inbound patient messages (text and interactive replies)
     for (const msg of parsed.messages) {
       const cipher = await this.crypto.forTenant(scope);
       const phoneIndex = cipher.lookup('patients.phone_encrypted', msg.from);
@@ -136,7 +138,7 @@ export class OpenWaWebhookService {
 
         const matchingPatients = await tx.patient.findMany({
           where: { tenantId: account.tenant_id, phoneIndex, erasedAt: null, isActive: true },
-          select: { id: true, mergedIntoId: true },
+          select: { id: true, mergedIntoId: true, preferredLanguage: true },
         });
         const patient = matchingPatients.find((p) => !p.mergedIntoId) ?? matchingPatients[0] ?? null;
 
@@ -217,16 +219,31 @@ export class OpenWaWebhookService {
             where: { tenantId: account.tenant_id, phoneIndex },
             data: { state: 'IDLE', data: {} },
           });
-          const clinic = await tx.clinic.findUnique({
-            where: { id: account.tenant_id },
-            select: { name: true },
-          });
+          const [clinic, convLang, waAccount] = await Promise.all([
+            tx.clinic.findUnique({
+              where: { id: account.tenant_id },
+              select: { name: true },
+            }),
+            tx.whatsappConversation.findUnique({
+              where: { id: thread.id },
+              select: { language: true },
+            }),
+            account.id
+              ? tx.whatsappAccount.findUnique({ where: { id: account.id }, select: { defaultLanguage: true } })
+              : Promise.resolve(null),
+          ]);
+          const stopLang: 'en' | 'hi' = convLang?.language === 'hi'
+            || patient?.preferredLanguage === 'hi'
+            || (!convLang?.language && !patient?.preferredLanguage && waAccount?.defaultLanguage === 'hi')
+            ? 'hi'
+            : 'en';
           return {
             duplicate: false as const,
             conversationId: thread.id,
             automationPaused: thread.automationPaused,
+            ownerType: thread.ownerType,
             stopReply: {
-              reply: COPY.optOutConfirmed('en', clinic?.name ?? 'our clinic'),
+              reply: COPY.optOutConfirmed(stopLang, clinic?.name ?? 'our clinic'),
               patientId: patient?.id ?? null,
               summary: 'Opt-out confirmation (STOP)',
             },
@@ -237,6 +254,7 @@ export class OpenWaWebhookService {
           duplicate: false as const,
           conversationId: thread.id,
           automationPaused: thread.automationPaused,
+          ownerType: thread.ownerType,
           stopReply: null,
         };
       });
@@ -258,8 +276,7 @@ export class OpenWaWebhookService {
         continue;
       }
 
-      // Staff handover pauses automated bot replies while keeping inbound messages recorded & unread.
-      if (inbound.automationPaused) {
+      if (inbound.automationPaused || inbound.ownerType === 'HUMAN') {
         continue;
       }
 
@@ -270,6 +287,8 @@ export class OpenWaWebhookService {
           fromPhone: msg.from,
           phoneIndex,
           text: msg.text,
+          selectedOptionId: msg.selectedOptionId,
+          providerMessageId: msg.providerMessageId,
         });
         if (bookingReply) {
           this.scheduleReply(
@@ -290,12 +309,10 @@ export class OpenWaWebhookService {
       }
     }
 
-    // 4. Native interactive WhatsApp poll votes (`poll.vote`)
+    // 4. Legacy poll vote migration: never emits a poll — replies with fresh numbered menu.
     for (const vote of parsed.pollVotes ?? []) {
       const cipher = await this.crypto.forTenant(scope);
       const phoneIndex = cipher.lookup('patients.phone_encrypted', vote.from);
-      const selectedKey = vote.selectedOptions.join('|').slice(0, 120);
-
       const inbound = await this.db.tenant(scope, async (tx) => {
         try {
           await tx.notificationWebhookEvent.create({
@@ -303,7 +320,7 @@ export class OpenWaWebhookService {
               tenantId: account.tenant_id,
               channel: 'WHATSAPP',
               provider: 'openwa',
-              externalEventId: `pollvote:${vote.pollMessageId}:${vote.timestampMs}:${selectedKey}`.slice(0, 180),
+              externalEventId: `pollvote:${vote.pollMessageId}:${vote.timestampMs}`.slice(0, 180),
               eventStatus: 'RECEIVED',
               processedAt: now,
             },
@@ -312,90 +329,46 @@ export class OpenWaWebhookService {
           if ((err as { code?: string }).code === 'P2002') return { duplicate: true as const };
           throw err;
         }
-
-        const matchingPatients = await tx.patient.findMany({
-          where: { tenantId: account.tenant_id, phoneIndex, erasedAt: null, isActive: true },
-          select: { id: true, mergedIntoId: true },
+        const conv = await tx.whatsappConversation.findUnique({
+          where: { tenantId_phoneIndex: { tenantId: account.tenant_id, phoneIndex } },
+          select: { id: true, automationPaused: true, ownerType: true },
         });
-        const patient = matchingPatients.find((p) => !p.mergedIntoId) ?? matchingPatients[0] ?? null;
-
-        const thread = await this.messages.upsertConversationThread(tx, {
-          tenantId: account.tenant_id,
-          accountId: account.id,
-          patientId: patient?.id ?? null,
-          phoneIndex,
-          phone: vote.from,
-          cipher,
-          direction: 'INBOUND',
-          preview: sanitizeMessagePreview(vote.selectedOptions[0], 'Poll selection'),
-          incrementUnread: true,
-          now,
-        });
-
-        const msgRowId = randomUUID();
-        const voteText = vote.selectedOptions.join(', ').slice(0, 500);
-        await tx.whatsappMessage.create({
-          data: {
-            id: msgRowId,
-            tenantId: account.tenant_id,
-            accountId: account.id,
-            conversationId: thread.id,
-            patientId: patient?.id ?? null,
-            providerMessageId: `vote:${vote.pollMessageId}:${vote.timestampMs}`.slice(0, 160),
-            direction: 'INBOUND',
-            messageType: 'INTERACTIVE',
-            phoneIndex,
-            phoneLast4: phoneLast4(vote.from),
-            summary: `Selected: ${voteText}`.slice(0, 240),
-            bodyEncrypted: cipher.encrypt('whatsapp_messages.body_encrypted', msgRowId, voteText),
-            isRead: false,
-            status: 'DELIVERED',
-          },
-        }).catch(() => undefined);
-
-        return { duplicate: false as const, conversationId: thread.id, automationPaused: thread.automationPaused };
+        return {
+          duplicate: false as const,
+          conversationId: conv?.id ?? null,
+          automationPaused: (conv?.automationPaused ?? false) || conv?.ownerType === 'HUMAN',
+        };
       });
-
       if (inbound.duplicate || inbound.automationPaused) continue;
       processedMessages += 1;
 
-      try {
-        const bookingReply = await this.conversations.handlePollVote({
-          tenantId: account.tenant_id,
-          accountId: account.id,
-          fromPhone: vote.from,
+      const reply = await this.conversations.handleLegacyPollVote({
+        tenantId: account.tenant_id,
+        accountId: account.id,
+        fromPhone: vote.from,
+        phoneIndex,
+        pollMessageId: vote.pollMessageId,
+        now,
+      });
+      if (reply) {
+        this.scheduleReply(
+          account,
           phoneIndex,
-          pollMessageId: vote.pollMessageId,
-          selectedOptions: vote.selectedOptions,
-          now,
-        });
-        if (bookingReply) {
-          this.scheduleReply(
-            account,
-            phoneIndex,
-            vote.from,
-            bookingReply.patientId,
-            bookingReply.reply,
-            bookingReply.summary,
-            cipher,
-            inbound.conversationId,
-            bookingReply.appointmentId,
-            bookingReply,
-          );
-        }
-      } catch (err) {
-        this.logger.error(`OpenWA poll vote handler failed: ${sanitizeWhatsappError((err as Error).message || 'poll_error')}`);
+          vote.from,
+          reply.patientId,
+          reply.reply,
+          reply.summary,
+          cipher,
+          inbound.conversationId ?? undefined,
+          reply.appointmentId,
+          reply,
+        );
       }
     }
 
     return { processedMessages, processedStatuses, processedSessions };
   }
 
-  /**
-   * Modern WhatsApp delivers 1:1 inbound messages and poll votes with privacy `@lid` IDs. Resolve them to
-   * phone digits through OpenWA's documented `/contacts/{contactId}/phone` endpoint so
-   * encryption, blind indexing, consent matching, and replies keep using E.164 phone numbers.
-   */
   private async resolveLidSender(sessionId: string, envelope: Record<string, unknown>): Promise<Record<string, unknown>> {
     if (envelope.event !== 'message.received' && envelope.event !== 'poll.vote') return envelope;
     const data = envelope.data && typeof envelope.data === 'object'
@@ -409,23 +382,14 @@ export class OpenWaWebhookService {
       if (!rawSender.endsWith('@lid')) return envelope;
       try {
         const phoneDigits = await this.client.resolveContactPhone(sessionId, rawSender);
-        if (!phoneDigits) {
-          this.logger.warn('Received OpenWA message from an @lid sender with no resolvable phone number.');
-          return envelope;
-        }
-        const digitsOnly = phoneDigits.replace(/\D/g, '');
+        const digitsOnly = phoneDigits?.replace(/\D/g, '') ?? '';
         if (!digitsOnly) return envelope;
-        return {
-          ...envelope,
-          data: { ...data, from: `${digitsOnly}@c.us`, chatId: `${digitsOnly}@c.us` },
-        };
+        return { ...envelope, data: { ...data, from: `${digitsOnly}@c.us`, chatId: `${digitsOnly}@c.us` } };
       } catch (err) {
         this.logger.warn(`Failed to resolve OpenWA @lid sender: ${sanitizeWhatsappError((err as Error).message || 'resolve_error')}`);
         return envelope;
       }
     }
-
-    // poll.vote: resolve voterId / chatId @lid identifiers
     const rawVoter = typeof data.voterId === 'string' ? data.voterId.trim()
       : typeof data.chatId === 'string' ? data.chatId.trim() : '';
     if (!rawVoter.endsWith('@lid')) return envelope;
@@ -433,10 +397,7 @@ export class OpenWaWebhookService {
       const phoneDigits = await this.client.resolveContactPhone(sessionId, rawVoter);
       const digitsOnly = phoneDigits?.replace(/\D/g, '') ?? '';
       if (!digitsOnly) return envelope;
-      return {
-        ...envelope,
-        data: { ...data, voterId: `${digitsOnly}@c.us`, chatId: `${digitsOnly}@c.us` },
-      };
+      return { ...envelope, data: { ...data, voterId: `${digitsOnly}@c.us`, chatId: `${digitsOnly}@c.us` } };
     } catch (err) {
       this.logger.warn(`Failed to resolve OpenWA poll.vote @lid sender: ${sanitizeWhatsappError((err as Error).message || 'resolve_error')}`);
       return envelope;
@@ -502,73 +463,74 @@ export class OpenWaWebhookService {
     body: string,
     summary: string,
     cipher: TenantCipher,
-    conversationId: string,
+    conversationId?: string,
     appointmentId?: string,
     bookingReply?: BookingReply,
   ): void {
     const chatId = toOpenWaChatId(toPhone);
     if (!chatId || !this.client.isConfigured()) return;
-    void this.sendAndLogReply(account, phoneIndex, toPhone, chatId, patientId, body, summary, cipher, conversationId, appointmentId, bookingReply);
+    void this.sendAndLogReply(account, phoneIndex, toPhone, patientId, body, summary, cipher, conversationId, appointmentId, bookingReply);
   }
 
+  /**
+   * Dispatches replies through the provider abstraction (`sendInteractiveButtons`, `sendInteractiveList`,
+   * or `sendTextMessage`). NEVER calls `sendPoll()` / `sendPollMessage()` for booking or menus.
+   */
   private async sendAndLogReply(
     account: LookedUpOpenWaSession,
     phoneIndex: string,
     toPhone: string,
-    chatId: string,
     patientId: string | null,
     body: string,
     summary: string,
     cipher: TenantCipher,
-    conversationId: string,
+    conversationId?: string,
     appointmentId?: string,
     bookingReply?: BookingReply,
   ): Promise<void> {
     try {
-      if (bookingReply?.poll && bookingReply.pollState && bookingReply.poll.options.length >= 2) {
-        try {
-          const pollSent = await this.client.sendPoll(account.openwa_session_id, {
-            chatId,
-            name: bookingReply.poll.name,
-            options: bookingReply.poll.options.map((o) => o.label),
-            allowMultipleAnswers: false,
-          });
-          await this.conversations.saveActivePoll({
-            tenantId: account.tenant_id,
-            phoneIndex,
-            pollMessageId: pollSent.messageId,
-            state: bookingReply.pollState,
-            options: bookingReply.poll.options,
-          });
-          await this.messages.logOutbound({
-            tenantId: account.tenant_id,
-            accountId: account.id,
-            conversationId,
-            patientId,
-            appointmentId,
-            providerMessageId: pollSent.messageId,
-            messageType: 'TEXT',
-            phoneIndex,
-            toPhone,
-            summary,
-            body: `${bookingReply.poll.name}\n${bookingReply.poll.options.map((o, i) => `${i + 1}. ${o.label}`).join('\n')}`,
-            cipher,
-            status: 'SENT',
-          });
-          return;
-        } catch (pollErr) {
-          this.logger.warn(`OpenWA sendPoll failed, falling back to text menu: ${sanitizeWhatsappError((pollErr as Error).message || 'poll_send_failed')}`);
-        }
+      const interactive = bookingReply?.interactive;
+      let sent: { providerMessageId: string; deliveredAs?: string };
+      if (interactive && interactive.kind === 'buttons' && interactive.options.length > 0) {
+        sent = await this.provider.sendInteractiveButtons({
+          tenantId: account.tenant_id,
+          sessionId: account.openwa_session_id,
+          to: toPhone,
+          header: interactive.header,
+          body: interactive.body,
+          footer: interactive.footer,
+          buttons: interactive.options,
+        });
+      } else if (interactive && interactive.kind === 'list' && interactive.options.length > 0) {
+        sent = await this.provider.sendInteractiveList({
+          tenantId: account.tenant_id,
+          sessionId: account.openwa_session_id,
+          to: toPhone,
+          header: interactive.header,
+          body: interactive.body,
+          footer: interactive.footer,
+          buttonLabel: interactive.buttonLabel,
+          options: interactive.options,
+        });
+      } else {
+        sent = await this.provider.sendTextMessage({
+          tenantId: account.tenant_id,
+          sessionId: account.openwa_session_id,
+          to: toPhone,
+          body,
+        });
       }
-      const sent = await this.client.sendText(account.openwa_session_id, chatId, body);
+
       await this.messages.logOutbound({
         tenantId: account.tenant_id,
         accountId: account.id,
         conversationId,
         patientId,
         appointmentId,
-        providerMessageId: sent.messageId,
-        messageType: 'TEXT',
+        providerMessageId: sent.providerMessageId,
+        messageType: sent.deliveredAs === 'interactive_buttons' || sent.deliveredAs === 'interactive_list'
+          ? 'INTERACTIVE'
+          : 'TEXT',
         phoneIndex,
         toPhone,
         summary,
@@ -576,6 +538,17 @@ export class OpenWaWebhookService {
         cipher,
         status: 'SENT',
       });
+
+      if (bookingReply?.notificationSync && patientId) {
+        await this.recordDirectDelivery(
+          account.tenant_id,
+          patientId,
+          toPhone,
+          bookingReply.language,
+          sent.providerMessageId,
+          bookingReply.notificationSync,
+        );
+      }
     } catch (err) {
       const errorText = sanitizeWhatsappError((err as Error).message || 'send_failed');
       this.logger.warn(`OpenWA outbound reply failed: ${errorText}`);
@@ -596,6 +569,48 @@ export class OpenWaWebhookService {
         errorMessage: errorText,
       }).catch(() => undefined);
     }
+  }
+
+  /**
+   * Records a successful in-band self-service WhatsApp acknowledgement in `notification_deliveries`
+   * with status `ACCEPTED` (never `DELIVERED` until webhook ACK) and the `statusLogId` idempotency key
+   * so the outbox sweep tracks real delivery status without sending a duplicate WhatsApp message.
+   */
+  private async recordDirectDelivery(
+    tenantId: string,
+    patientId: string,
+    toPhone: string,
+    language: 'en' | 'hi',
+    providerMessageId: string,
+    sync: BookingNotificationSync,
+  ): Promise<void> {
+    if (!sync.statusLogId) return;
+    const now = new Date();
+    const last4 = phoneLast4(toPhone);
+    const idempotencyKey = `wa-direct:${sync.appointmentId}:${sync.eventType}:${sync.statusLogId}`.slice(0, 180);
+    await this.db.tenant({ tenantId, userId: '' }, (tx) =>
+      tx.notificationDelivery.createMany({
+        data: [{
+          tenantId,
+          appointmentId: sync.appointmentId,
+          patientId,
+          channel: 'WHATSAPP',
+          eventType: sync.eventType,
+          language,
+          recipientType: 'PATIENT',
+          recipientMasked: last4 ? `••••${last4}` : '••••',
+          status: 'ACCEPTED',
+          providerName: 'openwa',
+          providerMessageId,
+          attemptCount: 1,
+          acceptedAt: now,
+          scheduledFor: now,
+          idempotencyKey,
+          metadata: { statusLogId: sync.statusLogId, sentInBand: true },
+        }],
+        skipDuplicates: true,
+      }),
+    ).catch(() => undefined);
   }
 
   private async resolveDefaultClinicId(configuredId?: string): Promise<string | null> {

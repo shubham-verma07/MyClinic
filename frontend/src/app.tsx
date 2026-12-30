@@ -34,6 +34,11 @@ const PatientPage = lazy(() => import('@/pages/clinic/patient').then((p) => ({ d
 const PatientsPage = lazy(() => import('@/pages/clinic/patients').then((p) => ({ default: p.PatientsPage })))
 const ClinicAnalyticsPage = lazy(() => import('@/pages/clinic/analytics').then((p) => ({ default: p.ClinicAnalyticsPage })))
 const WhatsappInboxPage = lazy(() => import('@/pages/clinic/whatsapp-inbox').then((p) => ({ default: p.WhatsappInboxPage })))
+const WaitingListPage = lazy(() => import('@/pages/clinic/waiting-list').then((p) => ({ default: p.WaitingListPage })))
+const PatientQueuePage = lazy(() => import('@/pages/clinic/patient-queue').then((p) => ({ default: p.PatientQueuePage })))
+const NoShowsPage = lazy(() => import('@/pages/clinic/no-shows').then((p) => ({ default: p.NoShowsPage })))
+const DoctorSubstitutionsPage = lazy(() => import('@/pages/clinic/doctor-substitutions').then((p) => ({ default: p.DoctorSubstitutionsPage })))
+const FeedbackPage = lazy(() => import('@/pages/clinic/feedback').then((p) => ({ default: p.FeedbackPage })))
 const SettingsPage = lazy(() => import('@/pages/clinic/settings').then((p) => ({ default: p.SettingsPage })))
 const StaffPage = lazy(() => import('@/pages/clinic/staff').then((p) => ({ default: p.StaffPage })))
 const ClinicDetailPage = lazy(() => import('@/pages/platform/clinic-detail').then((p) => ({ default: p.ClinicDetailPage })))
@@ -110,6 +115,17 @@ export function App() {
             </Route>
             <Route element={<RequirePermission permission="patient:manage" />}>
               <Route path="inbox" element={<WhatsappInboxPage />} />
+            </Route>
+            <Route element={<RequirePermission permission="appointment:read" />}>
+              <Route path="queue" element={<PatientQueuePage />} />
+            </Route>
+            <Route element={<RequirePermission permission="appointment:manage" />}>
+              <Route path="waiting-list" element={<WaitingListPage />} />
+              <Route path="no-shows" element={<NoShowsPage />} />
+              <Route path="substitutions" element={<DoctorSubstitutionsPage />} />
+            </Route>
+            <Route element={<RequirePermission permission="clinic:update" />}>
+              <Route path="feedback" element={<FeedbackPage />} />
             </Route>
             <Route element={<RequirePermission permission="doctor:manage" />}>
               <Route path="integrations/google-calendar" element={<GoogleCalendarAdminPage />} />

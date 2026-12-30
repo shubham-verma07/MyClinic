@@ -172,14 +172,13 @@ describe('Automatic WhatsApp patient registration, CRM 360, inbox, and analytics
     });
     await send('Hi');
     await send('1'); // language -> English
-    await send('1'); // book -> doctors
-    await send('1');
-    await send('1');
-    await send('1');
+    await send('1'); // book -> auto-selects single branch & single doctor -> dates
+    await send('1'); // date
+    await send('1'); // slot
     await send('WhatsApp New Patient');
     const booked = await send('CONFIRM');
     expect(booked?.appointmentId).toBeTruthy();
-    expect(booked?.reply).toContain('Automated WhatsApp reminders are paused');
+    expect(booked?.reply).toContain('Automated approval updates and WhatsApp reminders are paused');
     const patientId = booked!.patientId!;
 
     // Message body stored encrypted (no plaintext in DB).

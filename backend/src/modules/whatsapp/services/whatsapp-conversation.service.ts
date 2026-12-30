@@ -1,7 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { DbService } from '../../../database/db.service.js';
-import { WhatsappBookingService, type BookingReply, type ConversationState } from '../whatsapp-booking.service.js';
-import type { PollOptionSpec } from '../whatsapp-copy.js';
+import { WhatsappBookingService, type BookingReply } from '../whatsapp-booking.service.js';
 
 /**
  * Provider-agnostic conversation service facade.
@@ -21,32 +20,26 @@ export class WhatsappConversationService {
     fromPhone: string;
     phoneIndex: string;
     text: string | null;
-    selectedOptionId?: string;
+    selectedOptionId?: string | null;
+    providerMessageId?: string;
     now?: Date;
   }): Promise<BookingReply | null> {
-    return this.booking.handleInboundMessage(params);
+    return this.booking.handleInboundMessage({
+      ...params,
+      selectedOptionId: params.selectedOptionId ?? undefined,
+    });
   }
 
-  handlePollVote(params: {
+  /** Gracefully migrates votes from legacy WhatsApp poll messages into the new numbered menu. */
+  handleLegacyPollVote(params: {
     tenantId: string;
     accountId: string | null;
     fromPhone: string;
     phoneIndex: string;
     pollMessageId: string;
-    selectedOptions: string[];
     now?: Date;
   }): Promise<BookingReply | null> {
-    return this.booking.handlePollVote(params);
-  }
-
-  saveActivePoll(params: {
-    tenantId: string;
-    phoneIndex: string;
-    pollMessageId: string;
-    state: ConversationState;
-    options: PollOptionSpec[];
-  }): Promise<void> {
-    return this.booking.saveActivePoll(params);
+    return this.booking.handleLegacyPollVote(params);
   }
 
   async resetConversation(tenantId: string, phoneIndex: string): Promise<void> {

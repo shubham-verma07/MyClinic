@@ -13,7 +13,7 @@ import {
   blankToNull, changedValues, optionalEmail, optionalText, phone, requiredText, showApiError,
 } from '@/lib/forms'
 import { queryClient } from '@/lib/session'
-import type { PatientDetail, PatientGender } from '@/lib/types'
+import type { FamilyRelationship, PatientDetail, PatientGender } from '@/lib/types'
 
 const GENDER_OPTIONS: Record<'UNSPECIFIED' | PatientGender, string> = {
   UNSPECIFIED: 'Not specified',
@@ -21,6 +21,16 @@ const GENDER_OPTIONS: Record<'UNSPECIFIED' | PatientGender, string> = {
   MALE: 'Male',
   OTHER: 'Other',
   PREFER_NOT_TO_SAY: 'Prefer not to say',
+}
+
+const RELATIONSHIP_OPTIONS: Record<'UNSPECIFIED' | FamilyRelationship, string> = {
+  UNSPECIFIED: 'Not specified',
+  SELF: 'Self',
+  FATHER: 'Father',
+  MOTHER: 'Mother',
+  SPOUSE: 'Spouse',
+  CHILD: 'Child',
+  OTHER: 'Other',
 }
 
 const optionalDate = z.string().trim().refine(
@@ -34,6 +44,7 @@ const schema = z.object({
   email: optionalEmail.refine((v) => v.length <= 254, 'Use at most 254 characters.'),
   dateOfBirth: optionalDate,
   gender: z.enum(['UNSPECIFIED', 'FEMALE', 'MALE', 'OTHER', 'PREFER_NOT_TO_SAY']),
+  familyRelationship: z.enum(['UNSPECIFIED', 'SELF', 'FATHER', 'MOTHER', 'SPOUSE', 'CHILD', 'OTHER']),
   addressLine: optionalText(255),
   city: optionalText(100),
   state: optionalText(100),
@@ -86,6 +97,7 @@ export function PatientForm({
       email: patient?.email ?? '',
       dateOfBirth: patient?.dateOfBirth ?? '',
       gender: (patient?.gender ?? 'UNSPECIFIED') as 'UNSPECIFIED' | PatientGender,
+      familyRelationship: (patient?.familyRelationship ?? 'UNSPECIFIED') as 'UNSPECIFIED' | FamilyRelationship,
       addressLine: patient?.addressLine ?? '',
       city: patient?.city ?? '',
       state: patient?.state ?? '',
@@ -106,6 +118,7 @@ export function PatientForm({
       const normalized = {
         ...values,
         gender: values.gender === 'UNSPECIFIED' ? '' : values.gender,
+        familyRelationship: values.familyRelationship === 'UNSPECIFIED' ? '' : values.familyRelationship,
       }
       const body = patient
         ? changedValues(dirtyFields, normalized)
@@ -178,6 +191,7 @@ export function PatientForm({
         <TextField form={form} name="email" label="Email (optional)" type="email" autoComplete="off" />
         <TextField form={form} name="dateOfBirth" label="Date of birth (optional)" type="date" autoComplete="off" />
         <SelectField form={form} name="gender" label="Gender (optional)" options={GENDER_OPTIONS} />
+        <SelectField form={form} name="familyRelationship" label="Relationship to contact owner (optional)" options={RELATIONSHIP_OPTIONS} />
       </div>
       <fieldset className="grid gap-3 rounded-lg border p-3.5">
         <legend className="px-1 text-sm font-medium text-muted-foreground">Address (optional)</legend>

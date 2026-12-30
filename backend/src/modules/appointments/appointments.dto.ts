@@ -153,6 +153,10 @@ export class SuggestAlternativeDto {
   @IsUUID()
   branchId!: string;
 
+  @ApiPropertyOptional({ format: 'uuid', description: 'Optional doctor reassignment (admin or authorized receptionist only)' })
+  @IfPresent() @IsUUID()
+  doctorId?: string;
+
   @IsInstant()
   startsAt!: string;
 
@@ -186,4 +190,17 @@ export class CancelAppointmentDto {
   @ApiPropertyOptional({ description: 'Enforce patientCancelCutoffMinutes' })
   @IfPresent() @IsBoolean()
   asPatient?: boolean;
+}
+
+export class ReassignAppointmentPatientDto {
+  @ApiProperty({ format: 'uuid' })
+  @IsUUID()
+  patientId!: string;
+
+  @NullableText(500)
+  reason?: string | null;
+
+  @ApiPropertyOptional({ default: false, description: 'Allow reassigning even when target patient has another active appointment' })
+  @IfPresent() @IsBoolean()
+  allowDuplicateActive?: boolean;
 }

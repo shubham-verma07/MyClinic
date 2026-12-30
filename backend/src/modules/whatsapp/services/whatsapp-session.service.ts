@@ -140,7 +140,7 @@ export class WhatsappSessionService {
 
       if (account) {
         await this.syncAccountSnapshot(tenantId, account.id, live, mappedStatus);
-        await this.ensurePollVoteSubscribedIfNeeded(tenantId, live.id, account.id);
+        await this.ensureWebhookEventsSynced(tenantId, live.id, account.id);
       }
 
       return {
@@ -155,6 +155,11 @@ export class WhatsappSessionService {
         qrCode,
         gatewayHealthy: true,
         lastError: live.lastError ? sanitizeWhatsappError(live.lastError) : null,
+        capabilities: {
+          interactiveButtons: false,
+          interactiveList: false,
+          polls: true,
+        },
       };
     } catch (err) {
       if (err instanceof OpenWaApiError && err.statusCode === 404) {
@@ -439,7 +444,7 @@ export class WhatsappSessionService {
     }
   }
 
-  private async ensurePollVoteSubscribedIfNeeded(tenantId: string, sessionId: string, accountId: string): Promise<void> {
+  private async ensureWebhookEventsSynced(tenantId: string, sessionId: string, accountId: string): Promise<void> {
     try {
       const account = await this.db.tenant({ tenantId, userId: '' }, (tx) =>
         tx.whatsappAccount.findUnique({
@@ -455,7 +460,7 @@ export class WhatsappSessionService {
       if (!missing) return;
       const mergedEvents = [...new Set([...match.events, ...OPENWA_SUBSCRIBED_EVENTS])];
       await this.openwa.updateWebhook(sessionId, match.id, { events: mergedEvents, active: true });
-      this.logger.log(`Updated OpenWA webhook ${match.id} to include poll.vote and required events.`);
+      this.logger.log(`Updated OpenWA webhook ${match.id} to include required events.`);
     } catch (err) {
       this.logger.debug(`Skipped OpenWA webhook event sync: ${sanitizeWhatsappError((err as Error).message)}`);
     }

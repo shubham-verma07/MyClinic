@@ -17,7 +17,7 @@ import { api, ApiError, query } from '@/lib/api'
 import { createIdempotencyKey, invalidateAppointments } from '@/lib/appointments'
 import { formatClock, formatDateTime, formatPhone } from '@/lib/format'
 import { isPartOfNumber, patientSearch } from '@/lib/patients'
-import { DAY_LABELS, formatDay, rulesQuery, todayIn } from '@/lib/schedule'
+import { DAY_LABELS, doctorNamesQuery, formatDay, rulesQuery, todayIn } from '@/lib/schedule'
 import { queryClient, useClinic } from '@/lib/session'
 import { branchesQuery } from '@/pages/clinic/branches'
 import type {
@@ -475,6 +475,7 @@ function SlotProposalDialog({
 }) {
   const clinic = useClinic()
   const branchLabelId = useId()
+  const doctorLabelId = useId()
   const dateId = useId()
   const typeId = useId()
   const reasonId = useId()
@@ -482,8 +483,14 @@ function SlotProposalDialog({
 
   const branches = useQuery({ ...branchesQuery(clinic.id), enabled: open })
   const rules = useQuery({ ...rulesQuery(clinic.id), enabled: open })
+  const canChangeDoctor = mode === 'reschedule' && (
+    clinic.roles.includes('CLINIC_ADMIN')
+    || (clinic.roles.includes('RECEPTIONIST') && clinic.can('appointment:approve'))
+  )
+  const doctors = useQuery({ ...doctorNamesQuery(clinic.id), enabled: open && canChangeDoctor })
 
   const activeBranches = (branches.data ?? []).filter((b) => b.isActive)
+  const activeDoctors = (doctors.data?.items ?? []).filter((d) => d.isActive)
   const appointmentTypes = rules.data?.appointmentTypes ?? []
   const isAdmin = clinic.roles.includes('CLINIC_ADMIN')
   const canShowDirect = mode === 'reschedule' && (
@@ -491,6 +498,7 @@ function SlotProposalDialog({
   )
 
   const [branchId, setBranchId] = useState('')
+  const [doctorId, setDoctorId] = useState('')
   const [date, setDate] = useState('')
   const [appointmentType, setAppointmentType] = useState('DEFAULT')
   const [slot, setSlot] = useState<SlotSelection | null>(null)
@@ -503,12 +511,14 @@ function SlotProposalDialog({
   const directInitRef = useRef(false)
   const appointmentId = appointment?.id
   const appointmentBranchId = appointment?.branch.id
+  const appointmentDoctorId = appointment?.doctor.id
   const appointmentStartsAt = appointment?.startsAt
   const appointmentTypeValue = appointment?.appointmentType
 
   useEffect(() => {
-    if (open && appointmentId && appointmentBranchId && appointmentStartsAt) {
+    if (open && appointmentId && appointmentBranchId && appointmentDoctorId && appointmentStartsAt) {
       setBranchId(appointmentBranchId)
+      setDoctorId(appointmentDoctorId)
       const apptDay = new Intl.DateTimeFormat('en-CA', {
         timeZone: clinic.timezone, year: 'numeric', month: '2-digit', day: '2-digit',
       }).format(new Date(appointmentStartsAt))
@@ -546,6 +556,7 @@ function SlotProposalDialog({
         : `/appointments/${appointment.id}/suggest-alternative`
       const body: Record<string, unknown> = {
         branchId: slot.branchId,
+        ...(canChangeDoctor && doctorId && doctorId !== appointment.doctor.id ? { doctorId } : {}),
         startsAt: slot.startsAt,
         reason: reason.trim() || null,
         ...(appointmentType !== 'DEFAULT' ? { appointmentType } : appointment.appointmentType ? { appointmentType: null } : {}),
@@ -606,6 +617,24 @@ function SlotProposalDialog({
                   </SelectContent>
                 </Select>
               </div>
+              {canChangeDoctor && activeDoctors.length > 1 && (
+                <div className="grid gap-1.5 sm:col-span-2">
+                  <Label htmlFor={doctorLabelId}>Doctor</Label>
+                  <Select
+                    value={doctorId}
+                    onValueChange={(v) => { setDoctorId(v); setSlot(null) }}
+                  >
+                    <SelectTrigger id={doctorLabelId} className="w-full"><SelectValue placeholder="Choose a doctor" /></SelectTrigger>
+                    <SelectContent position="popper">
+                      {activeDoctors.map((d) => (
+                        <SelectItem key={d.id} value={d.id}>
+                          {d.displayName}{d.specialization ? ` (${d.specialization})` : ''}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
               <div className="grid gap-1.5">
                 <Label htmlFor={dateId}>Date</Label>
                 <Input
@@ -633,7 +662,7 @@ function SlotProposalDialog({
               <SlotPicker
                 clinicId={clinic.id}
                 timeZone={clinic.timezone}
-                doctorId={appointment.doctor.id}
+                doctorId={doctorId || appointment.doctor.id}
                 branchId={branchId}
                 date={date}
                 appointmentType={appointmentType === 'DEFAULT' ? null : appointmentType}

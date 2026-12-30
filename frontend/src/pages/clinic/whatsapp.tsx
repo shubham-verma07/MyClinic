@@ -1,6 +1,6 @@
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query'
 import { AlertTriangle, Copy, MessageCircle, QrCode, RefreshCw, ShieldCheck } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
 import { ConfirmButton, Empty, Filter, Loaded, PageHeader, Pager, Panel, StatusBadge } from '@/components/common'
@@ -134,9 +134,15 @@ function MetaFutureCard() {
   )
 }
 
-function AutomationPanel({ clinicId, timeZone, automation }: { clinicId: string; timeZone: string; automation?: WhatsappAutomationSummary }) {
+function AutomationPanel({ clinicId, timeZone, automation, capabilities }: { clinicId: string; timeZone: string; automation?: WhatsappAutomationSummary; capabilities?: OpenWaSessionStatus['capabilities'] }) {
+  const [leadMinutes, setLeadMinutes] = useState(String(automation?.reminderLeadMinutes ?? 120))
+  useEffect(() => {
+    if (automation?.reminderLeadMinutes != null) {
+      setLeadMinutes(String(automation.reminderLeadMinutes))
+    }
+  }, [automation?.reminderLeadMinutes])
   const update = useMutation({
-    mutationFn: (body: Partial<Pick<WhatsappAutomationSummary, 'defaultLanguage' | 'interactiveBookingEnabled' | 'approvalConfirmationEnabled' | 'reminder2hEnabled'>>) =>
+    mutationFn: (body: Partial<Pick<WhatsappAutomationSummary, 'defaultLanguage' | 'interactiveBookingEnabled' | 'approvalConfirmationEnabled' | 'reminder2hEnabled' | 'reminderLeadMinutes'>>) =>
       api<WhatsappAutomationSummary>('/integrations/whatsapp/automation', {
         method: 'PATCH',
         clinicId,
@@ -234,8 +240,8 @@ function AutomationPanel({ clinicId, timeZone, automation }: { clinicId: string;
                 onCheckedChange={(v) => update.mutate({ reminder2hEnabled: v === true })}
               />
               <span>
-                <span className="block font-medium">2-hour reminder</span>
-                <span className="text-xs text-muted-foreground">Send automatic reminder 2 hours before start</span>
+                <span className="block font-medium">Primary reminder</span>
+                <span className="text-xs text-muted-foreground">Send automatic reminder before confirmed appointments</span>
               </span>
             </label>
             <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 text-sm">
@@ -245,10 +251,46 @@ function AutomationPanel({ clinicId, timeZone, automation }: { clinicId: string;
                 onCheckedChange={(v) => update.mutate({ interactiveBookingEnabled: v === true })}
               />
               <span>
-                <span className="block font-medium">Interactive polls</span>
-                <span className="text-xs text-muted-foreground">Use native WhatsApp polls with text fallback</span>
+                <span className="block font-medium">Interactive booking menus</span>
+                <span className="text-xs text-muted-foreground">
+                  {capabilities?.interactiveButtons && capabilities?.interactiveList
+                    ? 'Uses native buttons and lists'
+                    : 'Uses clean numbered text fallback on OpenWA v0.42.1 (never polls)'}
+                </span>
               </span>
             </label>
+          </div>
+
+          <div className="flex flex-wrap items-end gap-3 border-t pt-4">
+            <div className="grid gap-1.5">
+              <Label htmlFor="wa-reminder-lead">Reminder lead time (minutes)</Label>
+              <Input
+                id="wa-reminder-lead"
+                type="number"
+                min={15}
+                max={1440}
+                value={leadMinutes}
+                onChange={(e) => setLeadMinutes(e.target.value)}
+                className="w-36 tabular-nums"
+              />
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={update.isPending}
+              onClick={() => {
+                const parsed = Number(leadMinutes)
+                if (!Number.isInteger(parsed) || parsed < 15 || parsed > 1440) {
+                  toast.error('Enter a whole number between 15 and 1440 minutes.')
+                  return
+                }
+                update.mutate({ reminderLeadMinutes: parsed })
+              }}
+            >
+              Save reminder timing
+            </Button>
+            <p className="text-xs text-muted-foreground">Default is 120 minutes (2 hours before appointment).</p>
           </div>
 
           <div className="grid gap-3 border-t pt-4 text-sm sm:grid-cols-2">
@@ -313,7 +355,7 @@ function OpenWaSetupTab({ clinicId, timeZone, status }: { clinicId: string; time
 
   return (
     <div className="grid gap-6">
-      <AutomationPanel clinicId={clinicId} timeZone={timeZone} automation={status.automation} />
+      <AutomationPanel clinicId={clinicId} timeZone={timeZone} automation={status.automation} capabilities={openwa?.capabilities} />
 
       <Panel
         title="Active provider: OpenWA (Self-Hosted)"

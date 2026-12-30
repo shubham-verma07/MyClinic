@@ -32,7 +32,7 @@ export class WhatsappMessageService {
       incrementUnread?: boolean;
       now?: Date;
     },
-  ): Promise<{ id: string; automationPaused: boolean; status: string }> {
+  ): Promise<{ id: string; automationPaused: boolean; ownerType: string; status: string }> {
     const now = params.now ?? new Date();
     const existing = await tx.whatsappConversation.findUnique({
       where: { tenantId_phoneIndex: { tenantId: params.tenantId, phoneIndex: params.phoneIndex } },
@@ -56,7 +56,7 @@ export class WhatsappMessageService {
           lastMessageDirection: params.direction,
           lastMessagePreview: preview,
         },
-        select: { id: true, automationPaused: true, status: true },
+        select: { id: true, automationPaused: true, ownerType: true, status: true },
       });
       return updated;
     }
@@ -80,7 +80,7 @@ export class WhatsappMessageService {
         data: {},
         expiresAt: new Date(now.getTime() + CONVERSATION_TTL_MS),
       },
-      select: { id: true, automationPaused: true, status: true },
+      select: { id: true, automationPaused: true, ownerType: true, status: true },
     });
   }
 
@@ -169,7 +169,7 @@ export class WhatsappMessageService {
     appointmentId?: string;
     senderMembershipId?: string | null;
     providerMessageId?: string;
-    messageType: 'TEXT' | 'TEMPLATE';
+    messageType: 'TEXT' | 'TEMPLATE' | 'INTERACTIVE';
     templateName?: string;
     phoneIndex: string;
     toPhone: string;

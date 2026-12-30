@@ -96,9 +96,18 @@ export interface Staff {
 }
 
 export type PatientGender = 'FEMALE' | 'MALE' | 'OTHER' | 'PREFER_NOT_TO_SAY'
+export type FamilyRelationship = 'SELF' | 'FATHER' | 'MOTHER' | 'SPOUSE' | 'CHILD' | 'OTHER'
 export type PatientAppointmentBucket = 'upcoming' | 'history' | 'cancelled' | 'all'
 
 export type PatientRegistrationSource = 'MANUAL' | 'WHATSAPP' | 'ONLINE' | 'IMPORT'
+
+export interface SharedPhonePatient {
+  id: string
+  fullName: string
+  familyRelationship: FamilyRelationship | null
+  isVerified: boolean
+  registrationSource: PatientRegistrationSource
+}
 
 /** Lists carry only the last digits of `phone`. */
 export interface Patient {
@@ -107,6 +116,9 @@ export interface Patient {
   phone: string | null
   phoneLast4?: string | null
   registrationSource?: PatientRegistrationSource
+  preferredLanguage?: 'en' | 'hi' | null
+  familyRelationship?: FamilyRelationship | null
+  contactOwnerPatientId?: string | null
   isVerified?: boolean
   verifiedAt?: string | null
   totalAppointments?: number
@@ -208,6 +220,11 @@ export interface OpenWaSessionStatus {
   connectedAt: string | null
   disconnectedAt: string | null
   lastError?: string | null
+  capabilities?: {
+    interactiveButtons: boolean
+    interactiveList: boolean
+    polls: boolean
+  }
 }
 
 export interface WhatsappAutomationSummary {
@@ -216,6 +233,7 @@ export interface WhatsappAutomationSummary {
   interactiveBookingEnabled: boolean
   approvalConfirmationEnabled: boolean
   reminder2hEnabled: boolean
+  reminderLeadMinutes?: number
   pendingNotificationCount: number
   skippedNoConsentCount: number
   failedNotificationCount: number
@@ -318,6 +336,7 @@ export interface PatientAppointmentStats {
 
 export interface PatientDetail extends Patient {
   mergedFromIds?: string[]
+  sharedPhonePatients?: SharedPhonePatient[]
   verifiedByName?: string | null
   internalNotes?: string | null
   hasPublishedPrivacyNotice?: boolean
@@ -360,7 +379,8 @@ export interface PatientCommunicationsResponse {
   notifications: PatientCommunicationNotificationItem[]
 }
 
-export type WhatsappConversationStatus = 'OPEN' | 'HANDED_OVER' | 'CLOSED'
+export type WhatsappConversationStatus = 'OPEN' | 'PENDING' | 'HANDED_OVER' | 'RESOLVED' | 'CLOSED' | 'EXPIRED'
+export type WhatsappOwnerType = 'BOT' | 'HUMAN'
 
 export interface WhatsappConversationItem {
   id: string
@@ -368,14 +388,20 @@ export interface WhatsappConversationItem {
   patientName: string | null
   patientVerified: boolean | null
   patientSource: PatientRegistrationSource | null
+  patientRelationship?: string | null
   assignedMembershipId: string | null
   assignedName: string | null
   phoneLast4: string | null
   state: string
+  workflowType?: string
+  ownerType?: WhatsappOwnerType
+  version?: number
+  resumable?: boolean
   status: WhatsappConversationStatus
   automationPaused: boolean
   unreadCount: number
   lastMessageAt: string | null
+  lastInteractionAt?: string | null
   lastMessageDirection: WhatsappDirection | null
   lastMessagePreview: string | null
   expiresAt?: string
@@ -395,6 +421,48 @@ export interface WhatsappConversationMessage {
   createdAt: string
 }
 
+export type PatientConsentState =
+  | 'GRANTED'
+  | 'OPTED_OUT'
+  | 'WITHDRAWN'
+  | 'PRIVACY_NOTICE_MISSING'
+  | 'NOT_GRANTED'
+
+export interface WhatsappConversationLatestAppointment {
+  id: string
+  appointmentNumber: string
+  status: AppointmentStatus
+  startsAt: string
+  branchName: string
+  doctorName: string
+  lastNotificationEvent: string | null
+  lastNotificationStatus: string | null
+  lastNotificationFailureCode: string | null
+  lastNotificationFailureReason: string | null
+}
+
+export interface ConversationOwnershipHistoryItem {
+  id: string
+  eventType: string
+  fromOwnerType: string | null
+  toOwnerType: string | null
+  actorName: string | null
+  fromName: string | null
+  toName: string | null
+  reason: string | null
+  note: string | null
+  createdAt: string
+}
+
+export interface WhatsappAppointmentMini {
+  id: string
+  appointmentNumber: string
+  status: AppointmentStatus
+  startsAt: string
+  branchName: string
+  doctorName: string
+}
+
 export interface WhatsappConversationThreadResponse {
   conversation: {
     id: string
@@ -402,8 +470,15 @@ export interface WhatsappConversationThreadResponse {
     patientName: string | null
     patientVerified: boolean | null
     patientSource: PatientRegistrationSource | null
+    patientRelationship?: string | null
     phoneLast4: string | null
     state: string
+    workflowType?: string
+    ownerType?: WhatsappOwnerType
+    version?: number
+    resumable?: boolean
+    selectedBranchName?: string | null
+    selectedDoctorName?: string | null
     status: WhatsappConversationStatus
     automationPaused: boolean
     assignedMembershipId: string | null
@@ -411,8 +486,14 @@ export interface WhatsappConversationThreadResponse {
     unreadCount: number
     suppressedReason: string | null
     hasMessageConsent: boolean
+    consentState?: PatientConsentState
+    hasPublishedPrivacyNotice?: boolean
+    latestAppointment?: WhatsappConversationLatestAppointment | null
+    upcomingAppointments?: WhatsappAppointmentMini[]
+    previousAppointments?: WhatsappAppointmentMini[]
     lastMessageAt: string | null
   }
+  ownershipHistory?: ConversationOwnershipHistoryItem[]
   messages: WhatsappConversationMessage[]
 }
 
@@ -622,7 +703,9 @@ export type AppointmentStatus =
   | 'COMPLETED'
   | 'NO_SHOW'
   | 'EXPIRED'
-export type AppointmentSource = 'ADMIN' | 'RECEPTIONIST' | 'INTERNAL_API' | 'WHATSAPP' | 'ONLINE'
+export type AppointmentSource = 'ADMIN' | 'RECEPTIONIST' | 'INTERNAL_API' | 'WHATSAPP' | 'ONLINE' | 'WALK_IN'
+export type QueuePriority = 'NORMAL' | 'PRIORITY' | 'EMERGENCY'
+export type QueueStatus = 'SCHEDULED' | 'CHECKED_IN' | 'WAITING' | 'CALLED' | 'IN_CONSULTATION' | 'COMPLETED' | 'CANCELLED' | 'NO_SHOW'
 export type StaffAppointmentSource = 'ADMIN' | 'RECEPTIONIST' | 'INTERNAL_API'
 
 export interface AppointmentTypeRule {
@@ -640,6 +723,7 @@ export interface SchedulingRules {
   reschedulePolicy: SelfService
   maxReschedulesPerAppointment: number
   patientCancelCutoffMinutes: number
+  requireCancelReason?: boolean
   requireApprovalForStaff: boolean
   requireApprovalForExternal: boolean
   appointmentTypes: AppointmentTypeRule[]
@@ -675,6 +759,8 @@ export interface AppointmentRescheduleRequest {
   updatedAt: string
   previousBranch: { id: string; name: string }
   proposedBranch: { id: string; name: string }
+  previousDoctor?: { id: string; displayName: string } | null
+  proposedDoctor?: { id: string; displayName: string } | null
 }
 
 export interface AppointmentCancellation {
@@ -716,20 +802,55 @@ export interface AppointmentListItem {
   completedAt: string | null
   noShowAt: string | null
   rescheduleCount: number
+  isWalkIn?: boolean
+  priority?: QueuePriority
+  visitReason?: string | null
+  waitlistEntryId?: string | null
+  checkIn?: { id: string; method: string; checkedInAt: string; checkedOutAt: string | null; isEarly: boolean; isLate: boolean } | null
+  queueEntry?: { id: string; queueNumber: number; queueLabel: string; status: QueueStatus; priority: QueuePriority; arrivalAt: string; calledAt: string | null; consultationStartedAt: string | null; completedAt: string | null } | null
+  noShowReview?: { id: string; status: string; reason: string | null; notes: string | null; eligibleAt: string; gracePeriodMinutes: number; reviewedAt: string | null } | null
   createdAt: string
   updatedAt: string
   canApprove: boolean
+  activeDuplicateCount?: number
   doctor: { id: string; displayName: string }
   branch: { id: string; name: string }
   /** Masked phone in list responses */
-  patient: { id: string; fullName: string; phone: string | null }
+  patient: { id: string; fullName: string; familyRelationship?: FamilyRelationship | null; isVerified?: boolean; phone: string | null }
+}
+
+export interface AppointmentNotificationDelivery {
+  id: string
+  channel: 'IN_APP' | 'WHATSAPP' | 'EMAIL' | 'SMS'
+  eventType: string
+  language: string | null
+  recipientMasked: string | null
+  status: 'QUEUED' | 'ACCEPTED' | 'SENT' | 'DELIVERED' | 'READ' | 'FAILED' | 'SKIPPED' | 'SUPPRESSED' | 'CANCELLED'
+  providerName: string | null
+  providerMessageId: string | null
+  attemptCount: number
+  maxAttempts: number
+  scheduledFor: string
+  acceptedAt: string | null
+  sentAt: string | null
+  deliveredAt: string | null
+  readAt: string | null
+  failureCode: string | null
+  failureReason: string | null
+  createdAt: string
 }
 
 export interface AppointmentDetail extends Omit<AppointmentListItem, 'patient'> {
   createdBy: string | null
-  patient: { id: string; fullName: string; phone: string | null; email: string | null; isActive: boolean }
+  createdByName?: string | null
+  lastModifiedByName?: string | null
+  lastModifiedAt?: string | null
+  canRetryNotifications?: boolean
+  activeDuplicateCount?: number
+  patient: { id: string; fullName: string; familyRelationship?: FamilyRelationship | null; isVerified?: boolean; phone: string | null; email: string | null; isActive: boolean }
   rescheduleRequests: AppointmentRescheduleRequest[]
   cancellation: AppointmentCancellation | null
+  notificationDeliveries?: AppointmentNotificationDelivery[]
 }
 
 export interface AppointmentHistory {

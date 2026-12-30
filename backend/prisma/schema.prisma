@@ -99,6 +99,8 @@ model Branch {
   city        String?  @db.VarChar(100)
   state       String?  @db.VarChar(100)
   postalCode  String?  @map("postal_code") @db.VarChar(12)
+  mapsUrl     String?  @map("maps_url") @db.VarChar(500)
+  facilities  String?  @db.VarChar(500)
   isActive    Boolean  @default(true) @map("is_active")
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -111,6 +113,12 @@ model Branch {
   holds              AppointmentHold[]
   reschedulePrevious AppointmentRescheduleRequest[] @relation("ReschedulePreviousBranch")
   rescheduleProposed AppointmentRescheduleRequest[] @relation("RescheduleProposedBranch")
+  waitingListEntries WaitingListEntry[]
+  patientCheckIns    PatientCheckIn[]
+  queueSequences     QueueSequence[]
+  queueEntries       QueueEntry[]
+  substitutionRequests DoctorSubstitutionRequest[] @relation("SubBranch")
+  rebookingEvents    RebookingEvent[]
 
   @@unique([tenantId, id])
   @@unique([tenantId, name])
@@ -255,10 +263,12 @@ model DoctorProfile {
   tenantId            String   @map("tenant_id") @db.Uuid
   membershipId        String   @map("membership_id") @db.Uuid
   specialization      String?  @db.VarChar(120)
-  qualification       String?  @db.VarChar(200)
-  registrationNumber  String?  @map("registration_number") @db.VarChar(60)
-  description         String?  @db.VarChar(2000)
-  consultationMinutes Int      @default(15) @map("consultation_minutes")
+  qualification        String?  @db.VarChar(200)
+  registrationNumber   String?  @map("registration_number") @db.VarChar(60)
+  description          String?  @db.VarChar(2000)
+  experienceYears      Int?     @map("experience_years")
+  publicProfileEnabled Boolean  @default(true) @map("public_profile_enabled")
+  consultationMinutes  Int      @default(15) @map("consultation_minutes")
   /// Kept free after each appointment.
   bufferMinutes       Int      @default(0) @map("buffer_minutes")
   /// From one slot start to the next. NULL: consultation plus buffer.
@@ -283,8 +293,16 @@ model DoctorProfile {
   photo          DoctorPhoto?
   schedules      DoctorSchedule[]
   leaves         DoctorLeave[]
-  holds          AppointmentHold[]
-  changes        ScheduleChange[]
+  holds                    AppointmentHold[]
+  changes                  ScheduleChange[]
+  reschedulePreviousDoctor AppointmentRescheduleRequest[] @relation("ReschedulePreviousDoctor")
+  rescheduleProposedDoctor AppointmentRescheduleRequest[] @relation("RescheduleProposedDoctor")
+  waitingListEntries       WaitingListEntry[]
+  queueSequences           QueueSequence[]
+  queueEntries             QueueEntry[]
+  substitutionsFrom        DoctorSubstitutionRequest[] @relation("SubOriginalDoctor")
+  substitutionsTo          DoctorSubstitutionRequest[] @relation("SubProposedDoctor")
+  rebookingEvents          RebookingEvent[]
 
   @@unique([tenantId, id])
   @@unique([tenantId, membershipId])
@@ -410,6 +428,7 @@ enum AppointmentSource {
   INTERNAL_API
   WHATSAPP
   ONLINE
+  WALK_IN
 }
 
 enum HoldKind {
@@ -481,6 +500,10 @@ model Patient {
   phoneLast4         String?                   @map("phone_last4") @db.VarChar(4)
   registrationSource PatientRegistrationSource @default(MANUAL) @map("registration_source")
   preferredLanguage  String?                   @map("preferred_language") @db.VarChar(5)
+  /// Optional relationship to the shared contact number owner (SELF, FATHER, MOTHER, SPOUSE, CHILD, OTHER).
+  familyRelationship    String? @map("family_relationship") @db.VarChar(24)
+  /// Optional link to the patient record representing the shared contact number owner.
+  contactOwnerPatientId String? @map("contact_owner_patient_id") @db.Uuid
   isVerified         Boolean                   @default(false) @map("is_verified")
   verifiedAt         DateTime?                 @map("verified_at") @db.Timestamptz(3)
   verifiedBy         String?                   @map("verified_by") @db.Uuid
@@ -505,17 +528,27 @@ model Patient {
   clinic          Clinic             @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   mergedInto      Patient?           @relation("PatientMerge", fields: [tenantId, mergedIntoId], references: [tenantId, id], onDelete: Restrict)
   mergedFrom      Patient[]          @relation("PatientMerge")
+  contactOwner    Patient?           @relation("PatientContactOwner", fields: [tenantId, contactOwnerPatientId], references: [tenantId, id], onDelete: Restrict)
+  familyMembers   Patient[]          @relation("PatientContactOwner")
   appointments    Appointment[]
   consents        ConsentRecord[]
   erasureRequests ErasureRequest[]
   accessLogs      PatientAccessLog[]
   whatsappMessages      WhatsappMessage[]
   whatsappConversations WhatsappConversation[]
+  waitingListEntries    WaitingListEntry[]
+  patientCheckIns       PatientCheckIn[]
+  queueEntries          QueueEntry[]
+  substitutionRequests  DoctorSubstitutionRequest[]
+  feedbackEntries       PatientFeedback[]
+  appointmentPreference PatientAppointmentPreference?
+  rebookingEvents       RebookingEvent[]
 
   @@unique([tenantId, id])
   @@index([tenantId, phoneIndex])
   @@index([tenantId, fullName])
   @@index([tenantId, mergedIntoId])
+  @@index([tenantId, contactOwnerPatientId])
   @@index([tenantId, registrationSource])
   @@index([tenantId, isVerified])
   @@index([tenantId, createdAt])
@@ -547,6 +580,11 @@ model Appointment {
   noShowAt           DateTime?         @map("no_show_at") @db.Timestamptz(3)
   rescheduleCount    Int               @default(0) @map("reschedule_count")
   googleEventId      String?           @map("google_event_id") @db.VarChar(255)
+  priority           QueuePriority     @default(NORMAL)
+  isWalkIn           Boolean           @default(false) @map("is_walk_in")
+  visitReason        String?           @map("visit_reason") @db.VarChar(160)
+  waitlistEntryId    String?           @map("waitlist_entry_id") @db.Uuid
+  checkInTokenHash   String?           @map("check_in_token_hash") @db.Char(64)
   createdAt          DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -563,6 +601,14 @@ model Appointment {
   notifications          Notification[]
   notificationDeliveries NotificationDelivery[]
   appointmentReminders   AppointmentReminder[]
+  checkIn                PatientCheckIn?
+  queueEntry             QueueEntry?
+  noShowReview           NoShowReview?
+  waitlistOffers         WaitingListOffer[]
+  substitutionRequests   DoctorSubstitutionRequest[]
+  feedback               PatientFeedback?
+  rebookedFromEvents     RebookingEvent[] @relation("RebookSourceAppt")
+  rebookedAsEvents       RebookingEvent[] @relation("RebookNewAppt")
 
   @@unique([tenantId, id])
   @@unique([tenantId, appointmentNumber])
@@ -601,6 +647,9 @@ model WhatsappAccount {
   status                    IntegrationStatus @default(PENDING)
   defaultLanguage           String            @default("en") @map("default_language") @db.VarChar(5)
   interactiveBookingEnabled Boolean           @default(true) @map("interactive_booking_enabled")
+  inactivityWarningMinutes  Int               @default(20) @map("inactivity_warning_minutes")
+  conversationExpiryMinutes Int               @default(1440) @map("conversation_expiry_minutes")
+  resumeWindowMinutes       Int               @default(1440) @map("resume_window_minutes")
   createdAt                 DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt              DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -661,15 +710,27 @@ model WhatsappConversation {
   /// AES-256-GCM encrypted sender phone so authorized staff can reply before registration completes.
   phoneEncrypted       Bytes?    @map("phone_encrypted")
   phoneLast4           String?   @map("phone_last4") @db.VarChar(4)
-  /// Booking flow state (IDLE, SELECT_BRANCH, SELECT_DOCTOR, SELECT_DATE, SELECT_SLOT, ENTER_NAME, CONFIRM).
+  /// Booking flow state (IDLE, SELECT_LANGUAGE, MENU, SELECT_PATIENT, SELECT_BRANCH, SELECT_DOCTOR, SELECT_DATE, SELECT_SLOT, ENTER_NAME, CONFIRM, ...).
   state                String    @default("IDLE") @db.VarChar(32)
+  /// High-level workflow type (IDLE, NEW_BOOKING, RESCHEDULING, CANCELLATION, APPOINTMENT_LOOKUP, DOCTOR_INFORMATION, CLINIC_INFORMATION).
+  workflowType         String    @default("IDLE") @map("workflow_type") @db.VarChar(32)
+  /// Exclusive conversation ownership (BOT or HUMAN).
+  ownerType            String    @default("BOT") @map("owner_type") @db.VarChar(16)
+  /// Optimistic locking version incremented on each meaningful state or ownership transition.
+  version              Int       @default(1)
   /// Preferred communication language explicitly selected by the patient ('en' or 'hi'; null until chosen).
   language             String?   @db.VarChar(5)
-  /// Inbox workflow status (OPEN, HANDED_OVER, CLOSED).
+  /// Inbox workflow status (OPEN, PENDING, HANDED_OVER, RESOLVED, CLOSED, EXPIRED).
   status               String    @default("OPEN") @db.VarChar(24)
   automationPaused     Boolean   @default(false) @map("automation_paused")
   unreadCount          Int       @default(0) @map("unread_count")
   lastMessageAt        DateTime? @map("last_message_at") @db.Timestamptz(3)
+  lastInteractionAt    DateTime? @map("last_interaction_at") @db.Timestamptz(3)
+  lastInboundMessageId String?   @map("last_inbound_message_id") @db.VarChar(160)
+  warningSentAt        DateTime? @map("warning_sent_at") @db.Timestamptz(3)
+  handoffRequestedAt   DateTime? @map("handoff_requested_at") @db.Timestamptz(3)
+  handedBackAt         DateTime? @map("handed_back_at") @db.Timestamptz(3)
+  resolvedAt           DateTime? @map("resolved_at") @db.Timestamptz(3)
   lastMessageDirection String?   @map("last_message_direction") @db.VarChar(10)
   lastMessagePreview   String?   @map("last_message_preview") @db.VarChar(160)
   data                 Json      @default("{}")
@@ -677,17 +738,40 @@ model WhatsappConversation {
   createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt            DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  clinic   Clinic            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  account  WhatsappAccount?  @relation(fields: [tenantId, accountId], references: [tenantId, id], onDelete: SetNull)
-  patient  Patient?          @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: SetNull)
-  messages WhatsappMessage[]
+  clinic           Clinic                         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  account          WhatsappAccount?               @relation(fields: [tenantId, accountId], references: [tenantId, id], onDelete: SetNull)
+  patient          Patient?                       @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: SetNull)
+  messages         WhatsappMessage[]
+  ownershipHistory ConversationOwnershipHistory[]
 
   @@unique([tenantId, id])
   @@unique([tenantId, phoneIndex])
   @@index([tenantId, expiresAt])
   @@index([tenantId, lastMessageAt(sort: Desc)])
   @@index([tenantId, assignedMembershipId])
+  @@index([tenantId, ownerType, status])
   @@map("whatsapp_conversations")
+}
+
+/// Append-only audit & internal notes trail for human takeover, assignment, handback, and lifecycle actions.
+model ConversationOwnershipHistory {
+  id               String   @id @default(uuid(7)) @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  conversationId   String   @map("conversation_id") @db.Uuid
+  eventType        String   @map("event_type") @db.VarChar(32)
+  fromOwnerType    String?  @map("from_owner_type") @db.VarChar(16)
+  toOwnerType      String?  @map("to_owner_type") @db.VarChar(16)
+  fromMembershipId String?  @map("from_membership_id") @db.Uuid
+  toMembershipId   String?  @map("to_membership_id") @db.Uuid
+  actorMembershipId String? @map("actor_membership_id") @db.Uuid
+  reason           String?  @db.VarChar(240)
+  note             String?  @db.VarChar(1000)
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  conversation WhatsappConversation @relation(fields: [tenantId, conversationId], references: [tenantId, id], onDelete: Cascade)
+
+  @@index([tenantId, conversationId, createdAt(sort: Desc)])
+  @@map("conversation_ownership_history")
 }
 
 model GoogleCalendarAccount {
@@ -1523,11 +1607,13 @@ model AppointmentRescheduleRequest {
   previousStatus   AppointmentStatus @map("previous_status")
   initiatedByRole  String            @map("initiated_by_role") @db.VarChar(32)
   requestedBy      String?           @map("requested_by") @db.Uuid
-  previousBranchId String            @map("previous_branch_id") @db.Uuid
-  previousStartsAt DateTime          @map("previous_starts_at") @db.Timestamptz(3)
-  previousEndsAt   DateTime          @map("previous_ends_at") @db.Timestamptz(3)
-  proposedBranchId String            @map("proposed_branch_id") @db.Uuid
-  proposedStartsAt DateTime          @map("proposed_starts_at") @db.Timestamptz(3)
+  previousBranchId        String            @map("previous_branch_id") @db.Uuid
+  previousDoctorProfileId String?           @map("previous_doctor_profile_id") @db.Uuid
+  previousStartsAt        DateTime          @map("previous_starts_at") @db.Timestamptz(3)
+  previousEndsAt          DateTime          @map("previous_ends_at") @db.Timestamptz(3)
+  proposedBranchId        String            @map("proposed_branch_id") @db.Uuid
+  proposedDoctorProfileId String?           @map("proposed_doctor_profile_id") @db.Uuid
+  proposedStartsAt        DateTime          @map("proposed_starts_at") @db.Timestamptz(3)
   proposedEndsAt   DateTime          @map("proposed_ends_at") @db.Timestamptz(3)
   holdId           String?           @map("hold_id") @db.Uuid
   reason           String?           @db.VarChar(500)
@@ -1538,9 +1624,11 @@ model AppointmentRescheduleRequest {
   createdAt        DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt        DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  appointment    Appointment @relation(fields: [tenantId, appointmentId], references: [tenantId, id], onDelete: Restrict)
-  previousBranch Branch      @relation("ReschedulePreviousBranch", fields: [tenantId, previousBranchId], references: [tenantId, id], onDelete: Restrict)
-  proposedBranch Branch      @relation("RescheduleProposedBranch", fields: [tenantId, proposedBranchId], references: [tenantId, id], onDelete: Restrict)
+  appointment    Appointment    @relation(fields: [tenantId, appointmentId], references: [tenantId, id], onDelete: Restrict)
+  previousBranch Branch         @relation("ReschedulePreviousBranch", fields: [tenantId, previousBranchId], references: [tenantId, id], onDelete: Restrict)
+  proposedBranch Branch         @relation("RescheduleProposedBranch", fields: [tenantId, proposedBranchId], references: [tenantId, id], onDelete: Restrict)
+  previousDoctor DoctorProfile? @relation("ReschedulePreviousDoctor", fields: [tenantId, previousDoctorProfileId], references: [tenantId, id], onDelete: Restrict)
+  proposedDoctor DoctorProfile? @relation("RescheduleProposedDoctor", fields: [tenantId, proposedDoctorProfileId], references: [tenantId, id], onDelete: Restrict)
 
   @@index([tenantId, appointmentId, createdAt])
   @@index([tenantId, status, expiresAt])
@@ -1594,9 +1682,24 @@ model SchedulingSettings {
   reschedulePolicy             DoctorSelfService @default(APPROVAL) @map("reschedule_policy")
   maxReschedulesPerAppointment Int               @default(3) @map("max_reschedules_per_appointment")
   patientCancelCutoffMinutes   Int               @default(60) @map("patient_cancel_cutoff_minutes")
+  requireCancelReason          Boolean           @default(false) @map("require_cancel_reason")
   requireApprovalForStaff      Boolean           @default(true) @map("require_approval_for_staff")
   requireApprovalForExternal   Boolean           @default(true) @map("require_approval_for_external")
-  appointmentTypes             Json              @default("[]") @map("appointment_types")
+  waitlistOfferExpiryMinutes   Int               @default(15) @map("waitlist_offer_expiry_minutes")
+  walkInDailyCapacityPerDoctor Int               @default(20) @map("walk_in_daily_capacity_per_doctor")
+  earlyCheckInMinutes          Int               @default(30) @map("early_check_in_minutes")
+  lateGraceMinutes             Int               @default(15) @map("late_grace_minutes")
+  selfCheckInEnabled           Boolean           @default(false) @map("self_check_in_enabled")
+  noShowGraceMinutes           Int               @default(15) @map("no_show_grace_minutes")
+  autoNotifyWaitlist                 Boolean           @default(true) @map("auto_notify_waitlist")
+  queuePriorityFirst                 Boolean           @default(true) @map("queue_priority_first")
+  feedbackEnabled                    Boolean           @default(true) @map("feedback_enabled")
+  feedbackDelayMinutes               Int               @default(30) @map("feedback_delay_minutes")
+  feedbackReminderDelayHours         Int               @default(24) @map("feedback_reminder_delay_hours")
+  feedbackMaxReminders               Int               @default(1) @map("feedback_max_reminders")
+  alternativeSearchDays              Int               @default(7) @map("alternative_search_days")
+  substitutionRequirePatientApproval Boolean           @default(true) @map("substitution_require_patient_approval")
+  appointmentTypes                   Json              @default("[]") @map("appointment_types")
   updatedAt                    DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   clinic Clinic @relation(fields: [tenantId], references: [id], onDelete: Restrict)
@@ -1623,7 +1726,9 @@ enum NotificationDeliveryStatus {
   SENT
   DELIVERED
   READ
+  RETRYING
   FAILED
+  EXHAUSTED
   SKIPPED
   SUPPRESSED
   CANCELLED
@@ -1786,7 +1891,7 @@ model NotificationDelivery {
   providerName      String?                    @map("provider_name") @db.VarChar(40)
   providerMessageId String?                    @map("provider_message_id") @db.VarChar(160)
   attemptCount      Int                        @default(0) @map("attempt_count")
-  maxAttempts       Int                        @default(5) @map("max_attempts")
+  maxAttempts       Int                        @default(4) @map("max_attempts")
   lockedAt          DateTime?                  @map("locked_at") @db.Timestamptz(3)
   nextRetryAt       DateTime?                  @map("next_retry_at") @db.Timestamptz(3)
   scheduledFor      DateTime                   @default(now()) @map("scheduled_for") @db.Timestamptz(3)
@@ -1794,25 +1899,79 @@ model NotificationDelivery {
   sentAt            DateTime?                  @map("sent_at") @db.Timestamptz(3)
   deliveredAt       DateTime?                  @map("delivered_at") @db.Timestamptz(3)
   readAt            DateTime?                  @map("read_at") @db.Timestamptz(3)
+  failureCategory   String?                    @map("failure_category") @db.VarChar(24)
   failureCode       String?                    @map("failure_code") @db.VarChar(80)
   failureReason     String?                    @map("failure_reason") @db.VarChar(500)
+  lastErrorAt       DateTime?                  @map("last_error_at") @db.Timestamptz(3)
+  deadLetteredAt    DateTime?                  @map("dead_lettered_at") @db.Timestamptz(3)
   idempotencyKey    String                     @map("idempotency_key") @db.VarChar(180)
   metadata          Json                       @default("{}")
   createdAt         DateTime                   @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime                   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  clinic      Clinic                @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  appointment Appointment?          @relation(fields: [tenantId, appointmentId], references: [tenantId, id], onDelete: SetNull)
-  rule        NotificationRule?     @relation(fields: [tenantId, ruleId], references: [tenantId, id], onDelete: SetNull)
-  template    NotificationTemplate? @relation(fields: [tenantId, templateId], references: [tenantId, id], onDelete: SetNull)
+  clinic      Clinic                   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  appointment Appointment?             @relation(fields: [tenantId, appointmentId], references: [tenantId, id], onDelete: SetNull)
+  rule        NotificationRule?        @relation(fields: [tenantId, ruleId], references: [tenantId, id], onDelete: SetNull)
+  template    NotificationTemplate?    @relation(fields: [tenantId, templateId], references: [tenantId, id], onDelete: SetNull)
+  attempts    MessageDeliveryAttempt[]
+  escalations MessageEscalation[]
 
+  @@unique([tenantId, id])
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status, scheduledFor])
   @@index([tenantId, channel, status])
+  @@index([tenantId, failureCategory, status])
+  @@index([tenantId, deadLetteredAt])
   @@index([tenantId, providerMessageId])
   @@index([tenantId, appointmentId])
   @@index([tenantId, createdAt(sort: Desc)])
   @@map("notification_deliveries")
+}
+
+/// Per-attempt history backing retry inspection and dead-letter diagnostics.
+model MessageDeliveryAttempt {
+  id                String   @id @default(uuid(7)) @db.Uuid
+  tenantId          String   @map("tenant_id") @db.Uuid
+  deliveryId        String   @map("delivery_id") @db.Uuid
+  attemptNumber     Int      @map("attempt_number")
+  status            String   @db.VarChar(24)
+  providerName      String?  @map("provider_name") @db.VarChar(40)
+  providerMessageId String?  @map("provider_message_id") @db.VarChar(160)
+  failureCategory   String?  @map("failure_category") @db.VarChar(24)
+  failureCode       String?  @map("failure_code") @db.VarChar(80)
+  failureReason     String?  @map("failure_reason") @db.VarChar(500)
+  attemptedAt       DateTime @default(now()) @map("attempted_at") @db.Timestamptz(3)
+
+  delivery NotificationDelivery @relation(fields: [tenantId, deliveryId], references: [tenantId, id], onDelete: Cascade)
+
+  @@index([tenantId, deliveryId, attemptNumber])
+  @@map("message_delivery_attempts")
+}
+
+/// Critical delivery failure escalation alerts for authorized clinic staff.
+model MessageEscalation {
+  id                   String    @id @default(uuid(7)) @db.Uuid
+  tenantId             String    @map("tenant_id") @db.Uuid
+  deliveryId           String    @map("delivery_id") @db.Uuid
+  appointmentId        String?   @map("appointment_id") @db.Uuid
+  patientId            String?   @map("patient_id") @db.Uuid
+  eventType            String    @map("event_type") @db.VarChar(80)
+  failureCategory      String    @map("failure_category") @db.VarChar(24)
+  failureCode          String?   @map("failure_code") @db.VarChar(80)
+  failureReason        String?   @map("failure_reason") @db.VarChar(500)
+  attempts             Int       @default(0)
+  status               String    @default("OPEN") @db.VarChar(24)
+  internalNote         String?   @map("internal_note") @db.VarChar(1000)
+  resolvedByMembershipId String? @map("resolved_by_membership_id") @db.Uuid
+  resolvedAt           DateTime? @map("resolved_at") @db.Timestamptz(3)
+  createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  delivery NotificationDelivery @relation(fields: [tenantId, deliveryId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, deliveryId])
+  @@index([tenantId, status, createdAt(sort: Desc)])
+  @@map("message_escalations")
 }
 
 /// Scheduled appointment reminders (24h, 2h, custom) cancelled on reschedule/cancel/expiry.
@@ -1904,4 +2063,389 @@ model NotificationSuppression {
   @@unique([tenantId, channel, addressIndex])
   @@index([tenantId, channel])
   @@map("notification_suppressions")
+}
+
+// ---------------------------------------------------------------------------
+// Phase B: Waiting List, Walk-ins, Patient Check-in, Daily Queue, No-show Review
+// ---------------------------------------------------------------------------
+
+enum WaitlistStatus {
+  WAITING
+  PAUSED
+  SLOT_AVAILABLE
+  OFFER_SENT
+  ACCEPTED
+  DECLINED
+  OFFER_EXPIRED
+  FULFILLED
+  CANCELLED
+  EXPIRED
+  REMOVED
+}
+
+enum WaitlistOfferStatus {
+  OFFER_SENT
+  ACCEPTED
+  DECLINED
+  OFFER_EXPIRED
+  CANCELLED
+}
+
+enum QueuePriority {
+  NORMAL
+  PRIORITY
+  EMERGENCY
+}
+
+enum QueueStatus {
+  SCHEDULED
+  CHECKED_IN
+  WAITING
+  CALLED
+  IN_CONSULTATION
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+}
+
+enum CheckInMethod {
+  RECEPTION
+  WHATSAPP
+  QR_CODE
+  SELF_LINK
+}
+
+enum NoShowReviewStatus {
+  ELIGIBLE_FOR_REVIEW
+  PENDING_REVIEW
+  CONFIRMED_NO_SHOW
+  EXCUSED_ABSENCE
+  LATE_ARRIVAL
+  CANCELLED_BEFORE_DEADLINE
+}
+
+enum NoShowReason {
+  DID_NOT_ARRIVE
+  UNREACHABLE
+  ARRIVED_LATE
+  OTHER
+}
+
+model WaitingListEntry {
+  id                  String         @id @default(uuid(7)) @db.Uuid
+  tenantId            String         @map("tenant_id") @db.Uuid
+  branchId            String         @map("branch_id") @db.Uuid
+  doctorProfileId     String?        @map("doctor_profile_id") @db.Uuid
+  patientId           String         @map("patient_id") @db.Uuid
+  specialty           String?        @db.VarChar(120)
+  preferredDate       DateTime       @map("preferred_date") @db.Date
+  preferredTimeWindow String         @default("ANY") @map("preferred_time_window") @db.VarChar(24)
+  preferredLanguage   String         @default("en") @map("preferred_language") @db.VarChar(5)
+  status              WaitlistStatus @default(WAITING)
+  priority               QueuePriority  @default(NORMAL)
+  allowAlternativeDoctor Boolean        @default(false) @map("allow_alternative_doctor")
+  allowAlternativeBranch Boolean        @default(false) @map("allow_alternative_branch")
+  matchingTier           String?        @map("matching_tier") @db.VarChar(32)
+  source                 String         @default("STAFF") @db.VarChar(24)
+  notes               String?        @db.VarChar(500)
+  expiresAt           DateTime       @map("expires_at") @db.Timestamptz(3)
+  fulfilledApptId     String?        @map("fulfilled_appt_id") @db.Uuid
+  createdBy           String?        @map("created_by") @db.Uuid
+  createdAt           DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  branch        Branch             @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  doctorProfile DoctorProfile?     @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Restrict)
+  patient       Patient            @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: Restrict)
+  offers        WaitingListOffer[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, branchId, preferredDate, status])
+  @@index([tenantId, doctorProfileId, preferredDate, status])
+  @@index([tenantId, patientId, status])
+  @@index([tenantId, status, priority, createdAt])
+  @@map("waiting_list_entries")
+}
+
+model WaitingListOffer {
+  id                 String              @id @default(uuid(7)) @db.Uuid
+  tenantId           String              @map("tenant_id") @db.Uuid
+  waitingListEntryId String              @map("waiting_list_entry_id") @db.Uuid
+  branchId           String              @map("branch_id") @db.Uuid
+  doctorProfileId    String              @map("doctor_profile_id") @db.Uuid
+  slotStartsAt       DateTime            @map("slot_starts_at") @db.Timestamptz(3)
+  slotEndsAt         DateTime            @map("slot_ends_at") @db.Timestamptz(3)
+  holdId             String?             @map("hold_id") @db.Uuid
+  appointmentId      String?             @map("appointment_id") @db.Uuid
+  status             WaitlistOfferStatus @default(OFFER_SENT)
+  idempotencyKey     String              @map("idempotency_key") @db.VarChar(180)
+  offeredAt          DateTime            @default(now()) @map("offered_at") @db.Timestamptz(3)
+  expiresAt          DateTime            @map("expires_at") @db.Timestamptz(3)
+  respondedAt        DateTime?           @map("responded_at") @db.Timestamptz(3)
+  createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime            @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  entry       WaitingListEntry @relation(fields: [tenantId, waitingListEntryId], references: [tenantId, id], onDelete: Cascade)
+  appointment Appointment?     @relation(fields: [tenantId, appointmentId], references: [tenantId, id], onDelete: SetNull)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, waitingListEntryId, offeredAt(sort: Desc)])
+  @@index([tenantId, status, expiresAt])
+  @@index([tenantId, doctorProfileId, slotStartsAt, status])
+  @@map("waiting_list_offers")
+}
+
+model PatientCheckIn {
+  id                  String        @id @default(uuid(7)) @db.Uuid
+  tenantId            String        @map("tenant_id") @db.Uuid
+  appointmentId       String        @unique @map("appointment_id") @db.Uuid
+  patientId           String        @map("patient_id") @db.Uuid
+  branchId            String        @map("branch_id") @db.Uuid
+  method              CheckInMethod @default(RECEPTION)
+  checkedInAt         DateTime      @default(now()) @map("checked_in_at") @db.Timestamptz(3)
+  checkedInBy         String?       @map("checked_in_by") @db.Uuid
+  checkedOutAt        DateTime?     @map("checked_out_at") @db.Timestamptz(3)
+  checkedOutBy        String?       @map("checked_out_by") @db.Uuid
+  isLate              Boolean       @default(false) @map("is_late")
+  isEarly             Boolean       @default(false) @map("is_early")
+  previousQueueStatus String?       @map("previous_queue_status") @db.VarChar(24)
+  notes               String?       @db.VarChar(240)
+  createdAt           DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  appointment Appointment @relation(fields: [tenantId, appointmentId], references: [tenantId, id], onDelete: Cascade)
+  patient     Patient     @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: Restrict)
+  branch      Branch      @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, appointmentId])
+  @@index([tenantId, branchId, checkedInAt(sort: Desc)])
+  @@map("patient_check_ins")
+}
+
+model QueueSequence {
+  tenantId        String @map("tenant_id") @db.Uuid
+  branchId        String @map("branch_id") @db.Uuid
+  doctorProfileId String @map("doctor_profile_id") @db.Uuid
+  dateKey         String @map("date_key") @db.Char(8)
+  lastValue       Int    @default(0) @map("last_value")
+
+  branch        Branch        @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Cascade)
+  doctorProfile DoctorProfile @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Cascade)
+
+  @@id([tenantId, branchId, doctorProfileId, dateKey])
+  @@map("queue_sequences")
+}
+
+model QueueEntry {
+  id                    String        @id @default(uuid(7)) @db.Uuid
+  tenantId              String        @map("tenant_id") @db.Uuid
+  branchId              String        @map("branch_id") @db.Uuid
+  doctorProfileId       String        @map("doctor_profile_id") @db.Uuid
+  appointmentId         String        @unique @map("appointment_id") @db.Uuid
+  patientId             String        @map("patient_id") @db.Uuid
+  dateKey               String        @map("date_key") @db.Char(8)
+  queueNumber           Int           @map("queue_number")
+  priority              QueuePriority @default(NORMAL)
+  priorityReason        String?       @map("priority_reason") @db.VarChar(240)
+  status                QueueStatus   @default(WAITING)
+  arrivalAt             DateTime      @default(now()) @map("arrival_at") @db.Timestamptz(3)
+  calledAt              DateTime?     @map("called_at") @db.Timestamptz(3)
+  calledBy              String?       @map("called_by") @db.Uuid
+  consultationStartedAt DateTime?     @map("consultation_started_at") @db.Timestamptz(3)
+  completedAt           DateTime?     @map("completed_at") @db.Timestamptz(3)
+  version               Int           @default(1)
+  createdAt             DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  branch        Branch        @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  doctorProfile DoctorProfile @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Restrict)
+  appointment   Appointment   @relation(fields: [tenantId, appointmentId], references: [tenantId, id], onDelete: Cascade)
+  patient       Patient       @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, appointmentId])
+  @@unique([tenantId, branchId, doctorProfileId, dateKey, queueNumber])
+  @@index([tenantId, branchId, dateKey, status])
+  @@index([tenantId, doctorProfileId, dateKey, status, priority, arrivalAt])
+  @@map("queue_entries")
+}
+
+model NoShowReview {
+  id                  String             @id @default(uuid(7)) @db.Uuid
+  tenantId            String             @map("tenant_id") @db.Uuid
+  appointmentId       String             @unique @map("appointment_id") @db.Uuid
+  status              NoShowReviewStatus @default(ELIGIBLE_FOR_REVIEW)
+  reason              NoShowReason?
+  notes               String?            @db.VarChar(500)
+  eligibleAt          DateTime           @map("eligible_at") @db.Timestamptz(3)
+  gracePeriodMinutes  Int                @map("grace_period_minutes")
+  reviewedBy          String?            @map("reviewed_by") @db.Uuid
+  reviewedAt          DateTime?          @map("reviewed_at") @db.Timestamptz(3)
+  followUpSentAt      DateTime?          @map("follow_up_sent_at") @db.Timestamptz(3)
+  createdAt           DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  appointment Appointment @relation(fields: [tenantId, appointmentId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, appointmentId])
+  @@index([tenantId, status, eligibleAt])
+  @@map("no_show_reviews")
+}
+
+// ---------------------------------------------------------------------------
+// Phase C: Doctor Substitution, Alternatives Preferences, Feedback & Rebooking
+// ---------------------------------------------------------------------------
+
+enum SubstitutionStatus {
+  PENDING_PATIENT_APPROVAL
+  ACCEPTED
+  REJECTED
+  EXPIRED
+  CANCELLED
+  AUTO_APPLIED
+}
+
+enum FeedbackStatus {
+  SCHEDULED
+  SENT
+  REMINDED
+  SUBMITTED
+  EXPIRED
+  SKIPPED
+}
+
+enum FeedbackSentiment {
+  EXCELLENT
+  GOOD
+  AVERAGE
+  POOR
+  VERY_POOR
+}
+
+enum FeedbackFollowUpStatus {
+  NONE
+  OPEN
+  REVIEWED
+  RESOLVED
+}
+
+model DoctorSubstitutionRequest {
+  id                 String             @id @default(uuid(7)) @db.Uuid
+  tenantId           String             @map("tenant_id") @db.Uuid
+  appointmentId      String             @map("appointment_id") @db.Uuid
+  patientId          String             @map("patient_id") @db.Uuid
+  branchId           String             @map("branch_id") @db.Uuid
+  originalDoctorId   String             @map("original_doctor_id") @db.Uuid
+  proposedDoctorId   String             @map("proposed_doctor_id") @db.Uuid
+  originalStartsAt   DateTime           @map("original_starts_at") @db.Timestamptz(3)
+  originalEndsAt     DateTime           @map("original_ends_at") @db.Timestamptz(3)
+  proposedStartsAt   DateTime           @map("proposed_starts_at") @db.Timestamptz(3)
+  proposedEndsAt     DateTime           @map("proposed_ends_at") @db.Timestamptz(3)
+  status             SubstitutionStatus @default(PENDING_PATIENT_APPROVAL)
+  reason             String             @db.VarChar(240)
+  notes              String?            @db.VarChar(500)
+  requiresApproval   Boolean            @default(true) @map("requires_approval")
+  expiresAt          DateTime           @map("expires_at") @db.Timestamptz(3)
+  patientRespondedAt DateTime?          @map("patient_responded_at") @db.Timestamptz(3)
+  createdBy          String?            @map("created_by") @db.Uuid
+  createdAt          DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  appointment    Appointment   @relation(fields: [tenantId, appointmentId], references: [tenantId, id], onDelete: Cascade)
+  patient        Patient       @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: Restrict)
+  branch         Branch        @relation("SubBranch", fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  originalDoctor DoctorProfile @relation("SubOriginalDoctor", fields: [tenantId, originalDoctorId], references: [tenantId, id], onDelete: Restrict)
+  proposedDoctor DoctorProfile @relation("SubProposedDoctor", fields: [tenantId, proposedDoctorId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, appointmentId, status])
+  @@index([tenantId, originalDoctorId, status])
+  @@index([tenantId, status, expiresAt])
+  @@map("doctor_substitution_requests")
+}
+
+model PatientFeedback {
+  id              String                 @id @default(uuid(7)) @db.Uuid
+  tenantId        String                 @map("tenant_id") @db.Uuid
+  appointmentId   String                 @unique @map("appointment_id") @db.Uuid
+  patientId       String                 @map("patient_id") @db.Uuid
+  branchId        String                 @map("branch_id") @db.Uuid
+  doctorProfileId String                 @map("doctor_profile_id") @db.Uuid
+  status          FeedbackStatus         @default(SCHEDULED)
+  tokenHash       String                 @map("token_hash") @db.Char(64)
+  overallRating   Int?                   @map("overall_rating") @db.SmallInt
+  sentiment       FeedbackSentiment?
+  bookingRating   Int?                   @map("booking_rating") @db.SmallInt
+  receptionRating Int?                   @map("reception_rating") @db.SmallInt
+  waitTimeRating  Int?                   @map("wait_time_rating") @db.SmallInt
+  doctorRating    Int?                   @map("doctor_rating") @db.SmallInt
+  comment         String?                @db.VarChar(1000)
+  followUpStatus  FeedbackFollowUpStatus @default(NONE) @map("follow_up_status")
+  internalNote    String?                @map("internal_note") @db.VarChar(1000)
+  scheduledFor    DateTime               @map("scheduled_for") @db.Timestamptz(3)
+  sentAt          DateTime?              @map("sent_at") @db.Timestamptz(3)
+  remindedAt      DateTime?              @map("reminded_at") @db.Timestamptz(3)
+  reminderCount   Int                    @default(0) @map("reminder_count")
+  submittedAt     DateTime?              @map("submitted_at") @db.Timestamptz(3)
+  expiresAt       DateTime               @map("expires_at") @db.Timestamptz(3)
+  reviewedBy      String?                @map("reviewed_by") @db.Uuid
+  reviewedAt      DateTime?              @map("reviewed_at") @db.Timestamptz(3)
+  createdAt       DateTime               @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime               @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  appointment Appointment @relation(fields: [tenantId, appointmentId], references: [tenantId, id], onDelete: Cascade)
+  patient     Patient     @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, appointmentId])
+  @@index([tenantId, status, scheduledFor])
+  @@index([tenantId, followUpStatus, createdAt(sort: Desc)])
+  @@index([tenantId, branchId, doctorProfileId, submittedAt])
+  @@map("patient_feedback")
+}
+
+model PatientAppointmentPreference {
+  id                     String   @id @default(uuid(7)) @db.Uuid
+  tenantId               String   @map("tenant_id") @db.Uuid
+  patientId              String   @unique @map("patient_id") @db.Uuid
+  preferredTimeWindow    String?  @map("preferred_time_window") @db.VarChar(24)
+  preferredDoctorId      String?  @map("preferred_doctor_id") @db.Uuid
+  preferredBranchId      String?  @map("preferred_branch_id") @db.Uuid
+  preferredWeekdays      Int[]    @default([]) @map("preferred_weekdays")
+  allowAlternativeDoctor Boolean  @default(false) @map("allow_alternative_doctor")
+  allowAlternativeBranch Boolean  @default(false) @map("allow_alternative_branch")
+  updatedAt              DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  patient Patient @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, patientId])
+  @@map("patient_appointment_preferences")
+}
+
+model RebookingEvent {
+  id                  String   @id @default(uuid(7)) @db.Uuid
+  tenantId            String   @map("tenant_id") @db.Uuid
+  sourceAppointmentId String   @map("source_appointment_id") @db.Uuid
+  newAppointmentId    String   @map("new_appointment_id") @db.Uuid
+  patientId           String   @map("patient_id") @db.Uuid
+  branchId            String   @map("branch_id") @db.Uuid
+  doctorProfileId     String   @map("doctor_profile_id") @db.Uuid
+  channel             String   @default("DASHBOARD") @db.VarChar(24)
+  createdBy           String?  @map("created_by") @db.Uuid
+  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  sourceAppointment Appointment   @relation("RebookSourceAppt", fields: [tenantId, sourceAppointmentId], references: [tenantId, id], onDelete: Cascade)
+  newAppointment    Appointment   @relation("RebookNewAppt", fields: [tenantId, newAppointmentId], references: [tenantId, id], onDelete: Cascade)
+  patient           Patient       @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: Restrict)
+  branch            Branch        @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  doctorProfile     DoctorProfile @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, patientId, createdAt(sort: Desc)])
+  @@index([tenantId, sourceAppointmentId])
+  @@map("rebooking_events")
 }

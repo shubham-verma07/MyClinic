@@ -34,6 +34,29 @@ export interface OpenWaQrResponse {
 export interface OpenWaSendMessageResponse {
   messageId: string;
   timestamp: number;
+  deliveredAs?: 'interactive_buttons' | 'interactive_list';
+  verificationStatus?: 'handset_verified' | 'experimental_unverified';
+}
+
+export interface OpenWaCapabilitiesResponse {
+  provider: string;
+  forkVersion?: string;
+  protocol?: string;
+  baileysVersion?: string;
+  capabilities: {
+    text: boolean;
+    media: boolean;
+    replyButtons: boolean;
+    interactiveLists: boolean;
+    interactiveResponses?: boolean;
+    protocolSerializedButtons?: boolean;
+    protocolSerializedLists?: boolean;
+  };
+  verification?: {
+    replyButtons?: string;
+    interactiveLists?: string;
+    interactiveResponses?: string;
+  };
 }
 
 export interface OpenWaWebhookResponse {
@@ -142,7 +165,70 @@ export class OpenWaClient {
   }
 
   /**
+   * Probes the custom OpenWA fork's runtime capability endpoint (`GET /api/capabilities`).
+   * Returns `null` on stock OpenWA v0.42.1 (HTTP 404) so callers explicitly fall back to text.
+   */
+  async getCapabilities(sessionId?: string): Promise<OpenWaCapabilitiesResponse | null> {
+    const path = sessionId
+      ? `/api/sessions/${encodeURIComponent(sessionId)}/capabilities`
+      : '/api/capabilities';
+    try {
+      return await this.request<OpenWaCapabilitiesResponse>('GET', path, undefined, 5_000);
+    } catch (err) {
+      if (err instanceof OpenWaApiError && err.statusCode === 404) {
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Dispatches native reply buttons on the custom OpenWA fork (`POST /messages/send-buttons`).
+   * Propagates HTTP 501 `UNSUPPORTED_CAPABILITY` untouched — never downgrades silently.
+   */
+  sendInteractiveButtons(
+    sessionId: string,
+    payload: {
+      chatId: string;
+      header?: { type: 'text'; text: string };
+      body: string;
+      footer?: string;
+      buttons: Array<{ id: string; title: string }>;
+    },
+  ): Promise<OpenWaSendMessageResponse> {
+    return this.request<OpenWaSendMessageResponse>(
+      'POST',
+      `/api/sessions/${encodeURIComponent(sessionId)}/messages/send-buttons`,
+      payload,
+    );
+  }
+
+  /**
+   * Dispatches a native interactive single-select list on the custom OpenWA fork (`POST /messages/send-list`).
+   * Propagates HTTP 501 `UNSUPPORTED_CAPABILITY` untouched — never downgrades silently.
+   */
+  sendInteractiveList(
+    sessionId: string,
+    payload: {
+      chatId: string;
+      header?: { type: 'text'; text: string };
+      body: string;
+      footer?: string;
+      buttonText: string;
+      sections: Array<{ title: string; rows: Array<{ id: string; title: string; description?: string }> }>;
+    },
+  ): Promise<OpenWaSendMessageResponse> {
+    return this.request<OpenWaSendMessageResponse>(
+      'POST',
+      `/api/sessions/${encodeURIComponent(sessionId)}/messages/send-list`,
+      payload,
+    );
+  }
+
+  /**
    * Sends a native WhatsApp single/multi-choice poll via OpenWA v0.42.1 (`POST /messages/send-poll`).
+   * RESERVED STRICTLY for explicitly requested non-booking polls. Appointment booking, language
+   * selection, menus, rescheduling, and cancellation must NEVER call this method.
    * Enforces OpenWA DTO limits: title <= 255 chars, 2..12 options, each option <= 100 chars.
    */
   sendPoll(

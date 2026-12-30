@@ -23,9 +23,23 @@ beforeAll(async () => {
         to?: string;
         type?: string;
         text?: { body?: string };
+        interactive?: {
+          type?: string;
+          body?: { text?: string };
+          action?: {
+            buttons?: { reply?: { id?: string; title?: string } }[];
+            sections?: { rows?: { id?: string; title?: string; description?: string }[] }[];
+          };
+        };
       };
       if (body.type === 'text' && body.to && body.text?.body) {
         sentTexts.push({ to: body.to, body: body.text.body });
+      } else if (body.type === 'interactive' && body.to && body.interactive?.body?.text) {
+        const optionLines = [
+          ...(body.interactive.action?.buttons?.map((b) => b.reply?.title ?? '') ?? []),
+          ...(body.interactive.action?.sections?.flatMap((s) => s.rows?.map((r) => `${r.title ?? ''} ${r.description ?? ''}`.trim()) ?? []) ?? []),
+        ].filter(Boolean);
+        sentTexts.push({ to: body.to, body: [body.interactive.body.text, ...optionLines].join('\n') });
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ messages: [{ id: `wamid.mock.${randomUUID()}` }] }));
@@ -268,17 +282,12 @@ describe('WhatsApp Business Cloud API integration', () => {
     reply = await waitForReply(++replies);
     expect(reply.body).toContain('Book Appointment');
 
-    // 2. Select Book Appointment (1) -> auto-selects single branch, lists doctors
+    // 2. Select Book Appointment (1) -> auto-selects single branch & single doctor -> lists available dates
     expect((await sendInboundText(patientPhone, '1')).status).toBe(200);
     reply = await waitForReply(++replies);
-    expect(reply.body).toContain('Dr. Kavita Mehta');
+    expect(reply.body).toContain('Available dates for Dr. Kavita Mehta');
 
-    // 3. Select doctor (1) -> lists available dates
-    expect((await sendInboundText(patientPhone, '1')).status).toBe(200);
-    reply = await waitForReply(++replies);
-    expect(reply.body).toContain('Available dates');
-
-    // 4. Select date (1) -> lists available slots
+    // 3. Select date (1) -> lists available slots
     expect((await sendInboundText(patientPhone, '1')).status).toBe(200);
     reply = await waitForReply(++replies);
     expect(reply.body).toContain('Available times');
@@ -292,12 +301,12 @@ describe('WhatsApp Business Cloud API integration', () => {
     expect((await sendInboundText(patientPhone, 'Aarav Sharma')).status).toBe(200);
     reply = await waitForReply(++replies);
     expect(reply.body).toContain('Aarav Sharma');
-    expect(reply.body).toContain('CONFIRM');
+    expect(reply.body).toContain('Confirm');
 
     // 7. Confirm -> creates PENDING_APPROVAL appointment and sends acknowledgement
     expect((await sendInboundText(patientPhone, 'CONFIRM')).status).toBe(200);
     reply = await waitForReply(++replies);
-    expect(reply.body).toContain('pending doctor approval');
+    expect(reply.body).toContain('awaiting clinic approval');
 
     const { rows: [appt] } = await h.owner.query(
       `SELECT id, appointment_number, status, source, doctor_profile_id, branch_id, patient_id, starts_at

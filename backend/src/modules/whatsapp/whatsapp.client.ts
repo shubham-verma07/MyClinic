@@ -65,6 +65,80 @@ export class WhatsappClient {
     });
   }
 
+  /** Sends native Meta WhatsApp Business Cloud API interactive reply buttons (max 3 buttons, 20-char titles). */
+  async sendInteractiveButtons(params: {
+    apiVersion: string;
+    phoneNumberId: string;
+    accessToken: string;
+    to: string;
+    header?: string;
+    body: string;
+    footer?: string;
+    buttons: { id: string; title: string }[];
+  }): Promise<WhatsappSendResult> {
+    const cleanButtons = params.buttons.slice(0, 3).map((b) => ({
+      type: 'reply' as const,
+      reply: {
+        id: b.id.slice(0, 256),
+        title: b.title.replace(/\s+/g, ' ').trim().slice(0, 20),
+      },
+    }));
+    if (cleanButtons.length === 0) {
+      throw new WhatsappApiError(400, 'INVALID_BUTTONS', 'Interactive reply buttons require at least 1 button.');
+    }
+    return this.postMessage(params.apiVersion, params.phoneNumberId, params.accessToken, {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: params.to.replace(/^\+/, ''),
+      type: 'interactive',
+      interactive: {
+        type: 'button',
+        ...(params.header?.trim() ? { header: { type: 'text', text: params.header.trim().slice(0, 60) } } : {}),
+        body: { text: params.body.trim().slice(0, 1024) },
+        ...(params.footer?.trim() ? { footer: { text: params.footer.trim().slice(0, 60) } } : {}),
+        action: { buttons: cleanButtons },
+      },
+    });
+  }
+
+  /** Sends native Meta WhatsApp Business Cloud API interactive list message (max 10 rows). */
+  async sendInteractiveList(params: {
+    apiVersion: string;
+    phoneNumberId: string;
+    accessToken: string;
+    to: string;
+    header?: string;
+    body: string;
+    footer?: string;
+    buttonLabel?: string;
+    options: { id: string; title: string; description?: string }[];
+  }): Promise<WhatsappSendResult> {
+    const cleanRows = params.options.slice(0, 10).map((o) => ({
+      id: o.id.slice(0, 200),
+      title: o.title.replace(/\s+/g, ' ').trim().slice(0, 24),
+      ...(o.description?.trim() ? { description: o.description.replace(/\s+/g, ' ').trim().slice(0, 72) } : {}),
+    }));
+    if (cleanRows.length === 0) {
+      throw new WhatsappApiError(400, 'INVALID_LIST', 'Interactive list messages require at least 1 row.');
+    }
+    return this.postMessage(params.apiVersion, params.phoneNumberId, params.accessToken, {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: params.to.replace(/^\+/, ''),
+      type: 'interactive',
+      interactive: {
+        type: 'list',
+        ...(params.header?.trim() ? { header: { type: 'text', text: params.header.trim().slice(0, 60) } } : {}),
+        body: { text: params.body.trim().slice(0, 1024) },
+        ...(params.footer?.trim() ? { footer: { text: params.footer.trim().slice(0, 60) } } : {}),
+        action: {
+          button: (params.buttonLabel?.trim() || 'Options').slice(0, 20),
+          sections: [{ title: 'Options', rows: cleanRows }],
+        },
+      },
+    });
+  }
+
   private async postMessage(
     apiVersion: string,
     phoneNumberId: string,

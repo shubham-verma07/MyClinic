@@ -15,7 +15,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { StatusIndicator } from '@/components/ui/status-indicator'
 import { Textarea } from '@/components/ui/textarea'
 import { api, query } from '@/lib/api'
+import { APPOINTMENT_STATUS_LABELS, APPOINTMENT_STATUS_TONES } from '@/lib/appointments'
 import { formatDateTime } from '@/lib/format'
+import { DELIVERY_STATUS_LABELS, DELIVERY_STATUS_TONES, formatEventLabel, type NotificationDeliveryStatus } from '@/lib/notifications'
 import { messageBubble, TIMING } from '@/lib/motion'
 import { queryClient, useClinic } from '@/lib/session'
 import type {
@@ -24,16 +26,22 @@ import type {
 } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
-const STATUS_OPTIONS = {
+const STATUS_OPTIONS: Record<WhatsappConversationStatus, string> = {
   OPEN: 'Open',
+  PENDING: 'Pending',
   HANDED_OVER: 'Handed over',
+  RESOLVED: 'Resolved',
   CLOSED: 'Closed',
+  EXPIRED: 'Expired',
 }
 
 const STATUS_TONES: Record<WhatsappConversationStatus, 'good' | 'waiting' | 'off'> = {
   OPEN: 'good',
+  PENDING: 'waiting',
   HANDED_OVER: 'waiting',
+  RESOLVED: 'off',
   CLOSED: 'off',
+  EXPIRED: 'off',
 }
 
 const MSG_STATUS_META: Record<WhatsappMessageStatus, { label: string; icon: typeof Check; cls: string }> = {
@@ -58,6 +66,8 @@ export function WhatsappInboxPage() {
   const [statusFilter, setStatusFilter] = useState('')
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [assignedToMe, setAssignedToMe] = useState(false)
+  const [unassignedOnly, setUnassignedOnly] = useState(false)
+  const [waitingOnly, setWaitingOnly] = useState(false)
   const [page, setPage] = useState(1)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [mobileShowThread, setMobileShowThread] = useState(false)
@@ -77,7 +87,7 @@ export function WhatsappInboxPage() {
   })
 
   const conversations = useQuery({
-    queryKey: ['clinic', clinicId, 'whatsapp', 'conversations', search, statusFilter, unreadOnly, assignedToMe, page],
+    queryKey: ['clinic', clinicId, 'whatsapp', 'conversations', search, statusFilter, unreadOnly, assignedToMe, unassignedOnly, waitingOnly, page],
     placeholderData: keepPreviousData,
     refetchInterval: 10_000,
     queryFn: () => api<Page<WhatsappConversationItem>>(
@@ -86,6 +96,8 @@ export function WhatsappInboxPage() {
         status: statusFilter || undefined,
         unreadOnly: unreadOnly ? 'true' : undefined,
         assignedToMe: assignedToMe ? 'true' : undefined,
+        unassignedOnly: unassignedOnly ? 'true' : undefined,
+        waitingOnly: waitingOnly ? 'true' : undefined,
         page,
         pageSize: 20,
       })}`,
@@ -147,9 +159,27 @@ export function WhatsappInboxPage() {
           size="sm"
           variant={assignedToMe ? 'default' : 'outline'}
           aria-pressed={assignedToMe}
-          onClick={() => { setAssignedToMe((v) => !v); setPage(1) }}
+          onClick={() => { setAssignedToMe((v) => !v); setUnassignedOnly(false); setPage(1) }}
         >
-          Assigned to me
+          My conversations
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant={unassignedOnly ? 'default' : 'outline'}
+          aria-pressed={unassignedOnly}
+          onClick={() => { setUnassignedOnly((v) => !v); setAssignedToMe(false); setPage(1) }}
+        >
+          Unassigned
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant={waitingOnly ? 'default' : 'outline'}
+          aria-pressed={waitingOnly}
+          onClick={() => { setWaitingOnly((v) => !v); setPage(1) }}
+        >
+          Waiting response
         </Button>
       </div>
 
@@ -213,10 +243,14 @@ export function WhatsappInboxPage() {
                             <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5 text-[11px] text-muted-foreground">
                               <span className="inline-flex items-center gap-1 font-mono tabular-nums">
                                 {c.phoneLast4 ? `••••${c.phoneLast4}` : '—'}
-                                <span className="font-sans">· {c.automationPaused ? 'Manual' : 'Bot'}</span>
+                                <span className="font-sans">· {c.ownerType === 'HUMAN' || c.automationPaused ? 'Human' : 'Bot'}</span>
+                                {c.resumable && <span className="font-sans text-primary">· Resume</span>}
                               </span>
                               <StatusBadge tone={STATUS_TONES[c.status]}>{STATUS_OPTIONS[c.status]}</StatusBadge>
                             </div>
+                            {c.assignedName && (
+                              <span className="text-[11px] text-muted-foreground">Assigned: {c.assignedName}</span>
+                            )}
                           </div>
                         </button>
                       </li>
@@ -264,7 +298,9 @@ function ConversationThread({
   staff: AssignableStaff[]
   onBack: () => void
 }) {
+  const clinic = useClinic()
   const [replyText, setReplyText] = useState('')
+  const [noteText, setNoteText] = useState('')
   const thread = useQuery({
     queryKey: ['clinic', clinicId, 'whatsapp', 'conversation', conversationId],
     refetchInterval: 8_000,
@@ -293,6 +329,63 @@ function ConversationThread({
     onError: (err: Error) => toast.error(err.message),
   })
 
+  const takeover = useMutation({
+    mutationFn: (expectedVersion?: number) =>
+      api(`/integrations/whatsapp/conversations/${conversationId}/takeover`, {
+        method: 'POST',
+        clinicId,
+        body: expectedVersion ? { expectedVersion } : {},
+      }),
+    onSuccess: async () => {
+      toast.success('Conversation taken over. Bot replies are paused.')
+      await refresh()
+    },
+    onError: (err: Error) => toast.error(err.message),
+  })
+
+  const handback = useMutation({
+    mutationFn: (expectedVersion?: number) =>
+      api<{ resumable?: boolean }>(`/integrations/whatsapp/conversations/${conversationId}/handback`, {
+        method: 'POST',
+        clinicId,
+        body: expectedVersion ? { expectedVersion } : {},
+      }),
+    onSuccess: async (res) => {
+      toast.success(res.resumable ? 'Returned to bot. Saved workflow can resume.' : 'Returned to bot automation.')
+      await refresh()
+    },
+    onError: (err: Error) => toast.error(err.message),
+  })
+
+  const assignStaff = useMutation({
+    mutationFn: ({ membershipId, expectedVersion }: { membershipId: string | null; expectedVersion?: number }) =>
+      api(`/integrations/whatsapp/conversations/${conversationId}/assign`, {
+        method: 'POST',
+        clinicId,
+        body: { assignedMembershipId: membershipId, ...(expectedVersion ? { expectedVersion } : {}) },
+      }),
+    onSuccess: async () => {
+      toast.success('Assignment updated.')
+      await refresh()
+    },
+    onError: (err: Error) => toast.error(err.message),
+  })
+
+  const addNote = useMutation({
+    mutationFn: () =>
+      api(`/integrations/whatsapp/conversations/${conversationId}/notes`, {
+        method: 'POST',
+        clinicId,
+        body: { note: noteText.trim() },
+      }),
+    onSuccess: async () => {
+      setNoteText('')
+      toast.success('Internal note added.')
+      await refresh()
+    },
+    onError: (err: Error) => toast.error(err.message),
+  })
+
   const sendReply = useMutation({
     mutationFn: () => api(`/integrations/whatsapp/conversations/${conversationId}/reply`, {
       method: 'POST',
@@ -309,8 +402,9 @@ function ConversationThread({
 
   return (
     <Loaded query={thread}>
-      {({ conversation: c, messages }) => {
+      {({ conversation: c, messages, ownershipHistory = [] }) => {
         const displayName = c.patientName ?? `Unregistered ••••${c.phoneLast4 ?? '????'}`
+        const isHuman = c.ownerType === 'HUMAN' || c.automationPaused
         return (
           <div className="grid min-h-[30rem] grid-rows-[auto_1fr_auto]">
             {/* Thread header */}
@@ -341,19 +435,43 @@ function ConversationThread({
                     )}
                     {c.patientId && (
                       <StatusBadge tone={c.patientVerified ? 'good' : 'waiting'}>
-                        {c.patientVerified ? 'Verified' : 'Unverified'}
+                        <span title="Clinic staff identity verification on Patient 360 (separate from WhatsApp phone number)">
+                          {c.patientVerified ? 'Verified' : 'ID unverified'}
+                        </span>
                       </StatusBadge>
                     )}
                     <Chip tone="bg-secondary text-secondary-foreground">State: {c.state}</Chip>
+                    {c.workflowType && c.workflowType !== 'IDLE' && (
+                      <Chip tone="bg-muted text-muted-foreground">{c.workflowType.replaceAll('_', ' ')}</Chip>
+                    )}
+                    {c.resumable && <Chip tone="bg-ok text-ok-foreground">Resumable</Chip>}
+                    {c.patientRelationship && (
+                      <Chip tone="bg-muted text-muted-foreground">{c.patientRelationship}</Chip>
+                    )}
                   </div>
                   <p className="mt-0.5 text-xs text-muted-foreground">
                     <span className="font-mono tabular-nums">{c.phoneLast4 ? `••••${c.phoneLast4}` : '—'}</span>
-                    {c.suppressedReason && (
-                      <span className="ml-2 font-semibold text-destructive">Opted out ({c.suppressedReason})</span>
-                    )}
-                    {c.patientId && !c.hasMessageConsent && !c.suppressedReason && (
-                      <span className="ml-2">Automated reminders paused (no active message consent)</span>
-                    )}
+                    {c.suppressedReason || c.consentState === 'OPTED_OUT' ? (
+                      <span className="ml-2 font-semibold text-destructive">Opted out ({c.suppressedReason ?? 'STOP'})</span>
+                    ) : c.consentState === 'WITHDRAWN' ? (
+                      <span className="ml-2 font-semibold text-destructive">Message consent withdrawn</span>
+                    ) : c.consentState === 'PRIVACY_NOTICE_MISSING' ? (
+                      <span className="ml-2 font-medium text-pending-foreground">
+                        Automated updates &amp; reminders paused — clinic privacy notice not published
+                        {clinic.can('clinic:update') && (
+                          <>
+                            {' · '}
+                            <Link to={`/c/${clinicId}/settings/privacy`} className="underline underline-offset-2">
+                              Publish privacy notice
+                            </Link>
+                          </>
+                        )}
+                      </span>
+                    ) : c.patientId && !c.hasMessageConsent ? (
+                      <span className="ml-2">Automated updates &amp; reminders paused — awaiting message consent</span>
+                    ) : c.patientId && c.hasMessageConsent ? (
+                      <span className="ml-2 font-medium text-foreground/80">Message consent active</span>
+                    ) : null}
                   </p>
                 </div>
               </div>
@@ -361,7 +479,7 @@ function ConversationThread({
               <div className="flex flex-wrap items-center gap-2">
                 <Select
                   value={c.assignedMembershipId ?? 'UNASSIGNED'}
-                  onValueChange={(v) => update.mutate({ assignedMembershipId: v === 'UNASSIGNED' ? null : v })}
+                  onValueChange={(v) => assignStaff.mutate({ membershipId: v === 'UNASSIGNED' ? null : v, expectedVersion: c.version })}
                 >
                   <SelectTrigger className="h-9 w-44" aria-label="Assign conversation">
                     <UserCheck aria-hidden className="size-4 text-muted-foreground" />
@@ -377,34 +495,83 @@ function ConversationThread({
                 <Button
                   type="button"
                   size="sm"
-                  variant={c.automationPaused ? 'default' : 'outline'}
-                  disabled={update.isPending}
-                  onClick={() => update.mutate({
-                    automationPaused: !c.automationPaused,
-                    status: !c.automationPaused ? 'HANDED_OVER' : 'OPEN',
-                  })}
+                  variant={isHuman ? 'default' : 'outline'}
+                  disabled={takeover.isPending || handback.isPending}
+                  onClick={() => (isHuman ? handback.mutate(c.version) : takeover.mutate(c.version))}
                 >
-                  {c.automationPaused ? <Bot aria-hidden className="size-4" /> : <Hand aria-hidden className="size-4" />}
-                  {c.automationPaused ? 'Resume bot' : 'Take over'}
+                  {isHuman ? <Bot aria-hidden className="size-4" /> : <Hand aria-hidden className="size-4" />}
+                  {isHuman ? 'Return to Bot' : 'Take over'}
                 </Button>
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
                   disabled={update.isPending}
-                  onClick={() => update.mutate({ status: c.status === 'CLOSED' ? 'OPEN' : 'CLOSED' })}
+                  onClick={() => update.mutate({ status: c.status === 'PENDING' ? 'OPEN' : 'PENDING' })}
                 >
-                  {c.status === 'CLOSED' ? 'Reopen' : 'Close'}
+                  {c.status === 'PENDING' ? 'Mark open' : 'Pending'}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={update.isPending}
+                  onClick={() => update.mutate({ status: c.status === 'RESOLVED' || c.status === 'CLOSED' ? 'OPEN' : 'RESOLVED' })}
+                >
+                  {c.status === 'RESOLVED' || c.status === 'CLOSED' ? 'Reopen' : 'Resolve'}
                 </Button>
               </div>
             </div>
 
-            {/* Handover banner */}
+            {/* Latest appointment & handover banners */}
             <div className="flex flex-col bg-background/60">
-              {c.automationPaused && (
+              {c.latestAppointment && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card/90 px-5 py-2.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-muted-foreground">Latest appointment:</span>
+                    <Link
+                      to={`/c/${clinicId}/appointments/${c.latestAppointment.id}`}
+                      className="font-mono font-semibold text-primary underline-offset-2 hover:underline"
+                    >
+                      {c.latestAppointment.appointmentNumber}
+                    </Link>
+                    <StatusBadge tone={APPOINTMENT_STATUS_TONES[c.latestAppointment.status]}>
+                      {APPOINTMENT_STATUS_LABELS[c.latestAppointment.status]}
+                    </StatusBadge>
+                    <span className="text-muted-foreground tabular-nums">
+                      {formatDateTime(c.latestAppointment.startsAt, timeZone)} · {c.latestAppointment.doctorName} · {c.latestAppointment.branchName}
+                    </span>
+                  </div>
+                  {c.latestAppointment.lastNotificationStatus && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-muted-foreground">
+                        {formatEventLabel(c.latestAppointment.lastNotificationEvent ?? '')}:
+                      </span>
+                      <Chip tone={DELIVERY_STATUS_TONES[c.latestAppointment.lastNotificationStatus as NotificationDeliveryStatus] ?? 'bg-muted text-muted-foreground'}>
+                        {DELIVERY_STATUS_LABELS[c.latestAppointment.lastNotificationStatus as NotificationDeliveryStatus] ?? c.latestAppointment.lastNotificationStatus}
+                      </Chip>
+                      {c.latestAppointment.lastNotificationFailureCode === 'NO_PRIVACY_NOTICE' && (
+                        <span className="text-pending-foreground">(no privacy notice)</span>
+                      )}
+                      {c.latestAppointment.lastNotificationFailureCode === 'NO_MESSAGE_CONSENT' && (
+                        <span className="text-pending-foreground">(no consent)</span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+              {isHuman && (
                 <div className="flex items-center gap-2 border-b border-waiting/20 bg-pending/60 px-5 py-2 text-xs font-medium text-pending-foreground">
                   <Hand aria-hidden className="size-3.5 shrink-0" />
-                  <span>Manual handover active — automated booking replies are paused until resumed.</span>
+                  <span>Human takeover active — automated bot replies are suppressed until you click Return to Bot.</span>
+                </div>
+              )}
+              {((c.upcomingAppointments?.length ?? 0) > 0 || (c.previousAppointments?.length ?? 0) > 0 || c.selectedDoctorName || c.selectedBranchName) && (
+                <div className="flex flex-wrap items-center gap-3 border-b border-border bg-card/60 px-5 py-2 text-[11px] text-muted-foreground">
+                  {c.selectedBranchName && <span>Branch: <strong className="text-foreground">{c.selectedBranchName}</strong></span>}
+                  {c.selectedDoctorName && <span>Doctor: <strong className="text-foreground">{c.selectedDoctorName}</strong></span>}
+                  <span>Upcoming: <strong className="text-foreground tabular-nums">{c.upcomingAppointments?.length ?? 0}</strong></span>
+                  <span>Previous: <strong className="text-foreground tabular-nums">{c.previousAppointments?.length ?? 0}</strong></span>
                 </div>
               )}
 
@@ -497,6 +664,47 @@ function ConversationThread({
                 Delivery status updates reflect provider webhook receipts only.
               </p>
             </form>
+
+            {/* Internal staff notes & ownership history (never sent to patient) */}
+            <div className="grid gap-2 border-t border-border bg-muted/25 px-4 py-3">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  if (!noteText.trim() || addNote.isPending) return
+                  addNote.mutate()
+                }}
+                className="flex flex-wrap items-center gap-2"
+              >
+                <Textarea
+                  aria-label="Internal staff note"
+                  rows={1}
+                  maxLength={1000}
+                  value={noteText}
+                  onChange={(e) => setNoteText(e.target.value)}
+                  placeholder="Add an internal note (staff only — never sent on WhatsApp)…"
+                  className="min-h-9 min-w-0 flex-1 bg-background text-xs"
+                />
+                <Button type="submit" size="sm" variant="outline" disabled={!noteText.trim() || addNote.isPending}>
+                  Add note
+                </Button>
+              </form>
+              {ownershipHistory.length > 0 && (
+                <ul className="max-h-28 space-y-1 overflow-y-auto text-[11px] text-muted-foreground" aria-label="Ownership history">
+                  {ownershipHistory.slice(0, 8).map((h) => (
+                    <li key={h.id} className="flex flex-wrap items-baseline justify-between gap-2">
+                      <span>
+                        <strong className="text-foreground">{h.eventType}</strong>
+                        {' · '}
+                        {h.actorName ?? 'System'}
+                        {h.toName ? ` → ${h.toName}` : ''}
+                        {h.note ? `: ${h.note}` : h.reason ? ` (${h.reason})` : ''}
+                      </span>
+                      <span className="tabular-nums">{formatDateTime(h.createdAt, timeZone)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           </div>
         )
       }}

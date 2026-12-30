@@ -188,9 +188,10 @@ export function parseOpenWaWebhook(payload: unknown): ParsedProviderWebhook {
     }
     const rawType = typeof data.type === 'string' ? data.type.toLowerCase() : 'other';
     const rawBody = typeof data.body === 'string' ? data.body.trim().slice(0, 500) : null;
+    const selectedOptionId = extractOpenWaSelectedOptionId(data);
     const type: NormalizedInboundMessage['type'] = rawType === 'text' || rawType === 'chat'
-      ? 'text'
-      : rawType.includes('button') || rawType.includes('list') || rawType === 'interactive'
+      ? (selectedOptionId ? 'interactive' : 'text')
+      : rawType.includes('button') || rawType.includes('list') || rawType === 'interactive' || selectedOptionId
         ? 'interactive'
         : 'other';
 
@@ -201,7 +202,8 @@ export function parseOpenWaWebhook(payload: unknown): ParsedProviderWebhook {
       from,
       timestamp: data.timestamp !== undefined ? String(data.timestamp) : null,
       type,
-      text: rawBody || null,
+      text: rawBody || selectedOptionId || null,
+      ...(selectedOptionId ? { selectedOptionId } : {}),
     });
     return { deliveryId, idempotencyKey, messages, statuses, sessions };
   }
@@ -302,4 +304,45 @@ export function parseOpenWaWebhook(payload: unknown): ParsedProviderWebhook {
   }
 
   return { deliveryId, idempotencyKey, messages, statuses, sessions, pollVotes };
+}
+
+/**
+ * Extracts a stable machine-readable interactive button/list reply ID from OpenWA/Baileys payloads
+ * when present, without trusting translated display labels.
+ */
+function extractOpenWaSelectedOptionId(data: Record<string, unknown>): string | null {
+  const direct = data.selectedButtonId
+    ?? data.selectedRowId
+    ?? data.buttonId
+    ?? data.rowId
+    ?? (data.button && typeof data.button === 'object' ? (data.button as Record<string, unknown>).id : null)
+    ?? (data.listReply && typeof data.listReply === 'object' ? (data.listReply as Record<string, unknown>).rowId : null);
+  if (typeof direct === 'string' && direct.trim()) {
+    return direct.trim().slice(0, 200);
+  }
+  const interactive = data.interactive && typeof data.interactive === 'object'
+    ? (data.interactive as Record<string, unknown>)
+    : null;
+  if (interactive) {
+    const btn = interactive.button_reply as { id?: unknown } | undefined;
+    const row = interactive.list_reply as { id?: unknown } | undefined;
+    const nested = btn?.id ?? row?.id;
+    if (typeof nested === 'string' && nested.trim()) {
+      return nested.trim().slice(0, 200);
+    }
+  }
+  const nativeFlow = data.nativeFlowResponseMessage && typeof data.nativeFlowResponseMessage === 'object'
+    ? (data.nativeFlowResponseMessage as Record<string, unknown>)
+    : null;
+  if (nativeFlow && typeof nativeFlow.paramsJson === 'string') {
+    try {
+      const parsed = JSON.parse(nativeFlow.paramsJson) as { id?: unknown };
+      if (typeof parsed.id === 'string' && parsed.id.trim()) {
+        return parsed.id.trim().slice(0, 200);
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }

@@ -89,9 +89,13 @@ beforeAll(async () => {
     const { rows: [wa] } = await owner.query(`SELECT id FROM whatsapp_accounts WHERE tenant_id = $1`, [t]);
     await q(`INSERT INTO whatsapp_messages (id, tenant_id, account_id, patient_id, direction, message_type, status)
              VALUES ($1, $2, $3, $4, 'OUTBOUND', 'TEMPLATE', 'SENT')`, [randomUUID(), t, wa.id, f.patient]);
+    const convId = randomUUID();
     await q(`INSERT INTO whatsapp_conversations (id, tenant_id, account_id, patient_id, phone_index, phone_last4, state, data, expires_at)
              VALUES ($1, $2, $3, $4, $5, '1234', 'IDLE', '{}'::jsonb, now() + interval '15 minutes')`,
-      [randomUUID(), t, wa.id, f.patient, 'b'.repeat(64)]);
+      [convId, t, wa.id, f.patient, 'b'.repeat(64)]);
+    await q(`INSERT INTO conversation_ownership_history (id, tenant_id, conversation_id, event_type, to_owner_type, reason)
+             VALUES ($1, $2, $3, 'TAKEOVER', 'HUMAN', 'rls seed')`,
+      [randomUUID(), t, convId]);
     await q(`INSERT INTO google_calendar_accounts (id, tenant_id, doctor_profile_id, google_email, calendar_id) VALUES ($1, $2, $3, 'g', 'c') RETURNING id`, [randomUUID(), t, f.doctor]);
     const { rows: [gc] } = await owner.query(`SELECT id FROM google_calendar_accounts WHERE tenant_id = $1`, [t]);
     const extEventId = randomUUID();
@@ -126,9 +130,47 @@ beforeAll(async () => {
       [tplId, t]);
     await q(`INSERT INTO notification_rules (id, tenant_id, code, name, event_type) VALUES ($1, $2, 'rls_rule', 'RLS Rule', 'appointment.confirmed')`,
       [ruleId, t]);
+    const deliveryId = randomUUID();
     await q(`INSERT INTO notification_deliveries (id, tenant_id, appointment_id, rule_id, template_id, channel, event_type, recipient_type, idempotency_key)
              VALUES ($1, $2, $3, $4, $5, 'EMAIL', 'appointment.confirmed', 'PATIENT', $6)`,
-      [randomUUID(), t, f.appointment, ruleId, tplId, `del-${t}`]);
+      [deliveryId, t, f.appointment, ruleId, tplId, `del-${t}`]);
+    await q(`INSERT INTO message_delivery_attempts (id, tenant_id, delivery_id, attempt_number, status, provider_name)
+             VALUES ($1, $2, $3, 1, 'FAILED', 'smtp')`,
+      [randomUUID(), t, deliveryId]);
+    await q(`INSERT INTO message_escalations (id, tenant_id, delivery_id, appointment_id, patient_id, event_type, failure_category, failure_reason, attempts, status)
+             VALUES ($1, $2, $3, $4, $5, 'appointment.confirmed', 'TEMPORARY', 'rls seed', 4, 'OPEN')`,
+      [randomUUID(), t, deliveryId, f.appointment, f.patient]);
+    const wlEntryId = randomUUID();
+    await q(`INSERT INTO waiting_list_entries (id, tenant_id, branch_id, doctor_profile_id, patient_id, preferred_date, expires_at)
+             VALUES ($1, $2, $3, $4, $5, '2027-01-05', now() + interval '7 days')`,
+      [wlEntryId, t, f.branch, f.doctor, f.patient]);
+    await q(`INSERT INTO waiting_list_offers (id, tenant_id, waiting_list_entry_id, branch_id, doctor_profile_id, slot_starts_at, slot_ends_at, idempotency_key, expires_at)
+             VALUES ($1, $2, $3, $4, $5, now() + interval '1 day', now() + interval '1 day 30 minutes', $6, now() + interval '15 minutes')`,
+      [randomUUID(), t, wlEntryId, f.branch, f.doctor, `wl-rls-${t}`]);
+    await q(`INSERT INTO patient_check_ins (id, tenant_id, appointment_id, patient_id, branch_id)
+             VALUES ($1, $2, $3, $4, $5)`,
+      [randomUUID(), t, f.appointment, f.patient, f.branch]);
+    await q(`INSERT INTO queue_sequences (tenant_id, branch_id, doctor_profile_id, date_key, last_value)
+             VALUES ($1, $2, $3, '20270105', 1)`,
+      [t, f.branch, f.doctor]);
+    await q(`INSERT INTO queue_entries (id, tenant_id, branch_id, doctor_profile_id, appointment_id, patient_id, date_key, queue_number)
+             VALUES ($1, $2, $3, $4, $5, $6, '20270105', 1)`,
+      [randomUUID(), t, f.branch, f.doctor, f.appointment, f.patient]);
+    await q(`INSERT INTO no_show_reviews (id, tenant_id, appointment_id, eligible_at, grace_period_minutes)
+             VALUES ($1, $2, $3, now(), 15)`,
+      [randomUUID(), t, f.appointment]);
+    await q(`INSERT INTO doctor_substitution_requests (id, tenant_id, appointment_id, patient_id, branch_id, original_doctor_id, proposed_doctor_id, original_starts_at, original_ends_at, proposed_starts_at, proposed_ends_at, reason, expires_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $6, now(), now() + interval '30 minutes', now(), now() + interval '30 minutes', 'rls seed', now() + interval '1 day')`,
+      [randomUUID(), t, f.appointment, f.patient, f.branch, f.doctor]);
+    await q(`INSERT INTO patient_feedback (id, tenant_id, appointment_id, patient_id, branch_id, doctor_profile_id, token_hash, scheduled_for, expires_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, now(), now() + interval '7 days')`,
+      [randomUUID(), t, f.appointment, f.patient, f.branch, f.doctor, 'd'.repeat(64)]);
+    await q(`INSERT INTO patient_appointment_preferences (id, tenant_id, patient_id)
+             VALUES ($1, $2, $3)`,
+      [randomUUID(), t, f.patient]);
+    await q(`INSERT INTO rebooking_events (id, tenant_id, source_appointment_id, new_appointment_id, patient_id, branch_id, doctor_profile_id)
+             VALUES ($1, $2, $3, $3, $4, $5, $6)`,
+      [randomUUID(), t, f.appointment, f.patient, f.branch, f.doctor]);
     await q(`INSERT INTO appointment_reminders (id, tenant_id, appointment_id, patient_id, doctor_profile_id, rule_id, kind, offset_minutes, scheduled_for, appointment_starts_at_snapshot, dedupe_key)
              VALUES ($1, $2, $3, $4, $5, $6, 'H24', 1440, now() + interval '1 day', now() + interval '2 days', $7)`,
       [randomUUID(), t, f.appointment, f.patient, f.doctor, ruleId, `rem-${t}`]);
@@ -212,11 +254,24 @@ describe('every table with a tenant_id', () => {
       'calendar_sync_logs',
       'whatsapp_messages',
       'whatsapp_conversations',
+      'conversation_ownership_history',
       'notifications',
       'notification_preferences',
       'notification_templates',
       'notification_rules',
       'notification_deliveries',
+      'message_delivery_attempts',
+      'message_escalations',
+      'waiting_list_entries',
+      'waiting_list_offers',
+      'patient_check_ins',
+      'queue_sequences',
+      'queue_entries',
+      'no_show_reviews',
+      'doctor_substitution_requests',
+      'patient_feedback',
+      'patient_appointment_preferences',
+      'rebooking_events',
       'appointment_reminders',
       'notification_provider_accounts',
       'notification_webhook_events',
@@ -393,9 +448,11 @@ describe('sensitive data', () => {
       'doctor_leaves', 'clinic_holidays', 'schedule_changes', 'appointment_holds', 'scheduling_settings',
       'appointment_sequences', 'appointment_status_logs', 'appointment_reschedule_requests', 'appointment_cancellations', 'idempotency_records',
       'google_calendar_selections', 'calendar_events', 'external_calendar_events', 'external_calendar_busy_periods',
-      'calendar_sync_states', 'calendar_watch_channels', 'calendar_sync_jobs', 'calendar_conflicts', 'calendar_sync_logs', 'whatsapp_messages', 'whatsapp_conversations',
+      'calendar_sync_states', 'calendar_watch_channels', 'calendar_sync_jobs', 'calendar_conflicts', 'calendar_sync_logs', 'whatsapp_messages', 'whatsapp_conversations', 'conversation_ownership_history',
       'notifications', 'notification_preferences', 'notification_templates', 'notification_rules',
-      'notification_deliveries', 'appointment_reminders', 'notification_provider_accounts', 'notification_webhook_events', 'notification_suppressions']) {
+      'notification_deliveries', 'message_delivery_attempts', 'message_escalations', 'appointment_reminders', 'notification_provider_accounts', 'notification_webhook_events', 'notification_suppressions',
+      'waiting_list_entries', 'waiting_list_offers', 'patient_check_ins', 'queue_sequences', 'queue_entries', 'no_show_reviews',
+      'doctor_substitution_requests', 'patient_feedback', 'patient_appointment_preferences', 'rebooking_events']) {
       expect((await as({ scope: 'platform' }, `SELECT 1 FROM ${table}`)).rowCount, table).toBe(0);
     }
   });

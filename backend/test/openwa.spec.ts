@@ -424,11 +424,8 @@ describe('OpenWA provider integration', () => {
     await sendInboundText(patientDigits, '1'); // select English
     expect((await waitForReply(++replies)).text).toContain('Book Appointment');
 
-    await sendInboundText(patientDigits, '1');
-    expect((await waitForReply(++replies)).text).toContain('Dr. Synthetic Rao');
-
-    await sendInboundText(patientDigits, '1');
-    expect((await waitForReply(++replies)).text).toContain('Available dates');
+    await sendInboundText(patientDigits, '1'); // 1 branch + 1 doctor -> skips straight to dates!
+    expect((await waitForReply(++replies)).text).toContain('Available dates for Dr. Synthetic Rao');
 
     await sendInboundText(patientDigits, '1');
     expect((await waitForReply(++replies)).text).toContain('Available times');
@@ -437,11 +434,11 @@ describe('OpenWA provider integration', () => {
     expect((await waitForReply(++replies)).text.toLowerCase()).toContain('full name');
 
     await sendInboundText(patientDigits, 'Synthetic Patient');
-    expect((await waitForReply(++replies)).text).toContain('CONFIRM');
+    expect((await waitForReply(++replies)).text).toContain('Confirm');
 
     await sendInboundText(patientDigits, 'CONFIRM');
     const finalReply = await waitForReply(++replies);
-    expect(finalReply.text).toContain('pending doctor approval');
+    expect(finalReply.text).toContain('awaiting clinic approval');
 
     const { rows: [appt] } = await h.owner.query(
       `SELECT id, appointment_number, status, doctor_profile_id, branch_id, patient_id, starts_at
@@ -564,8 +561,7 @@ describe('OpenWA provider integration', () => {
 
     await send('Hi');
     await send('1'); // language -> English
-    await send('1'); // book -> auto-selects branch -> lists doctors
-    await send('1'); // doctor
+    await send('1'); // book -> auto-selects single branch & single doctor -> dates
     await send('1'); // date
     await send('1'); // slot
     await send('Fresh Patient'); // name -> confirm prompt
@@ -573,8 +569,8 @@ describe('OpenWA provider integration', () => {
 
     expect(confirmReply).toBeTruthy();
     expect(confirmReply!.appointmentId).toBeTruthy();
-    expect(confirmReply!.reply).toContain('pending doctor approval');
-    expect(confirmReply!.reply).toContain('Automated WhatsApp reminders are paused');
+    expect(confirmReply!.reply).toContain('awaiting clinic approval');
+    expect(confirmReply!.reply).toContain('Automated approval updates and WhatsApp reminders are paused');
 
     const { rows: [consentCnt] } = await h.owner.query(
       'SELECT count(*)::int AS cnt FROM consent_records WHERE tenant_id = $1 AND patient_id = $2',

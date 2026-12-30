@@ -82,12 +82,24 @@ export class PatientSearchQuery {
   limit = 10;
 }
 
+export const FAMILY_RELATIONSHIPS = ['SELF', 'FATHER', 'MOTHER', 'SPOUSE', 'CHILD', 'OTHER'] as const;
+export type FamilyRelationship = (typeof FAMILY_RELATIONSHIPS)[number];
+
+const NullableFamilyRelationship = () =>
+  applyDecorators(
+    ApiPropertyOptional({ nullable: true, enum: FAMILY_RELATIONSHIPS }),
+    Transform(({ value }: { value: unknown }) => (value === '' ? null : value)),
+    ValidateIf(hasValue),
+    IsIn(FAMILY_RELATIONSHIPS),
+  );
+
 export class CreatePatientDto {
   @RequiredText(2, 160) fullName!: string;
   @NullablePhone() phone?: string | null;
   @NullableEmail() email?: string | null;
   @NullableDate() dateOfBirth?: string | null;
   @NullableGender() gender?: PatientGender | null;
+  @NullableFamilyRelationship() familyRelationship?: FamilyRelationship | null;
   @NullableText(255) addressLine?: string | null;
   @NullableText(100) city?: string | null;
   @NullableText(100) state?: string | null;
@@ -106,6 +118,7 @@ export class UpdatePatientDto {
   @NullableEmail() email?: string | null;
   @NullableDate() dateOfBirth?: string | null;
   @NullableGender() gender?: PatientGender | null;
+  @NullableFamilyRelationship() familyRelationship?: FamilyRelationship | null;
   @NullableText(255) addressLine?: string | null;
   @NullableText(100) city?: string | null;
   @NullableText(100) state?: string | null;

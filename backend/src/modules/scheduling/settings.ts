@@ -16,8 +16,23 @@ export interface SchedulingRules {
   reschedulePolicy: DoctorSelfService;
   maxReschedulesPerAppointment: number;
   patientCancelCutoffMinutes: number;
+  requireCancelReason: boolean;
   requireApprovalForStaff: boolean;
   requireApprovalForExternal: boolean;
+  waitlistOfferExpiryMinutes: number;
+  walkInDailyCapacityPerDoctor: number;
+  earlyCheckInMinutes: number;
+  lateGraceMinutes: number;
+  selfCheckInEnabled: boolean;
+  noShowGraceMinutes: number;
+  autoNotifyWaitlist: boolean;
+  queuePriorityFirst: boolean;
+  feedbackEnabled: boolean;
+  feedbackDelayMinutes: number;
+  feedbackReminderDelayHours: number;
+  feedbackMaxReminders: number;
+  alternativeSearchDays: number;
+  substitutionRequirePatientApproval: boolean;
   appointmentTypes: AppointmentTypeRule[];
 }
 
@@ -31,8 +46,23 @@ const DEFAULTS: SchedulingRules = {
   reschedulePolicy: 'APPROVAL',
   maxReschedulesPerAppointment: 3,
   patientCancelCutoffMinutes: 60,
+  requireCancelReason: false,
   requireApprovalForStaff: true,
   requireApprovalForExternal: true,
+  waitlistOfferExpiryMinutes: 15,
+  walkInDailyCapacityPerDoctor: 20,
+  earlyCheckInMinutes: 30,
+  lateGraceMinutes: 15,
+  selfCheckInEnabled: false,
+  noShowGraceMinutes: 15,
+  autoNotifyWaitlist: true,
+  queuePriorityFirst: true,
+  feedbackEnabled: true,
+  feedbackDelayMinutes: 30,
+  feedbackReminderDelayHours: 24,
+  feedbackMaxReminders: 1,
+  alternativeSearchDays: 7,
+  substitutionRequirePatientApproval: true,
   appointmentTypes: [],
 };
 
@@ -58,8 +88,23 @@ export async function settingsOf(tx: Tx, tenantId: string): Promise<SchedulingRu
       reschedulePolicy: true,
       maxReschedulesPerAppointment: true,
       patientCancelCutoffMinutes: true,
+      requireCancelReason: true,
       requireApprovalForStaff: true,
       requireApprovalForExternal: true,
+      waitlistOfferExpiryMinutes: true,
+      walkInDailyCapacityPerDoctor: true,
+      earlyCheckInMinutes: true,
+      lateGraceMinutes: true,
+      selfCheckInEnabled: true,
+      noShowGraceMinutes: true,
+      autoNotifyWaitlist: true,
+      queuePriorityFirst: true,
+      feedbackEnabled: true,
+      feedbackDelayMinutes: true,
+      feedbackReminderDelayHours: true,
+      feedbackMaxReminders: true,
+      alternativeSearchDays: true,
+      substitutionRequirePatientApproval: true,
       appointmentTypes: true,
     },
   });

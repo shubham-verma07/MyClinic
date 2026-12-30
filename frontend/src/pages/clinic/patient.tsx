@@ -331,8 +331,40 @@ export function PatientPage() {
                         {p.appointmentStats?.lastAppointmentAt ? formatDateTime(p.appointmentStats.lastAppointmentAt, clinic.timezone) : 'None yet'}
                       </dd>
                     </div>
+                    {p.familyRelationship && (
+                      <div className="flex justify-between gap-4 py-3">
+                        <dt className="text-muted-foreground">Relationship</dt>
+                        <dd className="font-medium capitalize">{p.familyRelationship.toLowerCase()}</dd>
+                      </div>
+                    )}
                   </dl>
                 </Section>
+                {(p.sharedPhonePatients?.length ?? 0) > 0 && (
+                  <Section title="Family members sharing this contact number">
+                    <ul className="divide-y">
+                      {p.sharedPhonePatients!.map((rel) => (
+                        <li key={rel.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Link to={`/c/${clinic.id}/patients/${rel.id}`} className="font-medium text-primary underline-offset-4 hover:underline">
+                              {rel.fullName}
+                            </Link>
+                            {rel.familyRelationship && (
+                              <span className="rounded bg-secondary px-1.5 py-0.5 text-xs capitalize text-secondary-foreground">
+                                {rel.familyRelationship.toLowerCase()}
+                              </span>
+                            )}
+                          </div>
+                          <StatusBadge tone={rel.isVerified ? 'good' : 'waiting'}>
+                            {rel.isVerified ? 'Verified' : 'ID unverified'}
+                          </StatusBadge>
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      Patients sharing a contact number are kept as separate records. Do not merge family members into one profile.
+                    </p>
+                  </Section>
+                )}
                 <div id="patient-consent" className="scroll-mt-20">
                   <Section
                     title="Privacy & consent records"

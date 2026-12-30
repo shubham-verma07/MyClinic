@@ -55,6 +55,7 @@ export const APPOINTMENT_SOURCE_LABELS: Record<AppointmentSource, string> = {
   INTERNAL_API: 'Internal API',
   WHATSAPP: 'WhatsApp',
   ONLINE: 'Online',
+  WALK_IN: 'Walk-in',
 }
 
 export interface ExpiryCountdown {
@@ -236,6 +237,7 @@ export async function invalidateAppointments(clinicId: string): Promise<void> {
     queryClient.invalidateQueries({ queryKey: ['clinic', clinicId, 'appointments'] }),
     queryClient.invalidateQueries({ queryKey: ['clinic', clinicId, 'calendar'] }),
     queryClient.invalidateQueries({ queryKey: ['clinic', clinicId, 'conflicts'] }),
+    queryClient.invalidateQueries({ queryKey: ['clinic', clinicId, 'whatsapp'] }),
   ])
 }
 

@@ -45,6 +45,19 @@ export async function currentConsents(tx: Tx, tenantId: string, patientId: strin
     }));
 }
 
+export type ConsentState =
+  | 'GRANTED'
+  | 'OPTED_OUT'
+  | 'WITHDRAWN'
+  | 'PRIVACY_NOTICE_MISSING'
+  | 'NOT_GRANTED';
+
+export interface ConsentStateResult {
+  state: ConsentState;
+  hasPublishedNotice: boolean;
+  suppressedReason: string | null;
+}
+
 export async function isConsented(tx: Tx, tenantId: string, patientId: string, purpose: ConsentPurpose): Promise<boolean> {
   const active = await tx.patient.findFirst({
     where: { tenantId, id: patientId, erasedAt: null },
@@ -59,4 +72,65 @@ export async function isConsented(tx: Tx, tenantId: string, patientId: string, p
   if (rows.length === 0) return false;
   rows.sort(compareConsentNewestFirst);
   return rows[0].action === ('GRANTED' satisfies ConsentAction);
+}
+
+/**
+ * Distinguishes explicit opt-out/withdrawal from missing consent or missing clinic privacy notice,
+ * without ever granting or bypassing consent.
+ */
+export async function getConsentState(
+  tx: Tx,
+  tenantId: string,
+  patientId: string | null,
+  purpose: ConsentPurpose,
+  opts?: { phoneIndex?: string },
+): Promise<ConsentStateResult> {
+  const [notice, suppressed] = await Promise.all([
+    tx.privacyNotice.findFirst({
+      where: { tenantId },
+      select: { id: true },
+    }),
+    opts?.phoneIndex
+      ? tx.notificationSuppression.findUnique({
+          where: { tenantId_channel_addressIndex: { tenantId, channel: 'WHATSAPP', addressIndex: opts.phoneIndex } },
+          select: { reason: true },
+        })
+      : Promise.resolve(null),
+  ]);
+  const hasPublishedNotice = Boolean(notice);
+  if (suppressed) {
+    return { state: 'OPTED_OUT', hasPublishedNotice, suppressedReason: suppressed.reason };
+  }
+  if (!patientId) {
+    return {
+      state: hasPublishedNotice ? 'NOT_GRANTED' : 'PRIVACY_NOTICE_MISSING',
+      hasPublishedNotice,
+      suppressedReason: null,
+    };
+  }
+  const active = await tx.patient.findFirst({
+    where: { tenantId, id: patientId, erasedAt: null },
+    select: { id: true },
+  });
+  if (!active) {
+    return { state: 'WITHDRAWN', hasPublishedNotice, suppressedReason: null };
+  }
+  const patientIds = await consentScopeIds(tx, tenantId, patientId);
+  const rows = await tx.consentRecord.findMany({
+    where: { tenantId, patientId: { in: patientIds }, purpose },
+    select: { id: true, action: true, createdAt: true },
+  });
+  if (rows.length === 0) {
+    return {
+      state: hasPublishedNotice ? 'NOT_GRANTED' : 'PRIVACY_NOTICE_MISSING',
+      hasPublishedNotice,
+      suppressedReason: null,
+    };
+  }
+  rows.sort(compareConsentNewestFirst);
+  return {
+    state: rows[0].action === ('GRANTED' satisfies ConsentAction) ? 'GRANTED' : 'WITHDRAWN',
+    hasPublishedNotice,
+    suppressedReason: null,
+  };
 }

@@ -8,11 +8,14 @@ import type { AppointmentStatus } from '../../generated/prisma/enums.js';
 import { AuditService } from '../audit/audit.service.js';
 import { GoogleCalendarQueueService } from '../google-calendar/google-calendar.queue.js';
 import { OutboxService } from '../notifications/outbox.service.js';
+import { scheduleFeedbackForCompletedAppointmentTx } from '../operations/feedback.service.js';
+import { matchWaitlistForReleasedSlotTx } from '../operations/waiting-list.service.js';
 import { AvailabilityService } from '../scheduling/availability.service.js';
 import { conflictOf, planDay } from '../scheduling/engine.js';
-import { loadRules, lockDoctor, timezoneOf } from '../scheduling/rules.js';
+import { loadRules, lockDoctor, OCCUPYING, timezoneOf } from '../scheduling/rules.js';
 import { settingsOf, type SchedulingRules } from '../scheduling/settings.js';
-import { localDay } from '../scheduling/time.js';
+import { addDays, localDay } from '../scheduling/time.js';
+import type { AppointmentEventType } from '../notifications/outbox.service.js';
 import {
   actorAccessOf, appointmentScopeWhere, assertBranchAllowed, canApprove, canManage, type AppointmentActorAccess,
 } from './appointment-visibility.js';
@@ -39,6 +42,42 @@ function assertTransition(from: AppointmentStatus, to: AppointmentStatus): void 
   if (!APPOINTMENT_TRANSITIONS[from].includes(to)) {
     throw AppError.conflict('INVALID_TRANSITION', `Cannot transition appointment from ${from} to ${to}.`);
   }
+}
+
+function localTimeKey(instant: Date, timezone: string): string {
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: timezone,
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(instant);
+}
+
+/**
+ * Classifies a reschedule update into the single most specific patient-facing event
+ * so one update emits ONE clear notification instead of spamming multiple messages.
+ */
+export function classifyRescheduleEvent(params: {
+  timezone: string;
+  previousBranchId: string;
+  newBranchId: string;
+  previousDoctorId: string;
+  newDoctorId: string;
+  previousStartsAt: Date;
+  newStartsAt: Date;
+}): AppointmentEventType {
+  const doctorChanged = params.previousDoctorId !== params.newDoctorId;
+  const branchChanged = params.previousBranchId !== params.newBranchId;
+  const dateChanged = localDay(params.previousStartsAt, params.timezone) !== localDay(params.newStartsAt, params.timezone);
+  const timeChanged = localTimeKey(params.previousStartsAt, params.timezone) !== localTimeKey(params.newStartsAt, params.timezone);
+  const flags = [doctorChanged, branchChanged, dateChanged, timeChanged].filter(Boolean).length;
+  if (flags === 1) {
+    if (doctorChanged) return 'appointment.doctor_changed';
+    if (branchChanged) return 'appointment.branch_changed';
+    if (dateChanged) return 'appointment.date_changed';
+    if (timeChanged) return 'appointment.time_changed';
+  }
+  return 'appointment.rescheduled';
 }
 
 @Injectable()
@@ -84,6 +123,11 @@ export class AppointmentsLifecycleService {
           return { statusCode: 409, body: { expired: true as const } };
         }
 
+        // Purge expired holds first so stale hold rows never cause false approval conflicts.
+        await tx.appointmentHold.deleteMany({
+          where: { tenantId: ctx.tenantId, doctorProfileId: row.doctorProfile.id, expiresAt: { lte: now } },
+        });
+
         const durationMinutes = Math.round((row.endsAt.getTime() - row.startsAt.getTime()) / 60_000);
         try {
           await this.availabilityService.assertFree(tx, ctx.tenantId, {
@@ -95,8 +139,11 @@ export class AppointmentsLifecycleService {
           });
         } catch (e) {
           if (e instanceof AppError && e.code === 'SLOT_TAKEN') {
-            const conflict = await this.describeSlotConflict(tx, ctx.tenantId, row);
-            throw AppError.conflict('SLOT_CONFLICT', conflict.message, { reason: conflict.reason });
+            const conflict = await this.describeSlotConflict(tx, ctx.tenantId, row, undefined, now);
+            throw AppError.conflict('SLOT_CONFLICT', conflict.message, {
+              reason: conflict.reason,
+              alternativeSlots: conflict.alternativeSlots,
+            });
           }
           throw e;
         }
@@ -344,7 +391,7 @@ export class AppointmentsLifecycleService {
     let dispatchJob: { syncJobId: string; doctorProfileId: string; appointmentId: string } | null = null;
     const result = await this.db.tenant(ctx, async (tx) => {
       const access = await actorAccessOf(tx, ctx);
-      const row = await this.lockAndRead(tx, ctx, access, id);
+      const row = await this.lockAndRead(tx, ctx, access, id, dto.doctorId);
       if (row.status !== 'PENDING_APPROVAL' && row.status !== 'CONFIRMED') {
         throw AppError.conflict('INVALID_TRANSITION', `Cannot reschedule an appointment in status ${row.status}.`);
       }
@@ -358,6 +405,26 @@ export class AppointmentsLifecycleService {
         dto.appointmentType,
       );
 
+      const isPrivileged = !dto.asPatient && (
+        access.roles.includes('CLINIC_ADMIN')
+        || (access.roles.includes('RECEPTIONIST') && access.approvesAppointments)
+      );
+      const targetDoctorId = dto.doctorId ?? row.doctorProfile.id;
+      let targetDoctorName = row.doctorProfile.membership.displayName;
+      if (targetDoctorId !== row.doctorProfile.id) {
+        if (!isPrivileged) {
+          throw AppError.forbidden('DOCTOR_CHANGE_FORBIDDEN', 'Only clinic admins or authorized receptionists can reassign the doctor.');
+        }
+        const targetDoctor = await tx.doctorProfile.findFirst({
+          where: { id: targetDoctorId, tenantId: ctx.tenantId, isActive: true, membership: { status: 'ACTIVE' } },
+          select: { id: true, membership: { select: { displayName: true } } },
+        });
+        if (!targetDoctor) {
+          throw AppError.notFound('Doctor');
+        }
+        targetDoctorName = targetDoctor.membership.displayName;
+      }
+
       if (row.rescheduleCount >= settings.maxReschedulesPerAppointment) {
         throw AppError.conflict(
           'MAX_RESCHEDULES_REACHED',
@@ -365,10 +432,6 @@ export class AppointmentsLifecycleService {
         );
       }
 
-      const isPrivileged = !dto.asPatient && (
-        access.roles.includes('CLINIC_ADMIN')
-        || (access.roles.includes('RECEPTIONIST') && access.approvesAppointments)
-      );
       if (!isPrivileged && settings.reschedulePolicy === 'NONE') {
         throw AppError.forbidden('RESCHEDULE_DISABLED', 'Rescheduling is disabled by clinic policy.');
       }
@@ -390,6 +453,7 @@ export class AppointmentsLifecycleService {
       if (!applyDirectly) {
         return this.createPendingReschedule(tx, ctx, cipher, access, row, settings, {
           branchId: dto.branchId,
+          doctorId: targetDoctorId,
           startsAt: new Date(dto.startsAt),
           durationMinutes,
           reason: dto.reason ?? null,
@@ -399,11 +463,11 @@ export class AppointmentsLifecycleService {
       }
 
       await tx.appointmentHold.deleteMany({
-        where: { tenantId: ctx.tenantId, doctorProfileId: row.doctorProfile.id, expiresAt: { lte: now } },
+        where: { tenantId: ctx.tenantId, doctorProfileId: targetDoctorId, expiresAt: { lte: now } },
       });
 
       const slot = await this.availabilityService.assertFree(tx, ctx.tenantId, {
-        doctorId: row.doctorProfile.id,
+        doctorId: targetDoctorId,
         branchId: dto.branchId,
         startsAt: new Date(dto.startsAt),
         durationMinutes,
@@ -414,7 +478,16 @@ export class AppointmentsLifecycleService {
       await tx.appointmentHold.deleteMany({
         where: { tenantId: ctx.tenantId, appointmentId: row.id },
       });
+      await tx.queueEntry.updateMany({
+        where: { tenantId: ctx.tenantId, appointmentId: row.id, status: { in: ['SCHEDULED', 'CHECKED_IN', 'WAITING', 'CALLED'] } },
+        data: { status: 'CANCELLED', version: { increment: 1 } },
+      });
+      await tx.noShowReview.updateMany({
+        where: { tenantId: ctx.tenantId, appointmentId: row.id, status: { in: ['ELIGIBLE_FOR_REVIEW', 'PENDING_REVIEW'] } },
+        data: { status: 'CANCELLED_BEFORE_DEADLINE', reviewedBy: ctx.membershipId, reviewedAt: now },
+      });
 
+      const timezone = await timezoneOf(tx, ctx.tenantId);
       const confirmsPending = row.status === 'PENDING_APPROVAL'
         && !dto.asPatient
         && canApprove(access, row.doctorProfile.membershipId);
@@ -431,9 +504,11 @@ export class AppointmentsLifecycleService {
           initiatedByRole,
           requestedBy: ctx.membershipId,
           previousBranchId: row.branch.id,
+          previousDoctorProfileId: row.doctorProfile.id,
           previousStartsAt: row.startsAt,
           previousEndsAt: row.endsAt,
           proposedBranchId: slot.branchId,
+          proposedDoctorProfileId: targetDoctorId,
           proposedStartsAt: slot.startsAt,
           proposedEndsAt: slot.endsAt,
           holdId: null,
@@ -451,6 +526,7 @@ export class AppointmentsLifecycleService {
           where: { id: row.id },
           data: {
             branchId: slot.branchId,
+            doctorProfileId: targetDoctorId,
             startsAt: slot.startsAt,
             endsAt: slot.endsAt,
             ...(dto.appointmentType !== undefined ? { appointmentType } : {}),
@@ -468,6 +544,15 @@ export class AppointmentsLifecycleService {
         })
         .catch(rethrowSlotError);
 
+      const changeEvent = classifyRescheduleEvent({
+        timezone,
+        previousBranchId: row.branch.id,
+        newBranchId: slot.branchId,
+        previousDoctorId: row.doctorProfile.id,
+        newDoctorId: targetDoctorId,
+        previousStartsAt: row.startsAt,
+        newStartsAt: slot.startsAt,
+      });
       const statusLog = await tx.appointmentStatusLog.create({
         data: {
           tenantId: ctx.tenantId,
@@ -480,12 +565,19 @@ export class AppointmentsLifecycleService {
           reason: dto.reason ?? null,
           metadata: {
             action: 'rescheduled',
+            changeEvent,
             rescheduleRequestId: rescheduleRequest.id,
             direct: true,
             previousBranchId: row.branch.id,
+            previousBranchName: row.branch.name,
+            previousDoctorProfileId: row.doctorProfile.id,
+            previousDoctorName: row.doctorProfile.membership.displayName,
             previousStartsAt: row.startsAt.toISOString(),
             previousEndsAt: row.endsAt.toISOString(),
             newBranchId: slot.branchId,
+            newBranchName: updated.branch.name,
+            newDoctorProfileId: targetDoctorId,
+            newDoctorName: targetDoctorName,
             newStartsAt: slot.startsAt.toISOString(),
             newEndsAt: slot.endsAt.toISOString(),
           },
@@ -495,7 +587,7 @@ export class AppointmentsLifecycleService {
         tenantId: ctx.tenantId,
         appointmentId: row.id,
         statusLogId: statusLog.id,
-        eventType: 'appointment.rescheduled',
+        eventType: changeEvent,
         metadata: {
           branchId: updated.branch.id,
           doctorProfileId: updated.doctorProfile.id,
@@ -503,6 +595,12 @@ export class AppointmentsLifecycleService {
           status: nextStatus,
           fromStatus: row.status,
           rescheduleRequestId: rescheduleRequest.id,
+          oldStartsAt: row.startsAt.toISOString(),
+          newStartsAt: slot.startsAt.toISOString(),
+          oldBranchName: row.branch.name,
+          newBranchName: updated.branch.name,
+          oldDoctorName: row.doctorProfile.membership.displayName,
+          newDoctorName: updated.doctorProfile.membership.displayName,
         },
       });
       if (nextStatus === 'CONFIRMED') {
@@ -517,6 +615,24 @@ export class AppointmentsLifecycleService {
         if (syncJobId) {
           dispatchJob = { syncJobId, doctorProfileId: updated.doctorProfile.id, appointmentId: row.id };
         }
+      }
+      // Offer the old released slot to eligible waiting-list entries when moved to a new slot.
+      if (row.startsAt.getTime() !== slot.startsAt.getTime() || row.doctorProfile.id !== updated.doctorProfile.id) {
+        await matchWaitlistForReleasedSlotTx(
+          tx,
+          this.availabilityService,
+          this.outbox,
+          this.audit,
+          {
+            tenantId: ctx.tenantId,
+            branchId: row.branch.id,
+            doctorProfileId: row.doctorProfile.id,
+            startsAt: row.startsAt,
+            endsAt: row.endsAt,
+            trigger: 'appointment_rescheduled',
+          },
+          now,
+        );
       }
       await this.audit.record(tx, ctx, {
         action: 'appointment.rescheduled',
@@ -565,6 +681,7 @@ export class AppointmentsLifecycleService {
 
       return this.createPendingReschedule(tx, ctx, cipher, access, row, settings, {
         branchId: dto.branchId,
+        doctorId: dto.doctorId ?? row.doctorProfile.id,
         startsAt: new Date(dto.startsAt),
         durationMinutes,
         reason: dto.reason ?? null,
@@ -686,10 +803,14 @@ export class AppointmentsLifecycleService {
             where: { tenantId: ctx.tenantId, doctorProfileId: row.doctorProfile.id, expiresAt: { lte: now } },
           });
 
+          const targetDoctorId = req.proposedDoctorProfileId ?? row.doctorProfile.id;
+          if (targetDoctorId !== row.doctorProfile.id) {
+            await lockDoctor(tx, ctx.tenantId, targetDoctorId);
+          }
           const durationMinutes = Math.round((req.proposedEndsAt.getTime() - req.proposedStartsAt.getTime()) / 60_000);
           try {
             await this.availabilityService.assertFree(tx, ctx.tenantId, {
-              doctorId: row.doctorProfile.id,
+              doctorId: targetDoctorId,
               branchId: req.proposedBranchId,
               startsAt: req.proposedStartsAt,
               durationMinutes,
@@ -724,6 +845,7 @@ export class AppointmentsLifecycleService {
               where: { id: row.id },
               data: {
                 branchId: req.proposedBranchId,
+                doctorProfileId: targetDoctorId,
                 startsAt: req.proposedStartsAt,
                 endsAt: req.proposedEndsAt,
                 status: 'CONFIRMED',
@@ -736,6 +858,16 @@ export class AppointmentsLifecycleService {
             })
             .catch(rethrowSlotError);
 
+          const timezone = await timezoneOf(tx, ctx.tenantId);
+          const changeEvent = classifyRescheduleEvent({
+            timezone,
+            previousBranchId: req.previousBranchId,
+            newBranchId: req.proposedBranchId,
+            previousDoctorId: req.previousDoctorProfileId ?? row.doctorProfile.id,
+            newDoctorId: targetDoctorId,
+            previousStartsAt: req.previousStartsAt,
+            newStartsAt: req.proposedStartsAt,
+          });
           const statusLog = await tx.appointmentStatusLog.create({
             data: {
               tenantId: ctx.tenantId,
@@ -745,13 +877,20 @@ export class AppointmentsLifecycleService {
               actorType: 'USER',
               actorId: ctx.userId,
               actorName: ctx.name,
-              reason: note,
+              reason: note ?? req.reason,
               metadata: {
+                changeEvent,
                 rescheduleRequestId: req.id,
                 previousBranchId: req.previousBranchId,
+                previousBranchName: row.branch.name,
+                previousDoctorProfileId: req.previousDoctorProfileId ?? row.doctorProfile.id,
+                previousDoctorName: row.doctorProfile.membership.displayName,
                 previousStartsAt: req.previousStartsAt.toISOString(),
                 previousEndsAt: req.previousEndsAt.toISOString(),
                 newBranchId: req.proposedBranchId,
+                newBranchName: updated.branch.name,
+                newDoctorProfileId: targetDoctorId,
+                newDoctorName: updated.doctorProfile.membership.displayName,
                 newStartsAt: req.proposedStartsAt.toISOString(),
                 newEndsAt: req.proposedEndsAt.toISOString(),
               },
@@ -761,7 +900,7 @@ export class AppointmentsLifecycleService {
             tenantId: ctx.tenantId,
             appointmentId: row.id,
             statusLogId: statusLog.id,
-            eventType: 'appointment.rescheduled',
+            eventType: changeEvent,
             metadata: {
               branchId: updated.branch.id,
               doctorProfileId: updated.doctorProfile.id,
@@ -769,6 +908,12 @@ export class AppointmentsLifecycleService {
               status: 'CONFIRMED',
               fromStatus: row.status,
               rescheduleRequestId: req.id,
+              oldStartsAt: req.previousStartsAt.toISOString(),
+              newStartsAt: req.proposedStartsAt.toISOString(),
+              oldBranchName: row.branch.name,
+              newBranchName: updated.branch.name,
+              oldDoctorName: row.doctorProfile.membership.displayName,
+              newDoctorName: updated.doctorProfile.membership.displayName,
             },
           });
           const syncJobId = await this.calendarQueue.enqueueInTx(tx, {
@@ -966,6 +1111,7 @@ export class AppointmentsLifecycleService {
                 id: updated.id,
                 appointmentNumber: updated.appointmentNumber,
                 status: updated.status,
+                statusLogId: statusLog.id,
                 startsAt: slot.startsAt,
                 endsAt: slot.endsAt,
                 doctorName: updated.doctorProfile.membership.displayName,
@@ -988,9 +1134,11 @@ export class AppointmentsLifecycleService {
               initiatedByRole: 'PATIENT',
               requestedBy: null,
               previousBranchId: row.branch.id,
+              previousDoctorProfileId: row.doctorProfile.id,
               previousStartsAt: row.startsAt,
               previousEndsAt: row.endsAt,
               proposedBranchId: slot.branchId,
+              proposedDoctorProfileId: row.doctorProfile.id,
               proposedStartsAt: slot.startsAt,
               proposedEndsAt: slot.endsAt,
               holdId: null,
@@ -1046,6 +1194,12 @@ export class AppointmentsLifecycleService {
               status: nextStatus,
               fromStatus: row.status,
               rescheduleRequestId: rescheduleRequest.id,
+              oldStartsAt: row.startsAt.toISOString(),
+              newStartsAt: slot.startsAt.toISOString(),
+              oldBranchName: row.branch.name,
+              newBranchName: updated.branch.name,
+              oldDoctorName: row.doctorProfile.membership.displayName,
+              newDoctorName: updated.doctorProfile.membership.displayName,
             },
           });
           if (nextStatus === 'CONFIRMED') {
@@ -1074,6 +1228,7 @@ export class AppointmentsLifecycleService {
               id: updated.id,
               appointmentNumber: updated.appointmentNumber,
               status: updated.status,
+              statusLogId: statusLog.id,
               startsAt: updated.startsAt,
               endsAt: updated.endsAt,
               doctorName: updated.doctorProfile.membership.displayName,
@@ -1223,6 +1378,7 @@ export class AppointmentsLifecycleService {
               id: updated.id,
               appointmentNumber: updated.appointmentNumber,
               status: updated.status,
+              statusLogId: statusLog.id,
               startsAt: updated.startsAt,
               doctorName: updated.doctorProfile.membership.displayName,
               branchName: updated.branch.name,
@@ -1261,6 +1417,14 @@ export class AppointmentsLifecycleService {
       const cancelledByRole = actorRoleOf(access, dto.asPatient);
       await tx.appointmentHold.deleteMany({
         where: { tenantId: ctx.tenantId, appointmentId: row.id },
+      });
+      await tx.queueEntry.updateMany({
+        where: { tenantId: ctx.tenantId, appointmentId: row.id, status: { in: ['SCHEDULED', 'CHECKED_IN', 'WAITING', 'CALLED'] } },
+        data: { status: 'CANCELLED', version: { increment: 1 } },
+      });
+      await tx.noShowReview.updateMany({
+        where: { tenantId: ctx.tenantId, appointmentId: row.id, status: { in: ['ELIGIBLE_FOR_REVIEW', 'PENDING_REVIEW'] } },
+        data: { status: 'CANCELLED_BEFORE_DEADLINE', reviewedBy: ctx.membershipId, reviewedAt: now },
       });
       await tx.appointmentRescheduleRequest.updateMany({
         where: { tenantId: ctx.tenantId, appointmentId: row.id, status: 'PENDING' },
@@ -1344,6 +1508,23 @@ export class AppointmentsLifecycleService {
         },
       });
 
+      // Automatically match the released slot against eligible waiting-list entries using AvailabilityService.
+      await matchWaitlistForReleasedSlotTx(
+        tx,
+        this.availabilityService,
+        this.outbox,
+        this.audit,
+        {
+          tenantId: ctx.tenantId,
+          branchId: updated.branch.id,
+          doctorProfileId: updated.doctorProfile.id,
+          startsAt: row.startsAt,
+          endsAt: row.endsAt,
+          trigger: 'appointment_cancelled',
+        },
+        now,
+      );
+
       return formatListRow(updated, cipher, access);
     });
     this.fireCalendarJob(ctx.tenantId, dispatchJob, 'EVENT_CANCEL');
@@ -1402,6 +1583,7 @@ export class AppointmentsLifecycleService {
     settings: SchedulingRules,
     input: {
       branchId: string;
+      doctorId?: string;
       startsAt: Date;
       durationMinutes: number | undefined;
       reason: string | null;
@@ -1412,13 +1594,14 @@ export class AppointmentsLifecycleService {
     assertTransition(row.status, 'RESCHEDULE_REQUESTED');
     const now = new Date();
     const expiresAt = new Date(now.getTime() + settings.approvalExpiryMinutes * 60_000);
+    const targetDoctorId = input.doctorId ?? row.doctorProfile.id;
 
     await tx.appointmentHold.deleteMany({
-      where: { tenantId: ctx.tenantId, doctorProfileId: row.doctorProfile.id, expiresAt: { lte: now } },
+      where: { tenantId: ctx.tenantId, doctorProfileId: targetDoctorId, expiresAt: { lte: now } },
     });
 
     const slot = await this.availabilityService.assertFree(tx, ctx.tenantId, {
-      doctorId: row.doctorProfile.id,
+      doctorId: targetDoctorId,
       branchId: input.branchId,
       startsAt: input.startsAt,
       durationMinutes: input.durationMinutes,
@@ -1429,7 +1612,7 @@ export class AppointmentsLifecycleService {
       .create({
         data: {
           tenantId: ctx.tenantId,
-          doctorProfileId: row.doctorProfile.id,
+          doctorProfileId: targetDoctorId,
           branchId: slot.branchId,
           appointmentId: row.id,
           kind: 'RESCHEDULE',
@@ -1450,9 +1633,11 @@ export class AppointmentsLifecycleService {
         initiatedByRole: input.initiatedByRole,
         requestedBy: ctx.membershipId,
         previousBranchId: row.branch.id,
+        previousDoctorProfileId: row.doctorProfile.id,
         previousStartsAt: row.startsAt,
         previousEndsAt: row.endsAt,
         proposedBranchId: slot.branchId,
+        proposedDoctorProfileId: targetDoctorId,
         proposedStartsAt: slot.startsAt,
         proposedEndsAt: slot.endsAt,
         holdId: hold.id,
@@ -1554,6 +1739,15 @@ export class AppointmentsLifecycleService {
         select: listSelect,
       });
 
+      await tx.appointmentReminder.updateMany({
+        where: { tenantId: ctx.tenantId, appointmentId: row.id, status: 'SCHEDULED' },
+        data: {
+          status: 'CANCELLED',
+          cancelledReason: outcome === 'COMPLETED' ? 'Appointment completed' : 'Appointment marked no-show',
+          processedAt: now,
+        },
+      });
+
       const statusLog = await tx.appointmentStatusLog.create({
         data: {
           tenantId: ctx.tenantId,
@@ -1567,6 +1761,9 @@ export class AppointmentsLifecycleService {
         },
       });
       const eventType = outcome === 'COMPLETED' ? 'appointment.completed' : 'appointment.no_show';
+      if (outcome === 'COMPLETED') {
+        await scheduleFeedbackForCompletedAppointmentTx(tx, ctx.tenantId, row.id, now);
+      }
       await this.outbox.enqueueAppointmentEvent(tx, {
         tenantId: ctx.tenantId,
         appointmentId: row.id,
@@ -1595,15 +1792,26 @@ export class AppointmentsLifecycleService {
     });
   }
 
-  /** Always lock doctor before locking the appointment row to keep lock ordering deadlock-free. */
-  private async lockAndRead(tx: Tx, ctx: ClinicContext, access: AppointmentActorAccess, id: string): Promise<ListRow> {
+  /** Always lock doctor(s) in sorted UUID order before locking the appointment row to keep lock ordering deadlock-free. */
+  private async lockAndRead(
+    tx: Tx,
+    ctx: ClinicContext,
+    access: AppointmentActorAccess,
+    id: string,
+    extraDoctorId?: string,
+  ): Promise<ListRow> {
     const initial = await tx.appointment.findFirst({
       where: { AND: [{ id, tenantId: ctx.tenantId }, appointmentScopeWhere(access)] },
       select: { id: true, doctorProfileId: true },
     });
     if (!initial) throw AppError.notFound('Appointment');
 
-    await lockDoctor(tx, ctx.tenantId, initial.doctorProfileId);
+    const doctorIds = extraDoctorId && extraDoctorId !== initial.doctorProfileId
+      ? [initial.doctorProfileId, extraDoctorId].sort()
+      : [initial.doctorProfileId];
+    for (const dId of doctorIds) {
+      await lockDoctor(tx, ctx.tenantId, dId);
+    }
 
     const [locked] = await tx.$queryRaw<{ id: string }[]>`
       SELECT id FROM appointments
@@ -1682,41 +1890,109 @@ export class AppointmentsLifecycleService {
     tenantId: string,
     row: ListRow,
     target?: { branchId: string; startsAt: Date; endsAt: Date },
-  ): Promise<{ reason: string; message: string }> {
+    now = new Date(),
+  ): Promise<{ reason: string; message: string; alternativeSlots: { branchId: string; startsAt: string; endsAt: string }[] }> {
     const startsAt = target?.startsAt ?? row.startsAt;
     const endsAt = target?.endsAt ?? row.endsAt;
     const branchId = target?.branchId ?? row.branch.id;
-    const day = localDay(startsAt, await timezoneOf(tx, tenantId));
+    const durationMinutes = Math.max(5, Math.round((endsAt.getTime() - startsAt.getTime()) / 60_000));
+    const timezone = await timezoneOf(tx, tenantId);
+    const day = localDay(startsAt, timezone);
+    const altFrom = localDay(now, timezone);
+    const altTo = addDays(altFrom, 6);
+    const altRes = await this.availabilityService
+      .find(tx, tenantId, row.doctorProfile.id, { from: altFrom, to: altTo, branchIds: [branchId], duration: durationMinutes })
+      .catch(() => null);
+    const alternativeSlots = (altRes?.days ?? [])
+      .flatMap((d) => d.slots)
+      .slice(0, 5)
+      .map((s) => ({
+        branchId: s.branchId,
+        startsAt: s.startsAt.toISOString(),
+        endsAt: s.endsAt.toISOString(),
+      }));
+
+    if (startsAt < now) {
+      return {
+        reason: 'PAST_START',
+        message: "Cannot approve: this appointment's start time has already passed. Suggest an alternative slot or reject the request.",
+        alternativeSlots,
+      };
+    }
+
     const rules = (
       await loadRules(tx, tenantId, [row.doctorProfile.id], day, day, { appointmentId: row.id })
     ).get(row.doctorProfile.id);
     const code = rules
       ? conflictOf(rules, planDay(rules, day), { start: startsAt, end: endsAt, branchId })
       : null;
+    if (code === 'INACTIVE') {
+      return { reason: code, message: 'Cannot approve: the doctor is no longer accepting appointments.', alternativeSlots };
+    }
+    if (code === 'LEAVE') {
+      return { reason: code, message: 'Cannot approve: the doctor is on approved leave during this slot.', alternativeSlots };
+    }
+    if (code === 'HOLIDAY') {
+      return { reason: code, message: 'Cannot approve: the clinic or branch is closed for a holiday on this date.', alternativeSlots };
+    }
+    if (code === 'OUTSIDE_HOURS') {
+      return { reason: code, message: "Cannot approve: this slot is no longer within the doctor's working hours.", alternativeSlots };
+    }
+
     const bufferMs = (rules?.bufferMinutes ?? 0) * 60_000;
-    const externalOverlap = !code && rules?.externalBusy?.some(
-      (b) => startsAt < b.end && b.start < new Date(endsAt.getTime() + bufferMs),
+    const bufferedEnd = new Date(endsAt.getTime() + bufferMs);
+    const externalOverlap = rules?.externalBusy?.some(
+      (b) => startsAt < b.end && b.start < bufferedEnd,
     );
     if (externalOverlap) {
       return {
         reason: 'EXTERNAL_BUSY',
         message: 'Cannot approve: this slot overlaps a busy event on the doctor Google Calendar.',
+        alternativeSlots,
       };
     }
-    switch (code) {
-      case 'INACTIVE':
-        return { reason: code, message: 'Cannot approve: the doctor is no longer accepting appointments.' };
-      case 'LEAVE':
-        return { reason: code, message: 'Cannot approve: the doctor is on approved leave during this slot.' };
-      case 'HOLIDAY':
-        return { reason: code, message: 'Cannot approve: the clinic or branch is closed for a holiday on this date.' };
-      case 'OUTSIDE_HOURS':
-        return { reason: code, message: "Cannot approve: this slot is no longer within the doctor's working hours." };
-      default:
-        return {
-          reason: 'CONFLICT',
-          message: 'Cannot approve: this slot conflicts with another appointment, hold, or schedule rule.',
-        };
+
+    const [overlappingAppt, overlappingHold] = await Promise.all([
+      tx.appointment.findFirst({
+        where: {
+          tenantId,
+          doctorProfileId: row.doctorProfile.id,
+          id: { not: row.id },
+          status: { in: OCCUPYING },
+          startsAt: { lt: bufferedEnd },
+          endsAt: { gt: new Date(startsAt.getTime() - bufferMs) },
+        },
+        select: { id: true, appointmentNumber: true },
+      }),
+      tx.appointmentHold.findFirst({
+        where: {
+          tenantId,
+          doctorProfileId: row.doctorProfile.id,
+          expiresAt: { gt: now },
+          startsAt: { lt: bufferedEnd },
+          endsAt: { gt: new Date(startsAt.getTime() - bufferMs) },
+        },
+        select: { id: true, kind: true },
+      }),
+    ]);
+    if (overlappingAppt) {
+      return {
+        reason: 'APPOINTMENT_OVERLAP',
+        message: `Cannot approve: this slot overlaps another active appointment (${overlappingAppt.appointmentNumber}).`,
+        alternativeSlots,
+      };
     }
+    if (overlappingHold) {
+      return {
+        reason: 'ACTIVE_HOLD',
+        message: 'Cannot approve: this slot is currently reserved by an active hold.',
+        alternativeSlots,
+      };
+    }
+    return {
+      reason: 'SCHEDULE_MISMATCH',
+      message: "Cannot approve: this slot no longer matches the doctor's slot interval or duration rules.",
+      alternativeSlots,
+    };
   }
 }

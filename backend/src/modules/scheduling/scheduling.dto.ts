@@ -191,10 +191,40 @@ export class SettingsDto {
   @IfPresent() @IsInt() @Min(0) @Max(20) maxReschedulesPerAppointment?: number;
   @ApiPropertyOptional({ minimum: 0, maximum: 10080, default: 60, description: 'Minutes before start after which patients cannot self-cancel' })
   @IfPresent() @IsInt() @Min(0) @Max(10080) patientCancelCutoffMinutes?: number;
+  @ApiPropertyOptional({ default: false, description: 'Whether patients must provide a reason when cancelling via self-service' })
+  @IfPresent() @IsBoolean() requireCancelReason?: boolean;
   @ApiPropertyOptional({ default: true, description: 'Whether staff-created appointments wait for approval' })
   @IfPresent() @IsBoolean() requireApprovalForStaff?: boolean;
   @ApiPropertyOptional({ default: true, description: 'Whether external bookings wait for approval' })
   @IfPresent() @IsBoolean() requireApprovalForExternal?: boolean;
+  @ApiPropertyOptional({ minimum: 5, maximum: 1440, default: 15, description: 'Minutes before a waitlist offer expires' })
+  @IfPresent() @IsInt() @Min(5) @Max(1440) waitlistOfferExpiryMinutes?: number;
+  @ApiPropertyOptional({ minimum: 1, maximum: 200, default: 20, description: 'Max walk-in appointments per doctor per day' })
+  @IfPresent() @IsInt() @Min(1) @Max(200) walkInDailyCapacityPerDoctor?: number;
+  @ApiPropertyOptional({ minimum: 0, maximum: 240, default: 30, description: 'Minutes before appointment start when check-in opens' })
+  @IfPresent() @IsInt() @Min(0) @Max(240) earlyCheckInMinutes?: number;
+  @ApiPropertyOptional({ minimum: 0, maximum: 180, default: 15, description: 'Late-arrival grace period in minutes' })
+  @IfPresent() @IsInt() @Min(0) @Max(180) lateGraceMinutes?: number;
+  @ApiPropertyOptional({ default: false, description: 'Enable verified WhatsApp/QR/link self check-in' })
+  @IfPresent() @IsBoolean() selfCheckInEnabled?: boolean;
+  @ApiPropertyOptional({ minimum: 5, maximum: 180, default: 15, description: 'Grace period before an appointment is eligible for no-show review' })
+  @IfPresent() @IsInt() @Min(5) @Max(180) noShowGraceMinutes?: number;
+  @ApiPropertyOptional({ default: true, description: 'Automatically match and offer released slots to eligible waitlist entries' })
+  @IfPresent() @IsBoolean() autoNotifyWaitlist?: boolean;
+  @ApiPropertyOptional({ default: true, description: 'Order waiting patients by priority level before arrival time' })
+  @IfPresent() @IsBoolean() queuePriorityFirst?: boolean;
+  @ApiPropertyOptional({ default: true, description: 'Enable automated post-appointment feedback requests' })
+  @IfPresent() @IsBoolean() feedbackEnabled?: boolean;
+  @ApiPropertyOptional({ minimum: 0, maximum: 1440, default: 30, description: 'Minutes after completion before feedback request is sent' })
+  @IfPresent() @IsInt() @Min(0) @Max(1440) feedbackDelayMinutes?: number;
+  @ApiPropertyOptional({ minimum: 1, maximum: 168, default: 24, description: 'Hours before sending one feedback reminder' })
+  @IfPresent() @IsInt() @Min(1) @Max(168) feedbackReminderDelayHours?: number;
+  @ApiPropertyOptional({ minimum: 0, maximum: 1, default: 1, description: 'Maximum reminders per feedback request (0 or 1)' })
+  @IfPresent() @IsInt() @Min(0) @Max(1) feedbackMaxReminders?: number;
+  @ApiPropertyOptional({ minimum: 1, maximum: 30, default: 7, description: 'Days ahead to search for smart alternative slots' })
+  @IfPresent() @IsInt() @Min(1) @Max(30) alternativeSearchDays?: number;
+  @ApiPropertyOptional({ default: true, description: 'Require patient acceptance before doctor substitution takes effect' })
+  @IfPresent() @IsBoolean() substitutionRequirePatientApproval?: boolean;
   @ApiPropertyOptional({ type: [AppointmentTypeDto], description: 'Configured appointment types and durations' })
   @IfPresent() @IsArray() @ArrayMaxSize(50)
   @ArrayUnique((t: unknown) => {

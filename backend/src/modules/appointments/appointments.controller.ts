@@ -7,8 +7,8 @@ import type { ClinicContext } from '../../common/access.js';
 import { AppointmentsLifecycleService } from './appointments-lifecycle.service.js';
 import {
   AppointmentAvailabilityQuery, AppointmentListQuery, AppointmentSummaryQuery, ApproveRescheduleDto,
-  CancelAppointmentDto, CreateAppointmentDto, CreateHoldDto, PendingApprovalQuery, RejectAppointmentDto,
-  RescheduleRequestDto, SuggestAlternativeDto,
+  CancelAppointmentDto, CreateAppointmentDto, CreateHoldDto, PendingApprovalQuery, ReassignAppointmentPatientDto,
+  RejectAppointmentDto, RescheduleRequestDto, SuggestAlternativeDto,
 } from './appointments.dto.js';
 import { AppointmentsService } from './appointments.service.js';
 
@@ -165,6 +165,18 @@ export class AppointmentsController {
     @Headers('idempotency-key') idempotencyKey?: string,
   ) {
     return this.lifecycle.approveReschedule(ctx, id, dto ?? {}, idempotencyKey);
+  }
+
+  @Post(':id/reassign-patient')
+  @HttpCode(200)
+  @RequirePermission('appointment:manage')
+  @ApiOperation({ summary: 'Reassign an appointment to another active patient record with audit history' })
+  reassignPatient(
+    @CurrentClinic() ctx: ClinicContext,
+    @Id() id: string,
+    @Body() dto: ReassignAppointmentPatientDto,
+  ) {
+    return this.appointments.reassignPatient(ctx, id, dto);
   }
 
   @Post(':id/cancel')

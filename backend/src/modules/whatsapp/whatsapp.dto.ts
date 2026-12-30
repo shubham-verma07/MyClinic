@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsBoolean, IsIn, IsObject, IsOptional, IsString, IsUUID, Matches, MaxLength, MinLength, ValidateIf } from 'class-validator';
+import { Type } from 'class-transformer';
+import { IsBoolean, IsIn, IsInt, IsObject, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength, ValidateIf } from 'class-validator';
 import { PageQuery } from '../../common/pagination.js';
 import { RequiredText } from '../../common/validators.js';
 import { WhatsappDirection, WhatsappMessageStatus } from '../../generated/prisma/enums.js';
@@ -71,13 +72,20 @@ export class DisconnectOpenWaSessionDto {
   logout?: boolean;
 }
 
-export const WHATSAPP_CONVERSATION_STATUSES = ['OPEN', 'HANDED_OVER', 'CLOSED'] as const;
+export const WHATSAPP_CONVERSATION_STATUSES = ['OPEN', 'PENDING', 'HANDED_OVER', 'RESOLVED', 'CLOSED', 'EXPIRED'] as const;
 export type WhatsappConversationStatus = (typeof WHATSAPP_CONVERSATION_STATUSES)[number];
+
+export const WHATSAPP_OWNER_TYPES = ['BOT', 'HUMAN'] as const;
+export type WhatsappOwnerType = (typeof WHATSAPP_OWNER_TYPES)[number];
 
 export class WhatsappConversationQuery extends PageQuery {
   @ApiPropertyOptional({ enum: WHATSAPP_CONVERSATION_STATUSES })
   @IsOptional() @IsIn(WHATSAPP_CONVERSATION_STATUSES)
   status?: WhatsappConversationStatus;
+
+  @ApiPropertyOptional({ enum: WHATSAPP_OWNER_TYPES })
+  @IsOptional() @IsIn(WHATSAPP_OWNER_TYPES)
+  ownerType?: WhatsappOwnerType;
 
   @ApiPropertyOptional({ description: 'Search by patient name or last 4 phone digits' })
   @IsOptional() @IsString() @MaxLength(100)
@@ -90,6 +98,36 @@ export class WhatsappConversationQuery extends PageQuery {
   @ApiPropertyOptional({ default: false })
   @IsOptional() @IsIn(['true', 'false'])
   assignedToMe?: string;
+
+  @ApiPropertyOptional({ default: false })
+  @IsOptional() @IsIn(['true', 'false'])
+  unassignedOnly?: string;
+
+  @ApiPropertyOptional({ default: false })
+  @IsOptional() @IsIn(['true', 'false'])
+  waitingOnly?: string;
+}
+
+export class ConversationOwnershipActionDto {
+  @ApiPropertyOptional({ description: 'Optional optimistic locking version from the last conversation read' })
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1)
+  expectedVersion?: number;
+
+  @ApiPropertyOptional({ maxLength: 240 })
+  @IsOptional() @IsString() @MaxLength(240)
+  reason?: string;
+}
+
+export class AssignConversationDto extends ConversationOwnershipActionDto {
+  @ApiPropertyOptional({ nullable: true, format: 'uuid' })
+  @ValidateIf((_o, v) => v !== undefined && v !== null)
+  @IsUUID()
+  assignedMembershipId!: string | null;
+}
+
+export class AddConversationNoteDto {
+  @RequiredText(1, 1000)
+  note!: string;
 }
 
 export class UpdateWhatsappConversationDto {
@@ -121,7 +159,7 @@ export class UpdateWhatsappAutomationDto {
   @IsOptional() @IsIn(['en', 'hi'])
   defaultLanguage?: 'en' | 'hi';
 
-  @ApiPropertyOptional({ description: 'Enable native interactive WhatsApp polls for booking menus (falls back to numbered text on error)' })
+  @ApiPropertyOptional({ description: 'Enable interactive button/list menus (uses clean numbered plain-text fallback on OpenWA v0.42.1; never polls)' })
   @IsOptional() @IsBoolean()
   interactiveBookingEnabled?: boolean;
 
@@ -129,7 +167,23 @@ export class UpdateWhatsappAutomationDto {
   @IsOptional() @IsBoolean()
   approvalConfirmationEnabled?: boolean;
 
-  @ApiPropertyOptional({ description: 'Enable automatic WhatsApp reminder 2 hours before confirmed appointments' })
+  @ApiPropertyOptional({ description: 'Enable automatic WhatsApp reminder before confirmed appointments' })
   @IsOptional() @IsBoolean()
   reminder2hEnabled?: boolean;
+
+  @ApiPropertyOptional({ minimum: 15, maximum: 1440, description: 'Minutes before appointment start to send the primary reminder (default 120)' })
+  @IsOptional() @Type(() => Number) @IsInt() @Min(15) @Max(1440)
+  reminderLeadMinutes?: number;
+
+  @ApiPropertyOptional({ minimum: 1, maximum: 120, description: 'Minutes of inactivity before prompting conversation resume (default 20)' })
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(120)
+  inactivityWarningMinutes?: number;
+
+  @ApiPropertyOptional({ minimum: 15, maximum: 10080, description: 'Minutes before an active conversation expires (default 1440)' })
+  @IsOptional() @Type(() => Number) @IsInt() @Min(15) @Max(10080)
+  conversationExpiryMinutes?: number;
+
+  @ApiPropertyOptional({ minimum: 15, maximum: 10080, description: 'Minutes after inactivity within which resume is offered (default 1440)' })
+  @IsOptional() @Type(() => Number) @IsInt() @Min(15) @Max(10080)
+  resumeWindowMinutes?: number;
 }

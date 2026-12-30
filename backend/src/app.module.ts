@@ -23,6 +23,7 @@ import { IdentityModule } from './modules/identity/identity.module.js';
 import { MailModule } from './modules/mail/mail.module.js';
 import { NotificationEventsModule } from './modules/notifications/notification-events.module.js';
 import { NotificationsModule } from './modules/notifications/notifications.module.js';
+import { OperationsModule } from './modules/operations/operations.module.js';
 import { PrivacyModule } from './modules/privacy/privacy.module.js';
 import { SchedulingModule } from './modules/scheduling/scheduling.module.js';
 import { StaffModule } from './modules/staff/staff.module.js';
@@ -69,6 +70,7 @@ import { RedisModule } from './redis/redis.module.js';
     DoctorsModule,
     SchedulingModule,
     GoogleCalendarModule,
+    OperationsModule,
     WhatsappModule,
     NotificationsModule,
     AppointmentsModule,

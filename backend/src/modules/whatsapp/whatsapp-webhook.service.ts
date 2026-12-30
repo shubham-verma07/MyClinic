@@ -330,7 +330,15 @@ export class WhatsappWebhookService {
           };
         }
 
-        return { duplicate: false as const, stopReply: null };
+        const conv = await tx.whatsappConversation.findUnique({
+          where: { tenantId_phoneIndex: { tenantId: verifiedAccount.account.tenant_id, phoneIndex } },
+          select: { automationPaused: true, ownerType: true },
+        });
+        return {
+          duplicate: false as const,
+          suppressBot: Boolean(conv?.automationPaused || conv?.ownerType === 'HUMAN'),
+          stopReply: null,
+        };
       });
 
       if (inbound.duplicate) continue;
@@ -348,6 +356,8 @@ export class WhatsappWebhookService {
         continue;
       }
 
+      if (inbound.suppressBot) continue;
+
       // Run DB-backed appointment booking state machine without blocking on Meta outbound HTTP.
       try {
         const bookingReply = await this.booking.handleInboundMessage({
@@ -356,6 +366,8 @@ export class WhatsappWebhookService {
           fromPhone: msg.from,
           phoneIndex,
           text: msg.text,
+          selectedOptionId: msg.selectedOptionId ?? undefined,
+          providerMessageId: msg.providerMessageId,
         });
         if (bookingReply) {
           this.scheduleReply(
@@ -366,6 +378,7 @@ export class WhatsappWebhookService {
             bookingReply.reply,
             bookingReply.summary,
             bookingReply.appointmentId,
+            bookingReply,
           );
         }
       } catch (err) {
@@ -384,10 +397,10 @@ export class WhatsappWebhookService {
     body: string,
     summary: string,
     appointmentId?: string,
+    bookingReply?: Awaited<ReturnType<WhatsappBookingService['handleInboundMessage']>>,
   ): void {
     if (!ctx.accessToken || ctx.account.status !== 'CONNECTED') return;
-    // Dispatch outbound Meta Graph API call asynchronously so webhook HTTP ACK stays fast.
-    void this.sendAndLogReply(ctx, phoneIndex, toPhone, patientId, body, summary, appointmentId);
+    void this.sendAndLogReply(ctx, phoneIndex, toPhone, patientId, body, summary, appointmentId, bookingReply ?? undefined);
   }
 
   private async sendAndLogReply(
@@ -398,17 +411,42 @@ export class WhatsappWebhookService {
     body: string,
     summary: string,
     appointmentId?: string,
+    bookingReply?: NonNullable<Awaited<ReturnType<WhatsappBookingService['handleInboundMessage']>>>,
   ): Promise<void> {
     if (!ctx.accessToken) return;
     const scope = { tenantId: ctx.account.tenant_id, userId: '' };
     try {
-      const sent = await this.client.sendText({
-        apiVersion: ctx.account.api_version,
-        phoneNumberId: ctx.account.phone_number_id,
-        accessToken: ctx.accessToken,
-        to: toPhone,
-        body,
-      });
+      const interactive = bookingReply?.interactive;
+      const sent = interactive?.kind === 'buttons' && interactive.options.length > 0 && interactive.options.length <= 3
+        ? await this.client.sendInteractiveButtons({
+            apiVersion: ctx.account.api_version,
+            phoneNumberId: ctx.account.phone_number_id,
+            accessToken: ctx.accessToken,
+            to: toPhone,
+            header: interactive.header,
+            body: interactive.body,
+            footer: interactive.footer,
+            buttons: interactive.options.map((o) => ({ id: o.id, title: o.title })),
+          })
+        : interactive?.kind === 'list' && interactive.options.length > 0
+          ? await this.client.sendInteractiveList({
+              apiVersion: ctx.account.api_version,
+              phoneNumberId: ctx.account.phone_number_id,
+              accessToken: ctx.accessToken,
+              to: toPhone,
+              header: interactive.header,
+              body: interactive.body,
+              footer: interactive.footer,
+              buttonLabel: interactive.buttonLabel,
+              options: interactive.options.slice(0, 10).map((o) => ({ id: o.id, title: o.title, description: o.description })),
+            })
+          : await this.client.sendText({
+              apiVersion: ctx.account.api_version,
+              phoneNumberId: ctx.account.phone_number_id,
+              accessToken: ctx.accessToken,
+              to: toPhone,
+              body,
+            });
       await this.db.tenant(scope, (tx) => tx.whatsappMessage.create({
         data: {
           tenantId: ctx.account.tenant_id,
@@ -417,7 +455,7 @@ export class WhatsappWebhookService {
           appointmentId: appointmentId ?? null,
           providerMessageId: sent.providerMessageId,
           direction: 'OUTBOUND',
-          messageType: 'TEXT',
+          messageType: interactive ? 'INTERACTIVE' : 'TEXT',
           phoneIndex,
           phoneLast4: phoneLast4(toPhone),
           summary: summary.slice(0, 240),

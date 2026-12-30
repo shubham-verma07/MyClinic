@@ -192,6 +192,15 @@ export class Env {
   @IfSet() @Matches(/^[0-9a-f-]{36}$/i)
   OPENWA_DEFAULT_CLINIC_ID?: string;
 
+  /**
+   * Controls native interactive message dispatch against OpenWA:
+   * - 'fallback' (default): safe numbered plain-text fallback for stock OpenWA v0.42.1.
+   * - 'auto': probes custom fork `/api/capabilities`, sends native when enabled, explicitly falls back on 501.
+   * - 'native': requires custom fork native capability; fails loudly on 501 instead of falling back.
+   */
+  @IfSet() @IsIn(['fallback', 'auto', 'native'])
+  OPENWA_INTERACTIVE_MODE: 'fallback' | 'auto' | 'native' = 'fallback';
+
   // Meta WhatsApp Business Cloud API (future provider; inactive when WHATSAPP_PROVIDER != 'meta').
   // Per-clinic encrypted credentials in `whatsapp_accounts` take precedence when active.
   @ValidateIf((e: Env) => e.WHATSAPP_PROVIDER === 'meta') @IsString() @MinLength(1)

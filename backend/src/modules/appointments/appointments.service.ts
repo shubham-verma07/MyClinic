@@ -22,8 +22,44 @@ import { actorAccessOf, appointmentScopeWhere, assertBranchAllowed, canApprove }
 import {
   STAFF_APPOINTMENT_SOURCES,
   type AppointmentAvailabilityQuery, type AppointmentListQuery, type AppointmentSummaryQuery,
-  type CreateAppointmentDto, type CreateHoldDto, type PendingApprovalQuery,
+  type CreateAppointmentDto, type CreateHoldDto, type PendingApprovalQuery, type ReassignAppointmentPatientDto,
 } from './appointments.dto.js';
+
+export async function lockTenantPatient(tx: Tx, tenantId: string, patientId: string): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${tenantId}:patient:${patientId}`}, 0))`;
+}
+
+/**
+ * Returns the earliest active upcoming/in-progress appointment for a single patient
+ * (`PENDING_APPROVAL`, `CONFIRMED`, or `RESCHEDULE_REQUESTED` with `endsAt > now`).
+ */
+export async function findActiveAppointmentForPatient(
+  tx: Tx,
+  tenantId: string,
+  patientId: string,
+  now = new Date(),
+  excludeAppointmentId?: string,
+) {
+  return tx.appointment.findFirst({
+    where: {
+      tenantId,
+      patientId,
+      status: { in: OCCUPYING },
+      endsAt: { gt: now },
+      ...(excludeAppointmentId ? { id: { not: excludeAppointmentId } } : {}),
+    },
+    orderBy: [{ startsAt: 'asc' }, { id: 'asc' }],
+    select: {
+      id: true,
+      appointmentNumber: true,
+      status: true,
+      startsAt: true,
+      endsAt: true,
+      branch: { select: { id: true, name: true } },
+      doctorProfile: { select: { id: true, membership: { select: { displayName: true } } } },
+    },
+  });
+}
 import { IdempotencyService } from './idempotency.service.js';
 import { NumberingService } from './numbering.service.js';
 
@@ -107,11 +143,18 @@ export const listSelect = {
   completedAt: true,
   noShowAt: true,
   rescheduleCount: true,
+  isWalkIn: true,
+  priority: true,
+  visitReason: true,
+  waitlistEntryId: true,
   createdAt: true,
   updatedAt: true,
   doctorProfile: { select: { id: true, membershipId: true, membership: { select: { displayName: true } } } },
   branch: { select: { id: true, name: true } },
-  patient: { select: { id: true, fullName: true, phoneEncrypted: true } },
+  patient: { select: { id: true, fullName: true, familyRelationship: true, isVerified: true, phoneEncrypted: true } },
+  checkIn: { select: { id: true, method: true, checkedInAt: true, checkedOutAt: true, isEarly: true, isLate: true } },
+  queueEntry: { select: { id: true, queueNumber: true, status: true, priority: true, arrivalAt: true, calledAt: true, consultationStartedAt: true, completedAt: true } },
+  noShowReview: { select: { id: true, status: true, reason: true, notes: true, eligibleAt: true, gracePeriodMinutes: true, reviewedAt: true } },
 } satisfies Prisma.AppointmentSelect;
 
 export type ListRow = Prisma.AppointmentGetPayload<{ select: typeof listSelect }>;
@@ -135,6 +178,8 @@ export const rescheduleSelect = {
   updatedAt: true,
   previousBranch: { select: { id: true, name: true } },
   proposedBranch: { select: { id: true, name: true } },
+  previousDoctor: { select: { id: true, membership: { select: { displayName: true } } } },
+  proposedDoctor: { select: { id: true, membership: { select: { displayName: true } } } },
 } satisfies Prisma.AppointmentRescheduleRequestSelect;
 
 const cancellationSelect = {
@@ -516,6 +561,7 @@ export class AppointmentsService {
         `;
         if (!clinic) throw AppError.notFound('Clinic');
 
+        await lockTenantPatient(tx, tenantId, input.patientId);
         await lockDoctor(tx, tenantId, input.doctorId);
 
         const doctor = await tx.doctorProfile.findFirst({
@@ -558,6 +604,25 @@ export class AppointmentsService {
           startsAt: input.startsAt,
           durationMinutes,
         });
+
+        // Prevent duplicate active bookings for the same patient (same or different date/doctor/branch).
+        const existingActive = await findActiveAppointmentForPatient(tx, tenantId, patient.id, now);
+        if (existingActive) {
+          throw AppError.conflict(
+            'DUPLICATE_ACTIVE_APPOINTMENT',
+            'This patient already has an active upcoming appointment.',
+            {
+              existingAppointment: {
+                id: existingActive.id,
+                appointmentNumber: existingActive.appointmentNumber,
+                status: existingActive.status,
+                startsAt: existingActive.startsAt,
+                branchName: existingActive.branch.name,
+                doctorName: existingActive.doctorProfile.membership.displayName,
+              },
+            },
+          );
+        }
 
         const needsApproval = settings.requireApprovalForExternal;
         const status: AppointmentStatus = needsApproval ? 'PENDING_APPROVAL' : 'CONFIRMED';
@@ -651,6 +716,7 @@ export class AppointmentsService {
             id: appointment.id,
             appointmentNumber: appointment.appointmentNumber,
             status: appointment.status,
+            statusLogId: statusLog.id,
             startsAt: appointment.startsAt,
             endsAt: appointment.endsAt,
             doctorName: doctor.membership.displayName,
@@ -726,7 +792,30 @@ export class AppointmentsService {
 
       await logPatientAccessList(tx, ctx, rows);
 
-      return toPage(rows.map((r) => formatListRow(r, cipher, access)), total, q);
+      const patientIds = [...new Set(rows.map((r) => r.patient.id))];
+      const now = new Date();
+      const activeCounts = patientIds.length > 0
+        ? await tx.appointment.groupBy({
+            by: ['patientId'],
+            where: {
+              tenantId: ctx.tenantId,
+              patientId: { in: patientIds },
+              status: { in: OCCUPYING },
+              endsAt: { gt: now },
+            },
+            _count: { _all: true },
+          })
+        : [];
+      const dupMap = new Map(activeCounts.map((g) => [g.patientId, g._count._all]));
+
+      return toPage(
+        rows.map((r) => ({
+          ...formatListRow(r, cipher, access),
+          activeDuplicateCount: Math.max(0, (dupMap.get(r.patient.id) ?? 0) - 1),
+        })),
+        total,
+        q,
+      );
     });
   }
 
@@ -814,7 +903,30 @@ export class AppointmentsService {
 
       await logPatientAccessList(tx, ctx, rows);
 
-      return toPage(rows.map((r) => formatListRow(r, cipher, access)), total, q);
+      const patientIds = [...new Set(rows.map((r) => r.patient.id))];
+      const now = new Date();
+      const activeCounts = patientIds.length > 0
+        ? await tx.appointment.groupBy({
+            by: ['patientId'],
+            where: {
+              tenantId: ctx.tenantId,
+              patientId: { in: patientIds },
+              status: { in: OCCUPYING },
+              endsAt: { gt: now },
+            },
+            _count: { _all: true },
+          })
+        : [];
+      const dupMap = new Map(activeCounts.map((g) => [g.patientId, g._count._all]));
+
+      return toPage(
+        rows.map((r) => ({
+          ...formatListRow(r, cipher, access),
+          activeDuplicateCount: Math.max(0, (dupMap.get(r.patient.id) ?? 0) - 1),
+        })),
+        total,
+        q,
+      );
     });
   }
 
@@ -827,15 +939,63 @@ export class AppointmentsService {
         include: {
           doctorProfile: { select: { id: true, membershipId: true, membership: { select: { displayName: true } } } },
           branch: { select: { id: true, name: true } },
-          patient: { select: { id: true, fullName: true, phoneEncrypted: true, email: true, isActive: true } },
+          patient: { select: { id: true, fullName: true, familyRelationship: true, isVerified: true, phoneEncrypted: true, email: true, isActive: true } },
           rescheduleRequests: {
             orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
             select: rescheduleSelect,
           },
           cancellation: { select: cancellationSelect },
+          statusLogs: {
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            take: 1,
+            select: { actorType: true, actorName: true, createdAt: true },
+          },
+          notificationDeliveries: {
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            take: 50,
+            select: {
+              id: true,
+              channel: true,
+              eventType: true,
+              language: true,
+              recipientMasked: true,
+              status: true,
+              providerName: true,
+              providerMessageId: true,
+              attemptCount: true,
+              maxAttempts: true,
+              scheduledFor: true,
+              acceptedAt: true,
+              sentAt: true,
+              deliveredAt: true,
+              readAt: true,
+              failureCode: true,
+              failureReason: true,
+              createdAt: true,
+            },
+          },
         },
       });
       if (!row) throw AppError.notFound('Appointment');
+
+      const creatorMembership = row.createdBy
+        ? await tx.membership.findFirst({
+            where: { id: row.createdBy, tenantId: ctx.tenantId },
+            select: { displayName: true },
+          })
+        : null;
+      const lastLog = row.statusLogs[0] ?? null;
+      const otherActiveCount = OCCUPYING.includes(row.status) && row.endsAt > new Date()
+        ? await tx.appointment.count({
+            where: {
+              tenantId: ctx.tenantId,
+              patientId: row.patientId,
+              id: { not: row.id },
+              status: { in: OCCUPYING },
+              endsAt: { gt: new Date() },
+            },
+          })
+        : 0;
 
       await tx.patientAccessLog.create({
         data: {
@@ -858,6 +1018,9 @@ export class AppointmentsService {
         startsAt: row.startsAt,
         endsAt: row.endsAt,
         createdBy: row.createdBy,
+        createdByName: creatorMembership?.displayName ?? (row.source === 'WHATSAPP' ? 'WhatsApp Bot' : row.source === 'ONLINE' ? 'Patient (Online)' : 'System'),
+        lastModifiedByName: lastLog ? (lastLog.actorName ?? (lastLog.actorType === 'SYSTEM' ? 'System' : 'Staff')) : null,
+        lastModifiedAt: lastLog?.createdAt ?? row.updatedAt,
         approvalExpiresAt: row.approvalExpiresAt,
         decidedBy: row.decidedBy,
         decidedAt: row.decidedAt,
@@ -871,17 +1034,103 @@ export class AppointmentsService {
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
         canApprove: canApprove(access, row.doctorProfile.membershipId),
+        canRetryNotifications: ctx.permissions.includes('clinic:update') || ctx.permissions.includes('appointment:manage'),
+        activeDuplicateCount: otherActiveCount,
         doctor: { id: row.doctorProfile.id, displayName: row.doctorProfile.membership.displayName },
         branch: { id: row.branch.id, name: row.branch.name },
         patient: {
           id: row.patient.id,
           fullName: row.patient.fullName,
+          familyRelationship: row.patient.familyRelationship,
+          isVerified: row.patient.isVerified,
           phone: decryptPhone(row.patient, cipher),
           email: row.patient.email,
           isActive: row.patient.isActive,
         },
         rescheduleRequests: row.rescheduleRequests,
         cancellation: row.cancellation,
+        notificationDeliveries: row.notificationDeliveries,
+      };
+    });
+  }
+
+  async reassignPatient(ctx: ClinicContext, id: string, dto: ReassignAppointmentPatientDto) {
+    return this.db.tenant(ctx, async (tx) => {
+      const access = await actorAccessOf(tx, ctx);
+      const appt = await tx.appointment.findFirst({
+        where: { AND: [{ id, tenantId: ctx.tenantId }, appointmentScopeWhere(access)] },
+        select: { id: true, appointmentNumber: true, branchId: true, patientId: true, status: true, endsAt: true },
+      });
+      if (!appt) throw AppError.notFound('Appointment');
+      assertBranchAllowed(access, appt.branchId);
+      if (appt.patientId === dto.patientId) {
+        throw AppError.conflict('SAME_PATIENT', 'Appointment is already linked to this patient.');
+      }
+
+      const [prevId, nextId] = [appt.patientId, dto.patientId].sort();
+      await lockTenantPatient(tx, ctx.tenantId, prevId);
+      await lockTenantPatient(tx, ctx.tenantId, nextId);
+
+      const target = await tx.patient.findFirst({
+        where: { id: dto.patientId, tenantId: ctx.tenantId, isActive: true, erasedAt: null, mergedIntoId: null },
+        select: { id: true, fullName: true, familyRelationship: true },
+      });
+      if (!target) throw AppError.notFound('Patient');
+
+      const now = new Date();
+      if (OCCUPYING.includes(appt.status) && appt.endsAt > now && !dto.allowDuplicateActive) {
+        const dup = await findActiveAppointmentForPatient(tx, ctx.tenantId, target.id, now, appt.id);
+        if (dup) {
+          throw AppError.conflict(
+            'DUPLICATE_ACTIVE_APPOINTMENT',
+            'Target patient already has another active upcoming appointment.',
+            {
+              existingAppointment: {
+                id: dup.id,
+                appointmentNumber: dup.appointmentNumber,
+                status: dup.status,
+                startsAt: dup.startsAt,
+              },
+            },
+          );
+        }
+      }
+
+      await tx.appointment.update({
+        where: { id: appt.id },
+        data: { patientId: target.id },
+      });
+      await tx.appointmentStatusLog.create({
+        data: {
+          tenantId: ctx.tenantId,
+          appointmentId: appt.id,
+          fromStatus: appt.status,
+          toStatus: appt.status,
+          actorType: 'USER',
+          actorId: ctx.userId,
+          actorName: ctx.name,
+          reason: dto.reason ?? 'Patient association corrected by staff',
+          metadata: { action: 'patient_reassigned', fromPatientId: appt.patientId, toPatientId: target.id },
+        },
+      });
+      await this.audit.record(tx, ctx, {
+        action: 'appointment.patient_reassigned',
+        entityType: 'appointment',
+        entityId: appt.id,
+        tenantId: ctx.tenantId,
+        metadata: { fromPatientId: appt.patientId, toPatientId: target.id },
+      });
+      await tx.patientAccessLog.createMany({
+        data: [
+          { tenantId: ctx.tenantId, patientId: appt.patientId, membershipId: ctx.membershipId, action: 'UPDATE', ip: ctx.ip, requestId: ctx.requestId },
+          { tenantId: ctx.tenantId, patientId: target.id, membershipId: ctx.membershipId, action: 'UPDATE', ip: ctx.ip, requestId: ctx.requestId },
+        ],
+      });
+      return {
+        id: appt.id,
+        appointmentNumber: appt.appointmentNumber,
+        previousPatientId: appt.patientId,
+        patient: { id: target.id, fullName: target.fullName, familyRelationship: target.familyRelationship },
       };
     });
   }
@@ -975,6 +1224,15 @@ export function formatListRow(
     completedAt: r.completedAt,
     noShowAt: r.noShowAt,
     rescheduleCount: r.rescheduleCount,
+    isWalkIn: r.isWalkIn,
+    priority: r.priority,
+    visitReason: r.visitReason,
+    waitlistEntryId: r.waitlistEntryId,
+    checkIn: r.checkIn,
+    queueEntry: r.queueEntry
+      ? { ...r.queueEntry, queueLabel: String(r.queueEntry.queueNumber).padStart(3, '0') }
+      : null,
+    noShowReview: r.noShowReview,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
     canApprove: canApprove(access, r.doctorProfile.membershipId),
@@ -983,6 +1241,8 @@ export function formatListRow(
     patient: {
       id: r.patient.id,
       fullName: r.patient.fullName,
+      familyRelationship: r.patient.familyRelationship,
+      isVerified: r.patient.isVerified,
       phone: maskPhone(decryptPhone(r.patient, cipher)),
     },
   };

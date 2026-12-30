@@ -20,8 +20,10 @@ import type {
   CreateAutomationRuleDto,
   CreateTemplateDto,
   DeliveryLogQuery,
+  EscalationQuery,
   NotificationListQuery,
   PreviewTemplateDto,
+  ResolveEscalationDto,
   TemplateQuery,
   UpdateAutomationRuleDto,
   UpdateNotificationPreferencesDto,
@@ -523,12 +525,20 @@ export class NotificationsService {
   // ---------------------------------------------------------------------------
 
   listDeliveries(ctx: ClinicContext, q: DeliveryLogQuery) {
+    const createdAtFilter = {
+      ...(q.from && !Number.isNaN(Date.parse(q.from)) ? { gte: new Date(q.from) } : {}),
+      ...(q.to && !Number.isNaN(Date.parse(q.to)) ? { lte: new Date(q.to) } : {}),
+    };
     const where: Prisma.NotificationDeliveryWhereInput = {
       tenantId: ctx.tenantId,
       ...(q.channel ? { channel: q.channel } : {}),
       ...(q.status ? { status: q.status } : {}),
+      ...(q.failureCategory ? { failureCategory: q.failureCategory } : {}),
+      ...(q.provider ? { providerName: q.provider } : {}),
       ...(q.eventType ? { eventType: { startsWith: q.eventType } } : {}),
       ...(q.appointmentId ? { appointmentId: q.appointmentId } : {}),
+      ...(q.branchId ? { appointment: { branchId: q.branchId } } : {}),
+      ...(Object.keys(createdAtFilter).length > 0 ? { createdAt: createdAtFilter } : {}),
     };
     return this.db.tenant(ctx, async (tx) => {
       const total = await tx.notificationDelivery.count({ where });
@@ -556,10 +566,81 @@ export class NotificationsService {
           sentAt: true,
           deliveredAt: true,
           readAt: true,
+          failureCategory: true,
           failureCode: true,
           failureReason: true,
+          lastErrorAt: true,
+          deadLetteredAt: true,
+          createdAt: true,
+          appointment: { select: { appointmentNumber: true, branchId: true } },
+        },
+      });
+      const patientIds = [...new Set(rows.flatMap((r) => (r.patientId ? [r.patientId] : [])))];
+      const patients = patientIds.length > 0
+        ? await tx.patient.findMany({
+            where: { tenantId: ctx.tenantId, id: { in: patientIds } },
+            select: { id: true, fullName: true },
+          })
+        : [];
+      const patientMap = new Map(patients.map((p) => [p.id, p.fullName]));
+      return toPage(
+        rows.map(({ appointment, ...r }) => ({
+          ...r,
+          patientName: r.patientId ? (patientMap.get(r.patientId) ?? null) : null,
+          appointmentNumber: appointment?.appointmentNumber ?? null,
+          branchId: appointment?.branchId ?? null,
+        })),
+        total,
+        q,
+      );
+    });
+  }
+
+  listDeliveryFailures(ctx: ClinicContext, q: DeliveryLogQuery) {
+    const createdAtFilter = {
+      ...(q.from && !Number.isNaN(Date.parse(q.from)) ? { gte: new Date(q.from) } : {}),
+      ...(q.to && !Number.isNaN(Date.parse(q.to)) ? { lte: new Date(q.to) } : {}),
+    };
+    const where: Prisma.NotificationDeliveryWhereInput = {
+      tenantId: ctx.tenantId,
+      status: q.status ? q.status : { in: ['FAILED', 'RETRYING', 'EXHAUSTED', 'SKIPPED', 'SUPPRESSED'] },
+      ...(q.channel ? { channel: q.channel } : {}),
+      ...(q.failureCategory ? { failureCategory: q.failureCategory } : {}),
+      ...(q.provider ? { providerName: q.provider } : {}),
+      ...(q.eventType ? { eventType: { startsWith: q.eventType } } : {}),
+      ...(q.branchId ? { appointment: { branchId: q.branchId } } : {}),
+      ...(Object.keys(createdAtFilter).length > 0 ? { createdAt: createdAtFilter } : {}),
+    };
+    return this.db.tenant(ctx, async (tx) => {
+      const total = await tx.notificationDelivery.count({ where });
+      const rows = await tx.notificationDelivery.findMany({
+        where,
+        orderBy: [{ lastErrorAt: 'desc' }, { updatedAt: 'desc' }, { id: 'desc' }],
+        ...toSkipTake(q),
+        select: {
+          id: true,
+          appointmentId: true,
+          patientId: true,
+          channel: true,
+          eventType: true,
+          recipientMasked: true,
+          status: true,
+          providerName: true,
+          attemptCount: true,
+          maxAttempts: true,
+          nextRetryAt: true,
+          failureCategory: true,
+          failureCode: true,
+          failureReason: true,
+          lastErrorAt: true,
+          deadLetteredAt: true,
           createdAt: true,
           appointment: { select: { appointmentNumber: true } },
+          attempts: {
+            orderBy: { attemptNumber: 'desc' },
+            take: 5,
+            select: { attemptNumber: true, status: true, failureCategory: true, failureCode: true, failureReason: true, attemptedAt: true },
+          },
         },
       });
       const patientIds = [...new Set(rows.flatMap((r) => (r.patientId ? [r.patientId] : [])))];
@@ -582,11 +663,83 @@ export class NotificationsService {
     });
   }
 
+  listDeadLetterDeliveries(ctx: ClinicContext, q: DeliveryLogQuery) {
+    return this.listDeliveryFailures(ctx, { ...q, status: 'EXHAUSTED' });
+  }
+
+  listEscalations(ctx: ClinicContext, q: EscalationQuery) {
+    const where: Prisma.MessageEscalationWhereInput = {
+      tenantId: ctx.tenantId,
+      ...(q.status ? { status: q.status } : {}),
+      ...(q.failureCategory ? { failureCategory: q.failureCategory } : {}),
+    };
+    return this.db.tenant(ctx, async (tx) => {
+      const total = await tx.messageEscalation.count({ where });
+      const rows = await tx.messageEscalation.findMany({
+        where,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        ...toSkipTake(q),
+        include: {
+          delivery: {
+            select: {
+              channel: true,
+              recipientMasked: true,
+              status: true,
+              providerName: true,
+              appointment: { select: { appointmentNumber: true } },
+            },
+          },
+        },
+      });
+      return toPage(
+        rows.map(({ delivery, ...esc }) => ({
+          ...esc,
+          channel: delivery.channel,
+          recipientMasked: delivery.recipientMasked,
+          deliveryStatus: delivery.status,
+          providerName: delivery.providerName,
+          appointmentNumber: delivery.appointment?.appointmentNumber ?? null,
+        })),
+        total,
+        q,
+      );
+    });
+  }
+
+  async resolveEscalation(ctx: ClinicContext, id: string, dto: ResolveEscalationDto) {
+    const nextStatus = dto.status ?? 'RESOLVED';
+    const now = new Date();
+    return this.db.tenant(ctx, async (tx) => {
+      const existing = await tx.messageEscalation.findFirst({ where: { id, tenantId: ctx.tenantId } });
+      if (!existing) throw AppError.notFound('Message escalation');
+      const updated = await tx.messageEscalation.update({
+        where: { id },
+        data: {
+          status: nextStatus,
+          ...(dto.internalNote !== undefined ? { internalNote: dto.internalNote.trim().slice(0, 1000) || null } : {}),
+          ...(nextStatus === 'RESOLVED' ? { resolvedByMembershipId: ctx.membershipId, resolvedAt: now } : {}),
+        },
+      });
+      await this.audit.record(tx, ctx, {
+        action: 'notification_escalation.resolved',
+        entityType: 'notification_delivery',
+        entityId: existing.deliveryId,
+        tenantId: ctx.tenantId,
+        metadata: { escalationId: id, status: nextStatus },
+      });
+      return updated;
+    });
+  }
+
   getDelivery(ctx: ClinicContext, id: string) {
     return this.db.tenant(ctx, async (tx) => {
       const row = await tx.notificationDelivery.findFirst({
         where: { id, tenantId: ctx.tenantId },
-        include: { appointment: { select: { appointmentNumber: true, status: true, startsAt: true } } },
+        include: {
+          appointment: { select: { appointmentNumber: true, status: true, startsAt: true } },
+          attempts: { orderBy: { attemptNumber: 'asc' } },
+          escalations: true,
+        },
       });
       if (!row) throw AppError.notFound('Notification delivery');
       return row;
@@ -595,26 +748,44 @@ export class NotificationsService {
 
   deliverySummary(ctx: ClinicContext) {
     return this.db.tenant(ctx, async (tx) => {
-      const grouped = await tx.notificationDelivery.groupBy({
-        by: ['status'],
-        where: { tenantId: ctx.tenantId },
-        _count: { _all: true },
-      });
+      const [grouped, consentBlocked, openEscalations, providerErrors] = await Promise.all([
+        tx.notificationDelivery.groupBy({
+          by: ['status'],
+          where: { tenantId: ctx.tenantId },
+          _count: { _all: true },
+        }),
+        tx.notificationDelivery.count({
+          where: { tenantId: ctx.tenantId, failureCategory: 'CONSENT' },
+        }),
+        tx.messageEscalation.count({
+          where: { tenantId: ctx.tenantId, status: { in: ['OPEN', 'ACKNOWLEDGED'] } },
+        }),
+        tx.notificationDelivery.count({
+          where: { tenantId: ctx.tenantId, status: { in: ['FAILED', 'RETRYING', 'EXHAUSTED'] }, failureCategory: { in: ['TEMPORARY', 'PERMANENT'] } },
+        }),
+      ]);
       const counts = new Map<NotificationDeliveryStatus, number>(grouped.map((g) => [g.status, g._count._all]));
       const queued = counts.get('QUEUED') ?? 0;
       const accepted = counts.get('ACCEPTED') ?? 0;
       const sent = counts.get('SENT') ?? 0;
       const delivered = (counts.get('DELIVERED') ?? 0) + (counts.get('READ') ?? 0);
+      const retrying = counts.get('RETRYING') ?? 0;
       const failed = counts.get('FAILED') ?? 0;
+      const exhausted = counts.get('EXHAUSTED') ?? 0;
       const skipped = (counts.get('SKIPPED') ?? 0) + (counts.get('SUPPRESSED') ?? 0) + (counts.get('CANCELLED') ?? 0);
-      const attempted = accepted + sent + delivered + failed;
+      const attempted = accepted + sent + delivered + failed + retrying + exhausted;
       const deliveryRate = attempted > 0 ? Math.round((delivered / attempted) * 1000) / 10 : 0;
       return {
         totalSent: accepted + sent + delivered,
         delivered,
-        failed,
+        failed: failed + exhausted,
+        retrying,
+        exhausted,
         pending: queued,
         skipped,
+        consentBlocked,
+        openEscalations,
+        providerErrors,
         deliveryRate,
       };
     });
@@ -623,14 +794,39 @@ export class NotificationsService {
   async retryDelivery(ctx: ClinicContext, id: string) {
     const now = new Date();
     const row = await this.db.tenant(ctx, async (tx) => {
-      const existing = await tx.notificationDelivery.findFirst({ where: { id, tenantId: ctx.tenantId } });
+      const existing = await tx.notificationDelivery.findFirst({
+        where: { id, tenantId: ctx.tenantId },
+        include: { appointment: { select: { branchId: true } } },
+      });
       if (!existing) throw AppError.notFound('Notification delivery');
+      if (!ctx.permissions.includes('clinic:update')) {
+        const membership = await tx.membership.findFirst({
+          where: { id: ctx.membershipId, tenantId: ctx.tenantId },
+          select: { roles: true, branches: { select: { branchId: true } } },
+        });
+        const branchIds = membership && !membership.roles.includes('CLINIC_ADMIN') && membership.branches.length > 0
+          ? membership.branches.map((b) => b.branchId)
+          : undefined;
+        if (!existing.appointment || (branchIds && !branchIds.includes(existing.appointment.branchId))) {
+          throw AppError.forbidden('DELIVERY_RETRY_FORBIDDEN', 'You can only retry notifications for appointments in your assigned branches.');
+        }
+      }
       const res = await tx.notificationDelivery.updateMany({
-        where: { id, tenantId: ctx.tenantId, status: 'FAILED' },
-        data: { status: 'QUEUED', lockedAt: null, nextRetryAt: null, scheduledFor: now, failureCode: null, failureReason: null, maxAttempts: Math.max(existing.maxAttempts, existing.attemptCount + 1) },
+        where: { id, tenantId: ctx.tenantId, status: { in: ['FAILED', 'EXHAUSTED', 'RETRYING'] } },
+        data: {
+          status: 'QUEUED',
+          lockedAt: null,
+          nextRetryAt: null,
+          deadLetteredAt: null,
+          scheduledFor: now,
+          failureCategory: null,
+          failureCode: null,
+          failureReason: null,
+          maxAttempts: Math.max(existing.maxAttempts, existing.attemptCount + 1),
+        },
       });
       if (res.count === 0) {
-        throw AppError.conflict('NOT_RETRYABLE', 'Only failed deliveries can be retried.');
+        throw AppError.conflict('NOT_RETRYABLE', 'Only failed, retrying, or exhausted deliveries can be retried.');
       }
       const updated = await tx.notificationDelivery.findUniqueOrThrow({ where: { id } });
       await this.audit.record(tx, ctx, {

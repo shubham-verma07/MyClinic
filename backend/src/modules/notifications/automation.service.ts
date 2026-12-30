@@ -3,8 +3,9 @@ import { CryptoService } from '../../crypto/crypto.service.js';
 import { DbService, type Tx } from '../../database/db.service.js';
 import type { Prisma } from '../../generated/prisma/client.js';
 import type { NotificationChannel, NotificationSeverity, ReminderKind } from '../../generated/prisma/enums.js';
-import { isConsented } from '../privacy/consent.js';
+import { getConsentState } from '../privacy/consent.js';
 import {
+  classifyNotificationCategory,
   DEFAULT_AUTOMATION_RULES,
   DEFAULT_NOTIFICATION_TEMPLATES,
   normalizeNotificationEventType,
@@ -25,11 +26,67 @@ import {
 } from './providers/template-renderer.js';
 import { WhatsappNotificationAdapter } from './providers/whatsapp.adapter.js';
 
-const BASE_BACKOFF_MS = 30_000;
-const MAX_BACKOFF_MS = 60 * 60_000;
+const RETRY_SCHEDULE_MS = [
+  60_000,       // Attempt 1 failed -> retry in 1 min
+  5 * 60_000,   // Attempt 2 failed -> retry in 5 min
+  15 * 60_000,  // Attempt 3 failed -> retry in 15 min
+  30 * 60_000,  // Attempt 4 failed -> retry in 30 min
+] as const;
 
-export function computeNotificationBackoffMs(attempts: number): number {
-  return Math.min(BASE_BACKOFF_MS * 2 ** Math.max(0, attempts - 1), MAX_BACKOFF_MS);
+export type FailureCategory = 'TEMPORARY' | 'PERMANENT' | 'CONSENT';
+
+const CRITICAL_ESCALATION_EVENTS = new Set([
+  'appointment.confirmed',
+  'appointment.approved',
+  'appointment.cancelled',
+  'appointment.rescheduled',
+  'appointment.doctor_changed',
+  'appointment.branch_changed',
+  'appointment.rejected',
+  'clinic.security_alert',
+]);
+
+export function classifyDeliveryFailure(
+  status: string,
+  failureCode?: string | null,
+): FailureCategory | null {
+  if (status === 'ACCEPTED' || status === 'SENT' || status === 'DELIVERED' || status === 'READ') {
+    return null;
+  }
+  const code = (failureCode ?? '').toUpperCase();
+  if (
+    status === 'SKIPPED'
+    || status === 'SUPPRESSED'
+    || code.includes('CONSENT')
+    || code.includes('PRIVACY_NOTICE')
+    || code.includes('OPT_OUT')
+    || code.includes('SUPPRESS')
+    || code.includes('CHANNEL_DISABLED')
+  ) {
+    return 'CONSENT';
+  }
+  if (
+    code === 'SMS_NOT_CONFIGURED'
+    || code === 'EMAIL_NOT_CONFIGURED'
+    || code === 'INVALID_CREDENTIALS'
+    || code === 'INVALID_PHONE'
+    || code === 'INVALID_RECIPIENT'
+    || code === 'UNSUPPORTED_CAPABILITY'
+    || code === 'UNSUPPORTED_MESSAGE_TYPE'
+    || code === 'TEMPLATE_NOT_APPROVED'
+    || code === 'TEMPLATE_UNAVAILABLE'
+    || code === 'PATIENT_UNAVAILABLE'
+  ) {
+    return 'PERMANENT';
+  }
+  return 'TEMPORARY';
+}
+
+export function computeNotificationBackoffMs(attempts: number, jitterFactor = Math.random()): number {
+  const idx = Math.max(0, Math.min(attempts - 1, RETRY_SCHEDULE_MS.length - 1));
+  const base = RETRY_SCHEDULE_MS[idx];
+  const jitter = Math.round(base * 0.15 * Math.max(0, Math.min(1, jitterFactor)));
+  return base + jitter;
 }
 
 export function maskEmail(email: string | null | undefined): string | null {
@@ -108,12 +165,17 @@ export class AutomationService {
     private readonly whatsappAdapter: WhatsappNotificationAdapter,
   ) {}
 
-  /** Idempotently seeds default automation rules and missing default templates (including HI) for a clinic. */
+  /** Idempotently seeds default automation rules (by code) and missing default templates (including HI) for a clinic. */
   async ensureDefaults(tx: Tx, tenantId: string): Promise<void> {
-    const ruleCount = await tx.notificationRule.count({ where: { tenantId } });
-    if (ruleCount === 0) {
+    const existingRules = await tx.notificationRule.findMany({
+      where: { tenantId },
+      select: { code: true },
+    });
+    const existingRuleCodes = new Set(existingRules.map((r) => r.code));
+    const missingRules = DEFAULT_AUTOMATION_RULES.filter((r) => !existingRuleCodes.has(r.code));
+    if (missingRules.length > 0) {
       await tx.notificationRule.createMany({
-        data: DEFAULT_AUTOMATION_RULES.map((r) => ({
+        data: missingRules.map((r) => ({
           tenantId,
           code: r.code,
           name: r.name,
@@ -189,7 +251,7 @@ export class AutomationService {
 
       const clinic = await tx.clinic.findUnique({
         where: { id: tenantId },
-        select: { name: true, timezone: true, addressLine: true, city: true, state: true },
+        select: { name: true, phone: true, timezone: true, addressLine: true, city: true, state: true },
       });
       const timezone = clinic?.timezone ?? 'Asia/Kolkata';
 
@@ -406,8 +468,38 @@ export class AutomationService {
 
               const templateCode = action.templateCode ?? rule.templateCode ?? null;
               const language = await this.resolvePatientLanguage(tx, tenantId, appt.patientId);
+              const statusLogId = typeof payload.statusLogId === 'string' ? payload.statusLogId : undefined;
+              const diffMetadata: Record<string, unknown> = { expectedStartsAt: appt.startsAt.toISOString() };
+              for (const k of [
+                'statusLogId',
+                'oldStartsAt',
+                'newStartsAt',
+                'oldDoctorName',
+                'newDoctorName',
+                'oldBranchName',
+                'newBranchName',
+                'reason',
+                'cancelledByRole',
+                'fromStatus',
+                'status',
+              ] as const) {
+                if (typeof payload[k] === 'string' && payload[k]) diffMetadata[k] = payload[k];
+              }
               for (const channel of action.channels) {
                 if (channel === 'IN_APP') continue;
+                // Avoid sending duplicate WhatsApp text when the webhook already delivered this exact transition in-band.
+                if (channel === 'WHATSAPP' && statusLogId) {
+                  const directKey = `wa-direct:${appt.id}:${eventType}:${statusLogId}`.slice(0, 180);
+                  const alreadySentDirect = await tx.notificationDelivery.findFirst({
+                    where: {
+                      tenantId,
+                      idempotencyKey: directKey,
+                      status: { in: ['ACCEPTED', 'SENT', 'DELIVERED', 'READ'] },
+                    },
+                    select: { id: true },
+                  });
+                  if (alreadySentDirect) continue;
+                }
                 const template = await this.findTemplate(tx, tenantId, channel, eventType, templateCode, language);
                 const idempotencyKey = `${job.dedupeKey}:pat:${rule.id}:${channel}`.slice(0, 180);
                 const existing = await tx.notificationDelivery.findUnique({
@@ -429,7 +521,7 @@ export class AutomationService {
                     status: 'QUEUED',
                     scheduledFor,
                     idempotencyKey,
-                    metadata: { expectedStartsAt: appt.startsAt.toISOString() },
+                    metadata: diffMetadata as Prisma.InputJsonObject,
                   },
                   select: { id: true },
                 });
@@ -584,7 +676,7 @@ export class AutomationService {
           AND tenant_id = ${tenantId}::uuid
           AND (
             (status = 'QUEUED' AND scheduled_for <= ${now})
-            OR (status = 'FAILED' AND (next_retry_at IS NULL OR next_retry_at <= ${now}))
+            OR (status IN ('FAILED', 'RETRYING') AND (next_retry_at IS NULL OR next_retry_at <= ${now}))
           )
           AND (locked_at IS NULL OR locked_at < ${staleBefore})
         RETURNING id
@@ -638,7 +730,9 @@ export class AutomationService {
               appointmentNumber: true,
               status: true,
               startsAt: true,
-              branch: { select: { name: true, addressLine: true, city: true, state: true } },
+              cancellationReason: true,
+              decisionReason: true,
+              branch: { select: { name: true, phone: true, addressLine: true, city: true, state: true } },
               doctorProfile: { select: { membership: { select: { displayName: true } } } },
             },
           })
@@ -670,12 +764,28 @@ export class AutomationService {
         return { skip: true as const, status: 'SKIPPED' };
       }
 
-      // Live consent & preference check (honors withdrawals made after scheduling).
-      const consented = await isConsented(tx, tenantId, row.patientId, 'APPOINTMENT_MESSAGES');
-      if (!consented) {
+      // Live consent & privacy-notice check separated by notification category (never bypasses consent or withdrawals).
+      const category = classifyNotificationCategory(row.eventType);
+      const consent = await getConsentState(tx, tenantId, row.patientId, 'APPOINTMENT_MESSAGES');
+      if (consent.state !== 'GRANTED') {
+        const failureCode = consent.state === 'PRIVACY_NOTICE_MISSING' ? 'NO_PRIVACY_NOTICE' : 'NO_MESSAGE_CONSENT';
+        let failureReason: string;
+        if (consent.state === 'WITHDRAWN') {
+          failureReason = 'Patient withdrew APPOINTMENT_MESSAGES consent.';
+        } else if (consent.state === 'PRIVACY_NOTICE_MISSING') {
+          failureReason = category === 'REMINDER'
+            ? 'Automated reminders require a published clinic privacy notice and active APPOINTMENT_MESSAGES consent.'
+            : category === 'BOOKING_TRANSACTIONAL' || category === 'APPOINTMENT_UPDATE'
+              ? 'Clinic has not published a privacy notice yet, so patient consent for booking confirmations and updates could not be recorded.'
+              : 'Clinic has not published a privacy notice yet, so message consent could not be recorded.';
+        } else {
+          failureReason = category === 'REMINDER'
+            ? 'Automated reminders require active APPOINTMENT_MESSAGES consent.'
+            : 'Patient has not granted APPOINTMENT_MESSAGES consent.';
+        }
         await tx.notificationDelivery.update({
           where: { id: row.id },
-          data: { status: 'SKIPPED', lockedAt: null, failureCode: 'NO_MESSAGE_CONSENT', failureReason: 'Patient has not granted or withdrew APPOINTMENT_MESSAGES consent.' },
+          data: { status: 'SKIPPED', lockedAt: null, failureCategory: 'CONSENT', failureCode, failureReason, lastErrorAt: now },
         });
         return { skip: true as const, status: 'SKIPPED' };
       }
@@ -691,7 +801,7 @@ export class AutomationService {
         if (disabled) {
           await tx.notificationDelivery.update({
             where: { id: row.id },
-            data: { status: 'SKIPPED', lockedAt: null, failureCode: 'CHANNEL_DISABLED_BY_PREFERENCE', failureReason: `Patient disabled ${row.channel} notifications.` },
+            data: { status: 'SKIPPED', lockedAt: null, failureCategory: 'CONSENT', failureCode: 'CHANNEL_DISABLED_BY_PREFERENCE', failureReason: `Patient disabled ${row.channel} notifications.`, lastErrorAt: now },
           });
           return { skip: true as const, status: 'SKIPPED' };
         }
@@ -711,7 +821,7 @@ export class AutomationService {
 
       const clinic = await tx.clinic.findUnique({
         where: { id: tenantId },
-        select: { name: true, timezone: true, addressLine: true, city: true, state: true },
+        select: { name: true, phone: true, timezone: true, addressLine: true, city: true, state: true },
       });
       await this.ensureDefaults(tx, tenantId);
       const patientLanguage = await this.resolvePatientLanguage(tx, tenantId, row.patientId);
@@ -741,15 +851,57 @@ export class AutomationService {
         appt?.branch.city ?? clinic?.city,
         appt?.branch.state ?? clinic?.state,
       ].filter(Boolean);
+      const oldStartsAt = typeof meta.oldStartsAt === 'string' && !Number.isNaN(Date.parse(meta.oldStartsAt))
+        ? new Date(meta.oldStartsAt)
+        : null;
+      const newStartsAt = typeof meta.newStartsAt === 'string' && !Number.isNaN(Date.parse(meta.newStartsAt))
+        ? new Date(meta.newStartsAt)
+        : appt?.startsAt ?? null;
+      const currentDoctorName = appt?.doctorProfile.membership.displayName ?? '';
+      const currentBranchName = appt?.branch.name ?? '';
+      const statusLogReason = typeof meta.statusLogId === 'string' && meta.statusLogId
+        ? (await tx.appointmentStatusLog.findFirst({
+            where: { id: meta.statusLogId, tenantId },
+            select: { reason: true },
+          }))?.reason ?? null
+        : null;
+      const reasonText = typeof meta.reason === 'string' && meta.reason.trim()
+        ? meta.reason.trim()
+        : (statusLogReason?.trim() || appt?.cancellationReason || appt?.decisionReason || (effectiveLanguage === 'hi' ? 'निर्दिष्ट नहीं' : 'Not specified'));
+      const rawStatus = typeof meta.status === 'string' && meta.status.trim()
+        ? meta.status.trim()
+        : (appt?.status ?? '');
+      const cancelledByRaw = typeof meta.cancelledByRole === 'string' ? meta.cancelledByRole : '';
+      const cancelledByLabel = cancelledByRaw === 'PATIENT'
+        ? (effectiveLanguage === 'hi' ? 'मरीज़' : 'Patient')
+        : cancelledByRaw === 'RECEPTIONIST'
+          ? (effectiveLanguage === 'hi' ? 'रिसेप्शनिस्ट' : 'Receptionist')
+          : cancelledByRaw === 'CLINIC_ADMIN'
+            ? (effectiveLanguage === 'hi' ? 'क्लिनिक एडमिन' : 'Clinic admin')
+            : cancelledByRaw === 'DOCTOR'
+              ? (effectiveLanguage === 'hi' ? 'डॉक्टर' : 'Doctor')
+              : '';
       const vars: TemplateVariableMap = {
         patient_name: patient.fullName,
-        doctor_name: appt?.doctorProfile.membership.displayName ?? '',
+        doctor_name: typeof meta.newDoctorName === 'string' && meta.newDoctorName ? meta.newDoctorName : currentDoctorName,
         clinic_name: clinic?.name ?? 'Clinic',
-        branch_name: appt?.branch.name ?? '',
+        branch_name: typeof meta.newBranchName === 'string' && meta.newBranchName ? meta.newBranchName : currentBranchName,
         appointment_number: appt?.appointmentNumber ?? '',
-        appointment_date: appt ? formatLocalDate(appt.startsAt, timezone, effectiveLanguage) : '',
-        appointment_time: appt ? formatLocalTime(appt.startsAt, timezone, effectiveLanguage) : '',
+        appointment_date: newStartsAt ? formatLocalDate(newStartsAt, timezone, effectiveLanguage) : '',
+        appointment_time: newStartsAt ? formatLocalTime(newStartsAt, timezone, effectiveLanguage) : '',
         clinic_address: addressParts.join(', '),
+        old_date: oldStartsAt ? formatLocalDate(oldStartsAt, timezone, effectiveLanguage) : '',
+        old_time: oldStartsAt ? formatLocalTime(oldStartsAt, timezone, effectiveLanguage) : '',
+        new_date: newStartsAt ? formatLocalDate(newStartsAt, timezone, effectiveLanguage) : '',
+        new_time: newStartsAt ? formatLocalTime(newStartsAt, timezone, effectiveLanguage) : '',
+        old_doctor_name: typeof meta.oldDoctorName === 'string' && meta.oldDoctorName ? meta.oldDoctorName : currentDoctorName,
+        new_doctor_name: typeof meta.newDoctorName === 'string' && meta.newDoctorName ? meta.newDoctorName : currentDoctorName,
+        old_branch_name: typeof meta.oldBranchName === 'string' && meta.oldBranchName ? meta.oldBranchName : currentBranchName,
+        new_branch_name: typeof meta.newBranchName === 'string' && meta.newBranchName ? meta.newBranchName : currentBranchName,
+        reason: reasonText,
+        status: rawStatus.replaceAll('_', ' '),
+        cancelled_by: cancelledByLabel,
+        reception_phone: appt?.branch.phone ?? clinic?.phone ?? '',
       };
       const phone = patient.phoneEncrypted ? cipher.decrypt('patients.phone_encrypted', patient.id, patient.phoneEncrypted) : null;
 
@@ -849,34 +1001,121 @@ export class AutomationService {
     res: { status: 'ACCEPTED' | 'SKIPPED' | 'SUPPRESSED' | 'FAILED'; providerName: string; providerMessageId?: string; failureCode?: string; failureReason?: string },
     now: Date,
   ): Promise<boolean> {
-    const retryable = res.status === 'FAILED'
-      && attemptCount < maxAttempts
-      && res.failureCode !== 'SMS_NOT_CONFIGURED'
-      && res.failureCode !== 'EMAIL_NOT_CONFIGURED'
-      && res.failureCode !== 'INVALID_CREDENTIALS';
+    const failureCategory = classifyDeliveryFailure(res.status, res.failureCode);
+    const isPermanent = failureCategory === 'PERMANENT';
+    const retryable = res.status === 'FAILED' && !isPermanent && attemptCount < maxAttempts;
+    const exhausted = res.status === 'FAILED' && (isPermanent || attemptCount >= maxAttempts);
+    const nextStatus = res.status === 'FAILED'
+      ? (retryable ? 'RETRYING' : 'EXHAUSTED')
+      : res.status;
 
-    await this.db.tenant({ tenantId, userId: '' }, (tx) =>
-      tx.notificationDelivery.update({
+    await this.db.tenant({ tenantId, userId: '' }, async (tx) => {
+      const updated = await tx.notificationDelivery.update({
         where: { id: deliveryId },
         data: {
-          status: res.status,
+          status: nextStatus,
           lockedAt: null,
           providerName: res.providerName,
           ...(res.providerMessageId ? { providerMessageId: res.providerMessageId } : {}),
           ...(recipientMasked ? { recipientMasked } : {}),
           attemptCount,
-          ...(res.status === 'ACCEPTED' ? { acceptedAt: now, nextRetryAt: null, failureCode: null, failureReason: null } : {}),
-          ...(res.status === 'SKIPPED' || res.status === 'SUPPRESSED' ? { nextRetryAt: null, failureCode: res.failureCode ?? null, failureReason: res.failureReason ?? null } : {}),
+          ...(res.status === 'ACCEPTED'
+            ? { acceptedAt: now, nextRetryAt: null, failureCategory: null, failureCode: null, failureReason: null, deadLetteredAt: null }
+            : {}),
+          ...(res.status === 'SKIPPED' || res.status === 'SUPPRESSED'
+            ? { nextRetryAt: null, failureCategory: 'CONSENT', failureCode: res.failureCode ?? null, failureReason: res.failureReason ?? null, lastErrorAt: now }
+            : {}),
           ...(res.status === 'FAILED'
             ? {
+                failureCategory,
                 failureCode: res.failureCode ?? 'SEND_FAILED',
                 failureReason: res.failureReason ?? 'Delivery failed',
+                lastErrorAt: now,
                 nextRetryAt: retryable ? new Date(now.getTime() + computeNotificationBackoffMs(attemptCount)) : null,
+                ...(exhausted ? { deadLetteredAt: now } : {}),
               }
             : {}),
         },
-      }),
-    );
+        select: {
+          id: true,
+          appointmentId: true,
+          patientId: true,
+          eventType: true,
+          channel: true,
+          appointment: { select: { appointmentNumber: true, branchId: true } },
+        },
+      });
+
+      await tx.messageDeliveryAttempt.create({
+        data: {
+          tenantId,
+          deliveryId,
+          attemptNumber: attemptCount,
+          status: nextStatus,
+          providerName: res.providerName,
+          providerMessageId: res.providerMessageId ?? null,
+          failureCategory,
+          failureCode: res.failureCode ?? null,
+          failureReason: res.failureReason ?? null,
+          attemptedAt: now,
+        },
+      });
+
+      // Escalate exhausted/permanent critical failures to authorized clinic staff (never marketing/routine).
+      if (exhausted && CRITICAL_ESCALATION_EVENTS.has(updated.eventType)) {
+        await tx.messageEscalation.upsert({
+          where: { tenantId_deliveryId: { tenantId, deliveryId } },
+          create: {
+            tenantId,
+            deliveryId,
+            appointmentId: updated.appointmentId,
+            patientId: updated.patientId,
+            eventType: updated.eventType,
+            failureCategory: failureCategory ?? 'TEMPORARY',
+            failureCode: res.failureCode ?? 'SEND_FAILED',
+            failureReason: res.failureReason ?? 'Delivery exhausted retries',
+            attempts: attemptCount,
+            status: 'OPEN',
+          },
+          update: {
+            failureCategory: failureCategory ?? 'TEMPORARY',
+            failureCode: res.failureCode ?? 'SEND_FAILED',
+            failureReason: res.failureReason ?? 'Delivery exhausted retries',
+            attempts: attemptCount,
+            status: 'OPEN',
+            resolvedAt: null,
+            resolvedByMembershipId: null,
+          },
+        });
+
+        const staff = await tx.membership.findMany({
+          where: {
+            tenantId,
+            status: 'ACTIVE',
+            OR: [{ roles: { has: 'CLINIC_ADMIN' } }, { roles: { has: 'RECEPTIONIST' } }],
+          },
+          select: { id: true, userId: true },
+        });
+        if (staff.length > 0) {
+          const ref = updated.appointment?.appointmentNumber ? ` ${updated.appointment.appointmentNumber}` : '';
+          await tx.notification.createMany({
+            data: staff.map((m) => ({
+              tenantId,
+              recipientUserId: m.userId,
+              recipientMembershipId: m.id,
+              appointmentId: updated.appointmentId,
+              eventType: 'notification.delivery_escalated',
+              severity: 'ALERT' as const,
+              title: `${updated.channel} delivery failed`,
+              body: `Critical notification (${updated.eventType})${ref} failed after ${attemptCount} attempt(s): ${(res.failureReason ?? res.failureCode ?? 'provider error').slice(0, 180)}`,
+              linkPath: `/c/${tenantId}/settings/notifications`,
+              dedupeKey: `delivery-esc:${deliveryId}:${m.userId}`.slice(0, 160),
+            })),
+            skipDuplicates: true,
+          });
+        }
+      }
+    });
     return retryable;
   }
 
@@ -1009,6 +1248,16 @@ export class AutomationService {
         return { title: 'Appointment rejected', body: `Appointment${refPart}${docPart} was rejected.` };
       case 'appointment.rescheduled':
         return { title: 'Appointment rescheduled', body: `Appointment${refPart}${docPart} was rescheduled.` };
+      case 'appointment.date_changed':
+        return { title: 'Appointment date changed', body: `Appointment${refPart}${docPart} date was updated.` };
+      case 'appointment.time_changed':
+        return { title: 'Appointment time changed', body: `Appointment${refPart}${docPart} time was updated.` };
+      case 'appointment.doctor_changed':
+        return { title: 'Appointment doctor changed', body: `Appointment${refPart} was reassigned${docPart}.` };
+      case 'appointment.branch_changed':
+        return { title: 'Appointment branch changed', body: `Appointment${refPart}${docPart} branch was updated.` };
+      case 'appointment.status_changed':
+        return { title: 'Appointment status updated', body: `Appointment${refPart}${docPart} status changed.` };
       case 'appointment.cancelled':
         return { title: 'Appointment cancelled', body: `Appointment${refPart}${docPart} was cancelled.` };
       case 'appointment.expired':
@@ -1099,7 +1348,7 @@ export class AutomationService {
               tenantId,
               OR: [
                 { status: 'QUEUED', scheduledFor: { lte: now } },
-                { status: 'FAILED', nextRetryAt: { lte: now } },
+                { status: { in: ['FAILED', 'RETRYING'] }, nextRetryAt: { lte: now } },
               ],
             },
             orderBy: [{ scheduledFor: 'asc' }, { id: 'asc' }],

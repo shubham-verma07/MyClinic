@@ -22,6 +22,8 @@ export type AuditAction =
   | GoogleCalendarAction
   | 'whatsapp.configured' | 'whatsapp.disconnected' | 'whatsapp.openwa_session_started' | 'whatsapp.openwa_logged_out'
   | 'whatsapp.manual_reply_sent' | 'whatsapp.conversation_updated' | 'whatsapp.automation_updated'
+  | 'whatsapp.conversation_takeover' | 'whatsapp.conversation_handback' | 'whatsapp.conversation_assigned'
+  | 'whatsapp.conversation_note_added' | 'whatsapp.conversation_resumed'
   | 'billing.plan_created' | 'billing.plan_updated' | 'billing.subscription_updated'
   | NotificationAction;
 
@@ -38,12 +40,23 @@ export type NotificationAction =
   | 'notification_rule.enabled' | 'notification_rule.disabled'
   | 'notification_provider.configured' | 'notification_provider.disabled'
   | 'notification_delivery.retried'
+  | 'notification_escalation.resolved'
   | 'notification_preferences.updated';
 
 export type AppointmentAction =
   | 'appointment.created' | 'appointment.approved' | 'appointment.rejected'
   | 'appointment.reschedule_requested' | 'appointment.rescheduled' | 'appointment.reschedule_expired'
-  | 'appointment.cancelled' | 'appointment.expired' | 'appointment.completed' | 'appointment.no_show';
+  | 'appointment.cancelled' | 'appointment.expired' | 'appointment.completed' | 'appointment.no_show'
+  | 'appointment.patient_reassigned'
+  | 'waitlist.created' | 'waitlist.updated' | 'waitlist.cancelled' | 'waitlist.paused' | 'waitlist.resumed'
+  | 'waitlist.offer_sent' | 'waitlist.offer_accepted' | 'waitlist.offer_declined' | 'waitlist.offer_expired'
+  | 'appointment.walk_in_created' | 'appointment.checked_in' | 'appointment.checked_out'
+  | 'queue.called' | 'queue.consultation_started' | 'queue.completed' | 'queue.returned_to_waiting' | 'queue.priority_changed'
+  | 'no_show.flagged' | 'no_show.confirmed' | 'no_show.excused' | 'no_show.late_arrival'
+  | 'substitution.requested' | 'substitution.accepted' | 'substitution.rejected' | 'substitution.applied'
+  | 'feedback.requested' | 'feedback.submitted' | 'feedback.followed_up'
+  | 'patient.preferences_updated'
+  | 'appointment.rebooked';
 
 /** Also kept, with details, in the schedule history of the doctor. */
 export type ScheduleAction =
@@ -57,7 +70,9 @@ export interface AuditEntry {
     | 'doctor' | 'schedule' | 'leave' | 'holiday' | 'appointment'
     | 'google_calendar_account' | 'calendar_conflict'
     | 'whatsapp_account' | 'whatsapp_conversation' | 'subscription_plan' | 'subscription'
-    | 'notification_template' | 'notification_rule' | 'notification_provider' | 'notification_delivery' | 'notification_preference';
+    | 'notification_template' | 'notification_rule' | 'notification_provider' | 'notification_delivery' | 'notification_preference'
+    | 'waiting_list_entry' | 'waiting_list_offer' | 'patient_check_in' | 'queue_entry' | 'no_show_review'
+    | 'doctor_substitution_request' | 'patient_feedback' | 'patient_preference' | 'rebooking_event';
   entityId: string;
   tenantId?: string;
   metadata?: Prisma.InputJsonObject;

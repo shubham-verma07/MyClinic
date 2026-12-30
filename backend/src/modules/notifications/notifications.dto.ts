@@ -465,6 +465,12 @@ export class UpdateAutomationRuleDto {
   actions?: AutomationActionDto[];
 }
 
+export const FAILURE_CATEGORIES = ['TEMPORARY', 'PERMANENT', 'CONSENT'] as const;
+export type FailureCategory = (typeof FAILURE_CATEGORIES)[number];
+
+export const ESCALATION_STATUSES = ['OPEN', 'ACKNOWLEDGED', 'RESOLVED'] as const;
+export type EscalationStatus = (typeof ESCALATION_STATUSES)[number];
+
 export class DeliveryLogQuery extends PageQuery {
   @ApiPropertyOptional({ enum: NotificationChannel })
   @IsOptional()
@@ -476,6 +482,22 @@ export class DeliveryLogQuery extends PageQuery {
   @IsEnum(NotificationDeliveryStatus)
   status?: NotificationDeliveryStatus;
 
+  @ApiPropertyOptional({ enum: FAILURE_CATEGORIES })
+  @IsOptional()
+  @IsIn(FAILURE_CATEGORIES)
+  failureCategory?: FailureCategory;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  provider?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsUUID()
+  branchId?: string;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
@@ -486,6 +508,43 @@ export class DeliveryLogQuery extends PageQuery {
   @IsOptional()
   @IsUUID()
   appointmentId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  from?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  to?: string;
+}
+
+export class EscalationQuery extends PageQuery {
+  @ApiPropertyOptional({ enum: ESCALATION_STATUSES })
+  @IsOptional()
+  @IsIn(ESCALATION_STATUSES)
+  status?: EscalationStatus;
+
+  @ApiPropertyOptional({ enum: FAILURE_CATEGORIES })
+  @IsOptional()
+  @IsIn(FAILURE_CATEGORIES)
+  failureCategory?: FailureCategory;
+}
+
+export class ResolveEscalationDto {
+  @ApiPropertyOptional({ enum: ['ACKNOWLEDGED', 'RESOLVED'], default: 'RESOLVED' })
+  @IsOptional()
+  @IsIn(['ACKNOWLEDGED', 'RESOLVED'])
+  status?: 'ACKNOWLEDGED' | 'RESOLVED';
+
+  @ApiPropertyOptional({ maxLength: 1000 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  internalNote?: string;
 }
 
 export class ConfigureProviderDto {

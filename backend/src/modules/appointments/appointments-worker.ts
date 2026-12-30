@@ -3,6 +3,10 @@ import { Prisma } from '../../generated/prisma/client.js';
 import type { AppointmentStatus } from '../../generated/prisma/enums.js';
 import type { AuditService } from '../audit/audit.service.js';
 import type { OutboxService } from '../notifications/outbox.service.js';
+import { processDueFeedbackForClinic } from '../operations/feedback.service.js';
+import { flagEligibleNoShowsForClinic } from '../operations/no-show.service.js';
+import { expireDueWaitlistOffersForClinic } from '../operations/waiting-list.service.js';
+import type { AvailabilityService } from '../scheduling/availability.service.js';
 import { APPOINTMENT_TRANSITIONS } from './appointments.port.js';
 
 const BATCH = 100;
@@ -19,6 +23,14 @@ export interface AppointmentWorkerResult {
   sentEvents: number;
   failedEvents: number;
   deadEvents: number;
+  expiredWaitlistOffers: number;
+  expiredWaitlistEntries: number;
+  reOfferedWaitlist: number;
+  flaggedNoShows: number;
+  feedbackSent: number;
+  feedbackReminded: number;
+  feedbackSkipped: number;
+  feedbackExpired: number;
 }
 
 export interface ClaimedOutboxJob {
@@ -39,6 +51,8 @@ export interface AppointmentWorkerOptions {
   now?: Date;
   /** Optional delivery hook; defaults to no-op dispatch for INTERNAL events only. */
   deliver?: OutboxDeliveryHandler;
+  /** Optional AvailabilityService used for waiting-list offer expiry re-matching. */
+  availability?: AvailabilityService;
 }
 
 export function computeOutboxBackoffMs(attempts: number): number {
@@ -488,6 +502,14 @@ export async function runAppointmentWorkerTick(
     sentEvents: 0,
     failedEvents: 0,
     deadEvents: 0,
+    expiredWaitlistOffers: 0,
+    expiredWaitlistEntries: 0,
+    reOfferedWaitlist: 0,
+    flaggedNoShows: 0,
+    feedbackSent: 0,
+    feedbackReminded: 0,
+    feedbackSkipped: 0,
+    feedbackExpired: 0,
   };
 
   const clinics = await db.platform('', (tx) => tx.clinic.findMany({ select: { id: true } }));
@@ -510,6 +532,21 @@ export async function runAppointmentWorkerTick(
     result.sentEvents += dispatched.sentEvents;
     result.failedEvents += dispatched.failedEvents;
     result.deadEvents += dispatched.deadEvents;
+
+    if (opts.availability) {
+      const wl = await expireDueWaitlistOffersForClinic(db, audit, outbox, opts.availability, tenantId, now);
+      result.expiredWaitlistOffers += wl.expiredOffers;
+      result.expiredWaitlistEntries += wl.expiredEntries;
+      result.reOfferedWaitlist += wl.reOffered;
+    }
+
+    result.flaggedNoShows += await flagEligibleNoShowsForClinic(db, audit, tenantId, now);
+
+    const fb = await processDueFeedbackForClinic(db, audit, outbox, tenantId, now);
+    result.feedbackSent += fb.sent;
+    result.feedbackReminded += fb.reminded;
+    result.feedbackSkipped += fb.skipped;
+    result.feedbackExpired += fb.expired;
   }
 
   return result;

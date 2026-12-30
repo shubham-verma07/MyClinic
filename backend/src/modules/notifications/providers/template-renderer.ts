@@ -10,6 +10,16 @@ const VARIABLE_ALIASES: Readonly<Record<string, keyof TemplateVariableMap>> = {
   appointmentDate: 'appointment_date',
   appointmentTime: 'appointment_time',
   clinicAddress: 'clinic_address',
+  oldDate: 'old_date',
+  oldTime: 'old_time',
+  newDate: 'new_date',
+  newTime: 'new_time',
+  oldDoctorName: 'old_doctor_name',
+  newDoctorName: 'new_doctor_name',
+  oldBranchName: 'old_branch_name',
+  newBranchName: 'new_branch_name',
+  cancelledBy: 'cancelled_by',
+  receptionPhone: 'reception_phone',
 };
 const VARIABLE_PATTERN = /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g;
 const DANGEROUS_MARKUP_PATTERN =

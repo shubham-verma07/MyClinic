@@ -5,13 +5,17 @@ import type { Env } from '../../../../config/env.js';
 import { parseWhatsappWebhook, verifyMetaSignature } from '../../whatsapp.security.js';
 import type {
   ParsedProviderWebhook,
+  SendInteractiveButtonsInput,
+  SendInteractiveListInput,
   SendMessageResult,
+  SendPollMessageInput,
   SendTemplateMessageInput,
   SendTextMessageInput,
   SessionStatusResult,
   WebhookValidationInput,
   WebhookValidationResult,
   WhatsappProvider,
+  WhatsappProviderCapabilities,
 } from '../whatsapp-provider.interface.js';
 
 /**
@@ -22,6 +26,11 @@ import type {
 @Injectable()
 export class MetaCloudApiProvider implements WhatsappProvider {
   readonly kind = 'meta' as const;
+  readonly capabilities: WhatsappProviderCapabilities = {
+    interactiveButtons: true,
+    interactiveList: true,
+    polls: false,
+  };
 
   constructor(private readonly config: ConfigService<Env, true>) {}
 
@@ -45,6 +54,18 @@ export class MetaCloudApiProvider implements WhatsappProvider {
     this.assertInactiveRefusal();
   }
 
+  async sendInteractiveButtons(_input: SendInteractiveButtonsInput): Promise<SendMessageResult> {
+    this.assertInactiveRefusal();
+  }
+
+  async sendInteractiveList(_input: SendInteractiveListInput): Promise<SendMessageResult> {
+    this.assertInactiveRefusal();
+  }
+
+  async sendPollMessage(_input: SendPollMessageInput): Promise<SendMessageResult> {
+    this.assertInactiveRefusal();
+  }
+
   async sendTemplateMessage(_input: SendTemplateMessageInput): Promise<SendMessageResult> {
     this.assertInactiveRefusal();
   }
@@ -60,6 +81,7 @@ export class MetaCloudApiProvider implements WhatsappProvider {
         timestamp: m.timestamp,
         type: m.type,
         text: m.text,
+        ...(m.selectedOptionId ? { selectedOptionId: m.selectedOptionId } : {}),
       })),
       statuses: parsed.statuses.map((s) => ({
         provider: 'meta',

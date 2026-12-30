@@ -28,6 +28,8 @@ import {
   formatEventLabel,
   formatQuietWindow,
   LANGUAGE_LABELS,
+  type FailureCategory,
+  type MessageEscalationItem,
   type NotificationChannel,
   type NotificationDeliveryItem,
   type NotificationDeliverySummary,
@@ -38,7 +40,13 @@ import {
 import { useClinic } from '@/lib/session'
 import type { Page } from '@/lib/types'
 
-type AdminTab = 'rules' | 'templates' | 'deliveries' | 'providers'
+type AdminTab = 'rules' | 'templates' | 'deliveries' | 'failures' | 'providers'
+
+const FAILURE_CATEGORY_FILTERS = {
+  TEMPORARY: 'Temporary',
+  PERMANENT: 'Permanent',
+  CONSENT: 'Consent blocked',
+}
 
 const CHANNEL_FILTERS = {
   WHATSAPP: 'WhatsApp',
@@ -58,6 +66,8 @@ const DELIVERY_STATUS_FILTERS = {
   DELIVERED: 'Delivered',
   READ: 'Read',
   FAILED: 'Failed',
+  RETRYING: 'Retrying',
+  EXHAUSTED: 'Exhausted (DLQ)',
   SKIPPED: 'Skipped',
   SUPPRESSED: 'Suppressed',
   CANCELLED: 'Cancelled',
@@ -69,6 +79,8 @@ export function NotificationsAdminPage() {
   const queryClient = useQueryClient()
   const [tab, setTab] = useState<AdminTab>('rules')
   const [deliveryPage, setDeliveryPage] = useState(1)
+  const [failurePage, setFailurePage] = useState(1)
+  const [failureCategoryFilter, setFailureCategoryFilter] = useState('')
   const [channelFilter, setChannelFilter] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   const [templateChannel, setTemplateChannel] = useState('')
@@ -122,6 +134,44 @@ export function NotificationsAdminPage() {
       `/notification-deliveries${query({ page: deliveryPage, pageSize: 20, channel: channelFilter || undefined, status: statusFilter || undefined })}`,
       { clinicId },
     ),
+  })
+
+  const failures = useQuery({
+    queryKey: ['clinic', clinicId, 'notifications-admin', 'failures', failurePage, channelFilter, failureCategoryFilter],
+    placeholderData: keepPreviousData,
+    enabled: tab === 'failures',
+    queryFn: () => api<Page<NotificationDeliveryItem>>(
+      `/notification-deliveries/failures${query({
+        page: failurePage,
+        pageSize: 20,
+        channel: channelFilter || undefined,
+        failureCategory: (failureCategoryFilter as FailureCategory) || undefined,
+      })}`,
+      { clinicId },
+    ),
+  })
+
+  const escalations = useQuery({
+    queryKey: ['clinic', clinicId, 'notifications-admin', 'escalations', failureCategoryFilter],
+    enabled: tab === 'failures',
+    queryFn: () => api<Page<MessageEscalationItem>>(
+      `/notification-deliveries/escalations${query({ page: 1, pageSize: 20, failureCategory: (failureCategoryFilter as FailureCategory) || undefined })}`,
+      { clinicId },
+    ),
+  })
+
+  const resolveEscalation = useMutation({
+    mutationFn: ({ id, internalNote }: { id: string; internalNote?: string }) =>
+      api(`/notification-deliveries/escalations/${id}/resolve`, {
+        method: 'POST',
+        clinicId,
+        body: { status: 'RESOLVED', ...(internalNote ? { internalNote } : {}) },
+      }),
+    onSuccess: () => {
+      toast.success('Escalation resolved.')
+      void refreshAll()
+    },
+    onError: (err: Error) => toast.error(err.message),
   })
 
   const providers = useQuery({
@@ -280,11 +330,12 @@ export function NotificationsAdminPage() {
       <div className="grid min-w-0 gap-6">
         <Loaded query={summary}>
           {(s) => (
-            <MotionStagger className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+            <MotionStagger className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
               <KpiCard item={{ label: 'Total sent', value: s.totalSent }} />
               <KpiCard item={{ label: 'Delivered', value: s.delivered, tone: 'primary' }} />
-              <KpiCard item={{ label: 'Failed', value: s.failed, tone: s.failed > 0 ? 'danger' : 'default' }} />
-              <KpiCard item={{ label: 'Pending', value: s.pending, tone: s.pending > 0 ? 'amber' : 'default' }} />
+              <KpiCard item={{ label: 'Retrying', value: s.retrying ?? 0, tone: (s.retrying ?? 0) > 0 ? 'amber' : 'default' }} />
+              <KpiCard item={{ label: 'Failed / DLQ', value: s.failed, tone: s.failed > 0 ? 'danger' : 'default' }} />
+              <KpiCard item={{ label: 'Open escalations', value: s.openEscalations ?? 0, tone: (s.openEscalations ?? 0) > 0 ? 'danger' : 'default' }} />
               <KpiCard item={{ label: 'Delivery rate', value: `${s.deliveryRate}%`, tone: 'primary' }} />
             </MotionStagger>
           )}
@@ -299,6 +350,7 @@ export function NotificationsAdminPage() {
             { value: 'rules', label: 'Automation rules' },
             { value: 'templates', label: 'Templates' },
             { value: 'deliveries', label: 'Delivery logs' },
+            { value: 'failures', label: 'Failures & escalations' },
             { value: 'providers', label: 'Providers' },
           ]}
         />
@@ -508,7 +560,7 @@ export function NotificationsAdminPage() {
                             <TableCell className="tabular-nums">{d.attemptCount}/{d.maxAttempts}</TableCell>
                             <TableCell className="max-w-xs break-words text-sm text-muted-foreground">{d.failureReason ?? '—'}</TableCell>
                             <TableCell className="text-right">
-                              {d.status === 'FAILED' && (
+                              {(d.status === 'FAILED' || d.status === 'RETRYING' || d.status === 'EXHAUSTED') && (
                                 <Button size="sm" variant="outline" disabled={retryDelivery.isPending} onClick={() => retryDelivery.mutate(d.id)}>
                                   <RefreshCw aria-hidden className="size-3.5" />
                                   Retry
@@ -525,6 +577,133 @@ export function NotificationsAdminPage() {
               )}
             </Loaded>
           </Panel>
+        )}
+
+        {tab === 'failures' && (
+          <div className="grid min-w-0 gap-5">
+            <Panel
+              title="Critical delivery escalations"
+              className="min-w-0"
+              action={
+                <div className="flex flex-wrap items-center gap-2">
+                  <Filter
+                    label="Category"
+                    all="All categories"
+                    options={FAILURE_CATEGORY_FILTERS}
+                    value={failureCategoryFilter}
+                    onChange={(v) => { setFailureCategoryFilter(v); setFailurePage(1) }}
+                  />
+                </div>
+              }
+            >
+              <Loaded query={escalations}>
+                {(page) => page.items.length === 0 ? (
+                  <Empty>No critical delivery escalations.</Empty>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Appointment</TableHead>
+                          <TableHead>Event</TableHead>
+                          <TableHead>Category</TableHead>
+                          <TableHead>Attempts</TableHead>
+                          <TableHead>Failure</TableHead>
+                          <TableHead>Status</TableHead>
+                          <TableHead className="text-right">Action</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {page.items.map((esc) => (
+                          <TableRow key={esc.id}>
+                            <TableCell className="font-mono text-xs">{esc.appointmentNumber ?? '—'}</TableCell>
+                            <TableCell className="text-sm">{formatEventLabel(esc.eventType)}</TableCell>
+                            <TableCell><Chip tone={esc.failureCategory === 'CONSENT' ? 'bg-muted text-muted-foreground' : 'bg-alert text-alert-foreground'}>{esc.failureCategory}</Chip></TableCell>
+                            <TableCell className="tabular-nums">{esc.attempts}</TableCell>
+                            <TableCell className="max-w-xs break-words text-sm text-muted-foreground">{esc.failureReason ?? esc.failureCode ?? '—'}</TableCell>
+                            <TableCell><StatusBadge tone={esc.status === 'RESOLVED' ? 'good' : 'waiting'}>{esc.status}</StatusBadge></TableCell>
+                            <TableCell className="text-right">
+                              <div className="flex flex-wrap justify-end gap-1.5">
+                                {(esc.deliveryStatus === 'FAILED' || esc.deliveryStatus === 'RETRYING' || esc.deliveryStatus === 'EXHAUSTED') && (
+                                  <Button size="sm" variant="outline" disabled={retryDelivery.isPending} onClick={() => retryDelivery.mutate(esc.deliveryId)}>
+                                    <RefreshCw aria-hidden className="size-3.5" />
+                                    Retry
+                                  </Button>
+                                )}
+                                {esc.status !== 'RESOLVED' && (
+                                  <Button size="sm" variant="outline" disabled={resolveEscalation.isPending} onClick={() => resolveEscalation.mutate({ id: esc.id })}>
+                                    Resolve
+                                  </Button>
+                                )}
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+                )}
+              </Loaded>
+            </Panel>
+
+            <Panel
+              title="Failed, retrying, dead-letter & consent-blocked deliveries"
+              className="min-w-0"
+              action={
+                <Filter label="Channel" all="All channels" options={CHANNEL_FILTERS} value={channelFilter} onChange={(v) => { setChannelFilter(v); setFailurePage(1) }} />
+              }
+            >
+              <Loaded query={failures}>
+                {(page) => page.items.length === 0 ? (
+                  <Empty>No failed, exhausted, or consent-blocked deliveries found.</Empty>
+                ) : (
+                  <>
+                    <div className="overflow-x-auto">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Patient</TableHead>
+                            <TableHead>Appointment</TableHead>
+                            <TableHead>Event</TableHead>
+                            <TableHead>Category</TableHead>
+                            <TableHead>Status</TableHead>
+                            <TableHead>Attempts</TableHead>
+                            <TableHead>Reason</TableHead>
+                            <TableHead className="text-right">Action</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {page.items.map((d) => (
+                            <TableRow key={d.id}>
+                              <TableCell className="text-sm">
+                                <div className="font-medium">{d.patientName ?? '—'}</div>
+                                {d.recipientMasked && <div className="font-mono text-xs text-muted-foreground tabular-nums">{d.recipientMasked}</div>}
+                              </TableCell>
+                              <TableCell className="font-mono text-xs">{d.appointmentNumber ?? '—'}</TableCell>
+                              <TableCell className="text-sm">{formatEventLabel(d.eventType)}</TableCell>
+                              <TableCell><Chip tone={d.failureCategory === 'CONSENT' ? 'bg-muted text-muted-foreground' : 'bg-alert text-alert-foreground'}>{d.failureCategory ?? '—'}</Chip></TableCell>
+                              <TableCell><Chip tone={DELIVERY_STATUS_TONES[d.status]}>{DELIVERY_STATUS_LABELS[d.status]}</Chip></TableCell>
+                              <TableCell className="tabular-nums">{d.attemptCount}/{d.maxAttempts}</TableCell>
+                              <TableCell className="max-w-xs break-words text-sm text-muted-foreground">{d.failureReason ?? d.failureCode ?? '—'}</TableCell>
+                              <TableCell className="text-right">
+                                {(d.status === 'FAILED' || d.status === 'RETRYING' || d.status === 'EXHAUSTED') && (
+                                  <Button size="sm" variant="outline" disabled={retryDelivery.isPending} onClick={() => retryDelivery.mutate(d.id)}>
+                                    <RefreshCw aria-hidden className="size-3.5" />
+                                    Retry
+                                  </Button>
+                                )}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+                    <Pager data={page} onPage={setFailurePage} />
+                  </>
+                )}
+              </Loaded>
+            </Panel>
+          </div>
         )}
 
         {tab === 'providers' && (

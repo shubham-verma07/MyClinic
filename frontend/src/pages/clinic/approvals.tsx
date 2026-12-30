@@ -34,7 +34,7 @@ export function ApprovalsPage() {
   const [branchId, setBranchId] = useState('')
   const [page, setPage] = useState(1)
   const [approvingIds, setApprovingIds] = useState<Set<string>>(() => new Set())
-  const [rowErrors, setRowErrors] = useState<Record<string, string>>({})
+  const [rowErrors, setRowErrors] = useState<Record<string, { message: string; alternatives?: { startsAt: string; endsAt: string }[] }>>({})
   const [rejectTarget, setRejectTarget] = useState<AppointmentListItem | null>(null)
   const [suggestTarget, setSuggestTarget] = useState<AppointmentListItem | null>(null)
   const idempotencyKeysRef = useRef<Map<string, string>>(new Map())
@@ -100,7 +100,18 @@ export function ApprovalsPage() {
       }
     } catch (err) {
       const msg = appointmentErrorMessage(err)
-      setRowErrors((prev) => ({ ...prev, [item.id]: msg }))
+      const details = err instanceof ApiError && err.details && typeof err.details === 'object'
+        ? (err.details as { alternativeSlots?: { startsAt: string; endsAt: string }[] })
+        : undefined
+      setRowErrors((prev) => ({
+        ...prev,
+        [item.id]: {
+          message: msg,
+          ...(Array.isArray(details?.alternativeSlots) && details.alternativeSlots.length > 0
+            ? { alternatives: details.alternativeSlots.slice(0, 3) }
+            : {}),
+        },
+      }))
       toast.error(msg)
       if (err instanceof ApiError && ['APPOINTMENT_EXPIRED', 'INVALID_TRANSITION'].includes(err.code)) {
         idempotencyKeysRef.current.delete(item.id)
@@ -280,7 +291,17 @@ export function ApprovalsPage() {
                           )}
                         </div>
                       </div>
-                      {rowError && <InlineAlert>{rowError}</InlineAlert>}
+                      {rowError && (
+                        <div className="grid gap-1.5">
+                          <InlineAlert>{rowError.message}</InlineAlert>
+                          {rowError.alternatives && rowError.alternatives.length > 0 && (
+                            <p className="text-xs text-muted-foreground tabular-nums">
+                              Next open times:{' '}
+                              {rowError.alternatives.map((s) => formatDateTime(s.startsAt, clinic.timezone)).join(' · ')}
+                            </p>
+                          )}
+                        </div>
+                      )}
                     </m.li>
                   )
                 })}

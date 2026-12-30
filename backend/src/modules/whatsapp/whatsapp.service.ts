@@ -16,7 +16,7 @@ import {
   DEFAULT_AUTOMATION_RULES,
   type AutomationAction,
 } from '../notifications/notification-events.js';
-import { isConsented } from '../privacy/consent.js';
+import { getConsentState, isConsented } from '../privacy/consent.js';
 import { OpenWaClient } from './providers/openwa/openwa.client.js';
 import { toOpenWaChatId } from './providers/openwa/openwa.mapper.js';
 import { OpenWaProvider, renderOpenWaFallbackText } from './providers/openwa/openwa.provider.js';
@@ -24,9 +24,18 @@ import { sanitizeMessagePreview, WhatsappMessageService } from './services/whats
 import { WhatsappSessionService } from './services/whatsapp-session.service.js';
 import { WhatsappApiError, WhatsappClient } from './whatsapp.client.js';
 import type {
-  ConfigureWhatsappDto, SendWhatsappReplyDto, SendWhatsappTestDto, UpdateWhatsappAutomationDto,
-  UpdateWhatsappConversationDto, WhatsappConversationQuery, WhatsappMessageQuery,
+  AddConversationNoteDto, AssignConversationDto, ConfigureWhatsappDto, ConversationOwnershipActionDto,
+  SendWhatsappReplyDto, SendWhatsappTestDto, UpdateWhatsappAutomationDto, UpdateWhatsappConversationDto,
+  WhatsappConversationQuery, WhatsappMessageQuery,
 } from './whatsapp.dto.js';
+import {
+  DEFAULT_CONVERSATION_EXPIRY_MINUTES,
+  DEFAULT_INACTIVITY_WARNING_MINUTES,
+  DEFAULT_RESUME_WINDOW_MINUTES,
+  isResumableState,
+  loadActiveBranchesInfo,
+  loadBranchDoctorsInfo,
+} from './whatsapp-phase-a.js';
 import { hashVerifyToken, normalizeWhatsappPhone, phoneLast4, sanitizeWhatsappError } from './whatsapp.security.js';
 
 const BATCH = 50;
@@ -86,7 +95,13 @@ export class WhatsappService implements WhatsappMessenger {
         tx.whatsappAccount.findFirst({
           where: { tenantId: ctx.tenantId },
           orderBy: { createdAt: 'asc' },
-          select: { defaultLanguage: true, interactiveBookingEnabled: true },
+          select: {
+            defaultLanguage: true,
+            interactiveBookingEnabled: true,
+            inactivityWarningMinutes: true,
+            conversationExpiryMinutes: true,
+            resumeWindowMinutes: true,
+          },
         }),
         tx.privacyNotice.findFirst({
           where: { tenantId: ctx.tenantId },
@@ -129,18 +144,18 @@ export class WhatsappService implements WhatsappMessenger {
 
       let approvalConfirmationEnabled = true;
       let reminder2hEnabled = true;
+      let reminderLeadMinutes = 120;
       if (confirmRule) {
         const actions = Array.isArray(confirmRule.actions) ? (confirmRule.actions as unknown as AutomationAction[]) : [];
         const notifyPatient = actions.find((a) => a.type === 'notify_patient');
         const scheduleReminders = actions.find((a) => a.type === 'schedule_reminders');
         approvalConfirmationEnabled = confirmRule.enabled
           && Boolean(notifyPatient && notifyPatient.type === 'notify_patient' && notifyPatient.channels.includes('WHATSAPP'));
-        reminder2hEnabled = confirmRule.enabled
-          && Boolean(
-            scheduleReminders
-            && scheduleReminders.type === 'schedule_reminders'
-            && scheduleReminders.reminders.some((r) => r.kind === 'H2' && r.channels.includes('WHATSAPP')),
-          );
+        const h2 = scheduleReminders && scheduleReminders.type === 'schedule_reminders'
+          ? scheduleReminders.reminders.find((r) => r.kind === 'H2')
+          : undefined;
+        reminder2hEnabled = confirmRule.enabled && Boolean(h2 && h2.channels.includes('WHATSAPP'));
+        if (h2?.offsetMinutes) reminderLeadMinutes = h2.offsetMinutes;
       }
 
       const lastSentTimes = [
@@ -167,8 +182,12 @@ export class WhatsappService implements WhatsappMessenger {
         hasPublishedPrivacyNotice: Boolean(privacyNotice),
         defaultLanguage: (account?.defaultLanguage === 'hi' ? 'hi' : 'en') as 'en' | 'hi',
         interactiveBookingEnabled: account?.interactiveBookingEnabled ?? true,
+        inactivityWarningMinutes: account?.inactivityWarningMinutes ?? DEFAULT_INACTIVITY_WARNING_MINUTES,
+        conversationExpiryMinutes: account?.conversationExpiryMinutes ?? DEFAULT_CONVERSATION_EXPIRY_MINUTES,
+        resumeWindowMinutes: account?.resumeWindowMinutes ?? DEFAULT_RESUME_WINDOW_MINUTES,
         approvalConfirmationEnabled,
         reminder2hEnabled,
+        reminderLeadMinutes,
         pendingNotificationCount: pendingCount,
         skippedNoConsentCount,
         failedNotificationCount: failedCount,
@@ -181,7 +200,13 @@ export class WhatsappService implements WhatsappMessenger {
 
   async updateAutomation(ctx: ClinicContext, dto: UpdateWhatsappAutomationDto) {
     await this.db.tenant(ctx, async (tx) => {
-      if (dto.defaultLanguage !== undefined || dto.interactiveBookingEnabled !== undefined) {
+      if (
+        dto.defaultLanguage !== undefined
+        || dto.interactiveBookingEnabled !== undefined
+        || dto.inactivityWarningMinutes !== undefined
+        || dto.conversationExpiryMinutes !== undefined
+        || dto.resumeWindowMinutes !== undefined
+      ) {
         const account = await tx.whatsappAccount.findFirst({
           where: { tenantId: ctx.tenantId },
           orderBy: { createdAt: 'asc' },
@@ -195,62 +220,72 @@ export class WhatsappService implements WhatsappMessenger {
           data: {
             ...(dto.defaultLanguage !== undefined ? { defaultLanguage: dto.defaultLanguage } : {}),
             ...(dto.interactiveBookingEnabled !== undefined ? { interactiveBookingEnabled: dto.interactiveBookingEnabled } : {}),
+            ...(dto.inactivityWarningMinutes !== undefined ? { inactivityWarningMinutes: dto.inactivityWarningMinutes } : {}),
+            ...(dto.conversationExpiryMinutes !== undefined ? { conversationExpiryMinutes: dto.conversationExpiryMinutes } : {}),
+            ...(dto.resumeWindowMinutes !== undefined ? { resumeWindowMinutes: dto.resumeWindowMinutes } : {}),
           },
         });
       }
 
-      if (dto.approvalConfirmationEnabled !== undefined || dto.reminder2hEnabled !== undefined) {
-        let confirmRule = await tx.notificationRule.findFirst({
-          where: { tenantId: ctx.tenantId, code: 'appt_confirmed' },
-        });
-        if (!confirmRule) {
-          const seed = DEFAULT_AUTOMATION_RULES.find((r) => r.code === 'appt_confirmed');
-          if (seed) {
-            confirmRule = await tx.notificationRule.create({
-              data: {
-                tenantId: ctx.tenantId,
-                code: seed.code,
-                name: seed.name,
-                description: seed.description,
-                eventType: seed.eventType,
-                enabled: seed.enabled,
-                channels: seed.channels,
-                templateCode: seed.templateCode,
-                conditions: seed.conditions as Prisma.InputJsonObject,
-                actions: seed.actions as unknown as Prisma.InputJsonArray,
-              },
-            });
+      if (dto.approvalConfirmationEnabled !== undefined || dto.reminder2hEnabled !== undefined || dto.reminderLeadMinutes !== undefined) {
+        const rulesToUpdate = ['appt_confirmed', 'appt_rescheduled', 'appt_date_changed', 'appt_time_changed'];
+        for (const ruleCode of rulesToUpdate) {
+          let rule = await tx.notificationRule.findFirst({
+            where: { tenantId: ctx.tenantId, code: ruleCode },
+          });
+          if (!rule && ruleCode === 'appt_confirmed') {
+            const seed = DEFAULT_AUTOMATION_RULES.find((r) => r.code === 'appt_confirmed');
+            if (seed) {
+              rule = await tx.notificationRule.create({
+                data: {
+                  tenantId: ctx.tenantId,
+                  code: seed.code,
+                  name: seed.name,
+                  description: seed.description,
+                  eventType: seed.eventType,
+                  enabled: seed.enabled,
+                  channels: seed.channels,
+                  templateCode: seed.templateCode,
+                  conditions: seed.conditions as Prisma.InputJsonObject,
+                  actions: seed.actions as unknown as Prisma.InputJsonArray,
+                },
+              });
+            }
           }
-        }
-        if (confirmRule) {
-          const rawActions = Array.isArray(confirmRule.actions)
-            ? (confirmRule.actions as unknown as AutomationAction[])
+          if (!rule) continue;
+          const rawActions = Array.isArray(rule.actions)
+            ? (rule.actions as unknown as AutomationAction[])
             : [];
           const updatedActions = rawActions.map((action) => {
-            if (action.type === 'notify_patient' && dto.approvalConfirmationEnabled !== undefined) {
+            if (ruleCode === 'appt_confirmed' && action.type === 'notify_patient' && dto.approvalConfirmationEnabled !== undefined) {
               const withoutWa = action.channels.filter((c) => c !== 'WHATSAPP');
               return {
                 ...action,
                 channels: dto.approvalConfirmationEnabled ? [...withoutWa, 'WHATSAPP'] : withoutWa,
               };
             }
-            if (action.type === 'schedule_reminders' && dto.reminder2hEnabled !== undefined) {
+            if (action.type === 'schedule_reminders' && (dto.reminder2hEnabled !== undefined || dto.reminderLeadMinutes !== undefined)) {
               const hasH2 = action.reminders.some((r) => r.kind === 'H2');
               const reminders = hasH2
                 ? action.reminders.map((r) => {
                     if (r.kind !== 'H2') return r;
-                    const withoutWa = r.channels.filter((c) => c !== 'WHATSAPP');
+                    const nextChannels = dto.reminder2hEnabled === undefined
+                      ? r.channels
+                      : dto.reminder2hEnabled
+                        ? [...r.channels.filter((c) => c !== 'WHATSAPP'), 'WHATSAPP' as const]
+                        : r.channels.filter((c) => c !== 'WHATSAPP');
                     return {
                       ...r,
-                      channels: dto.reminder2hEnabled ? [...withoutWa, 'WHATSAPP'] : withoutWa,
+                      offsetMinutes: dto.reminderLeadMinutes ?? r.offsetMinutes,
+                      channels: nextChannels,
                     };
                   })
-                : dto.reminder2hEnabled
+                : (dto.reminder2hEnabled ?? true)
                   ? [
                       ...action.reminders,
                       {
                         kind: 'H2' as const,
-                        offsetMinutes: 120,
+                        offsetMinutes: dto.reminderLeadMinutes ?? 120,
                         channels: ['WHATSAPP' as const, 'EMAIL' as const, 'SMS' as const],
                         templateCode: 'appointment_reminder_2h',
                       },
@@ -261,9 +296,9 @@ export class WhatsappService implements WhatsappMessenger {
             return action;
           });
           await tx.notificationRule.update({
-            where: { id: confirmRule.id },
+            where: { id: rule.id },
             data: {
-              ...(dto.approvalConfirmationEnabled === true || dto.reminder2hEnabled === true ? { enabled: true } : {}),
+              ...(ruleCode === 'appt_confirmed' && (dto.approvalConfirmationEnabled === true || dto.reminder2hEnabled === true) ? { enabled: true } : {}),
               actions: updatedActions as unknown as Prisma.InputJsonArray,
             },
           });
@@ -280,6 +315,7 @@ export class WhatsappService implements WhatsappMessenger {
           ...(dto.interactiveBookingEnabled !== undefined ? { interactiveBookingEnabled: dto.interactiveBookingEnabled } : {}),
           ...(dto.approvalConfirmationEnabled !== undefined ? { approvalConfirmationEnabled: dto.approvalConfirmationEnabled } : {}),
           ...(dto.reminder2hEnabled !== undefined ? { reminder2hEnabled: dto.reminder2hEnabled } : {}),
+          ...(dto.reminderLeadMinutes !== undefined ? { reminderLeadMinutes: dto.reminderLeadMinutes } : {}),
         },
       });
     });
@@ -641,8 +677,13 @@ export class WhatsappService implements WhatsappMessenger {
     const where: Prisma.WhatsappConversationWhereInput = {
       tenantId: ctx.tenantId,
       ...(q.status ? { status: q.status } : {}),
+      ...(q.ownerType ? { ownerType: q.ownerType } : {}),
       ...(q.unreadOnly === 'true' ? { unreadCount: { gt: 0 } } : {}),
       ...(q.assignedToMe === 'true' ? { assignedMembershipId: ctx.membershipId } : {}),
+      ...(q.unassignedOnly === 'true' ? { assignedMembershipId: null } : {}),
+      ...(q.waitingOnly === 'true'
+        ? { lastMessageDirection: 'INBOUND', status: { notIn: ['RESOLVED', 'CLOSED'] } }
+        : {}),
       ...(search
         ? {
           OR: [
@@ -664,15 +705,22 @@ export class WhatsappService implements WhatsappMessenger {
           assignedMembershipId: true,
           phoneLast4: true,
           state: true,
+          workflowType: true,
+          ownerType: true,
+          version: true,
           status: true,
           automationPaused: true,
           unreadCount: true,
           lastMessageAt: true,
+          lastInteractionAt: true,
+          handoffRequestedAt: true,
+          handedBackAt: true,
+          resolvedAt: true,
           lastMessageDirection: true,
           lastMessagePreview: true,
           expiresAt: true,
           updatedAt: true,
-          patient: { select: { fullName: true, isVerified: true, registrationSource: true } },
+          patient: { select: { fullName: true, isVerified: true, registrationSource: true, familyRelationship: true } },
         },
       });
       const assigneeIds = rows.flatMap((r) => (r.assignedMembershipId ? [r.assignedMembershipId] : []));
@@ -689,7 +737,9 @@ export class WhatsappService implements WhatsappMessenger {
           patientName: patient?.fullName ?? null,
           patientVerified: patient?.isVerified ?? null,
           patientSource: patient?.registrationSource ?? null,
+          patientRelationship: patient?.familyRelationship ?? null,
           assignedName: r.assignedMembershipId ? (assigneeMap.get(r.assignedMembershipId) ?? null) : null,
+          resumable: isResumableState(r.state) && r.expiresAt > new Date(),
         })),
         total,
         q,
@@ -699,6 +749,7 @@ export class WhatsappService implements WhatsappMessenger {
 
   async getConversationMessages(ctx: ClinicContext, conversationId: string) {
     const cipher = await this.crypto.forTenant(ctx);
+    const now = new Date();
     return this.db.tenant(ctx, async (tx) => {
       const conv = await tx.whatsappConversation.findFirst({
         where: { id: conversationId, tenantId: ctx.tenantId },
@@ -709,16 +760,26 @@ export class WhatsappService implements WhatsappMessenger {
           phoneIndex: true,
           phoneLast4: true,
           state: true,
+          workflowType: true,
+          ownerType: true,
+          version: true,
           status: true,
           automationPaused: true,
           unreadCount: true,
           lastMessageAt: true,
-          patient: { select: { id: true, fullName: true, isVerified: true, registrationSource: true } },
+          lastInteractionAt: true,
+          handoffRequestedAt: true,
+          handedBackAt: true,
+          resolvedAt: true,
+          warningSentAt: true,
+          expiresAt: true,
+          data: true,
+          patient: { select: { id: true, fullName: true, isVerified: true, registrationSource: true, familyRelationship: true } },
         },
       });
       if (!conv) throw AppError.notFound('Conversation');
 
-      const [messages, suppressed, consentRow, assignee] = await Promise.all([
+      const [messages, suppressed, consentInfo, latestApptRow, assignee, historyRows, upcomingAppts, pastAppts] = await Promise.all([
         tx.whatsappMessage.findMany({
           where: {
             tenantId: ctx.tenantId,
@@ -744,12 +805,86 @@ export class WhatsappService implements WhatsappMessenger {
           where: { tenantId_channel_addressIndex: { tenantId: ctx.tenantId, channel: 'WHATSAPP', addressIndex: conv.phoneIndex } },
           select: { reason: true },
         }),
+        getConsentState(tx, ctx.tenantId, conv.patientId, 'APPOINTMENT_MESSAGES', { phoneIndex: conv.phoneIndex }),
         conv.patientId
-          ? isConsented(tx, ctx.tenantId, conv.patientId, 'APPOINTMENT_MESSAGES')
-          : Promise.resolve(false),
+          ? tx.appointment.findFirst({
+              where: { tenantId: ctx.tenantId, patientId: conv.patientId },
+              orderBy: [{ startsAt: 'desc' }, { createdAt: 'desc' }],
+              select: {
+                id: true,
+                appointmentNumber: true,
+                status: true,
+                startsAt: true,
+                branch: { select: { name: true } },
+                doctorProfile: { select: { membership: { select: { displayName: true } } } },
+                notificationDeliveries: {
+                  where: { channel: 'WHATSAPP', recipientType: 'PATIENT' },
+                  orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+                  take: 1,
+                  select: {
+                    eventType: true,
+                    status: true,
+                    failureCode: true,
+                    failureReason: true,
+                  },
+                },
+              },
+            })
+          : Promise.resolve(null),
         conv.assignedMembershipId
           ? tx.membership.findFirst({ where: { id: conv.assignedMembershipId, tenantId: ctx.tenantId }, select: { displayName: true } })
           : Promise.resolve(null),
+        tx.conversationOwnershipHistory.findMany({
+          where: { tenantId: ctx.tenantId, conversationId: conv.id },
+          orderBy: [{ createdAt: 'desc' }],
+          take: 50,
+          select: {
+            id: true,
+            eventType: true,
+            fromOwnerType: true,
+            toOwnerType: true,
+            fromMembershipId: true,
+            toMembershipId: true,
+            actorMembershipId: true,
+            reason: true,
+            note: true,
+            createdAt: true,
+          },
+        }),
+        conv.patientId
+          ? tx.appointment.findMany({
+              where: { tenantId: ctx.tenantId, patientId: conv.patientId, endsAt: { gt: now }, status: { in: ['PENDING_APPROVAL', 'CONFIRMED', 'RESCHEDULE_REQUESTED'] } },
+              orderBy: { startsAt: 'asc' },
+              take: 5,
+              select: {
+                id: true,
+                appointmentNumber: true,
+                status: true,
+                startsAt: true,
+                branch: { select: { name: true } },
+                doctorProfile: { select: { membership: { select: { displayName: true } } } },
+              },
+            })
+          : Promise.resolve([]),
+        conv.patientId
+          ? tx.appointment.findMany({
+              where: {
+                tenantId: ctx.tenantId,
+                patientId: conv.patientId,
+                OR: [{ endsAt: { lte: now } }, { status: { in: ['COMPLETED', 'CANCELLED', 'REJECTED', 'NO_SHOW', 'EXPIRED'] } }],
+              },
+              orderBy: { startsAt: 'desc' },
+              take: 5,
+              select: {
+                id: true,
+                appointmentNumber: true,
+                status: true,
+                startsAt: true,
+                branch: { select: { name: true } },
+                doctorProfile: { select: { membership: { select: { displayName: true } } } },
+              },
+            })
+          : Promise.resolve([]),
       ]);
 
       // Opening the conversation marks inbound messages as read.
@@ -764,11 +899,15 @@ export class WhatsappService implements WhatsappMessenger {
         });
       }
 
-      const senderIds = messages.flatMap((m) => (m.senderMembershipId ? [m.senderMembershipId] : []));
-      const senders = senderIds.length > 0
-        ? await tx.membership.findMany({ where: { tenantId: ctx.tenantId, id: { in: senderIds } }, select: { id: true, displayName: true } })
+      const allMemberIds = [
+        ...messages.flatMap((m) => (m.senderMembershipId ? [m.senderMembershipId] : [])),
+        ...historyRows.flatMap((h) => [h.actorMembershipId, h.toMembershipId, h.fromMembershipId].filter((x): x is string => Boolean(x))),
+      ];
+      const memberRows = allMemberIds.length > 0
+        ? await tx.membership.findMany({ where: { tenantId: ctx.tenantId, id: { in: [...new Set(allMemberIds)] } }, select: { id: true, displayName: true } })
         : [];
-      const senderMap = new Map(senders.map((s) => [s.id, s.displayName]));
+      const memberMap = new Map(memberRows.map((s) => [s.id, s.displayName]));
+      const convData = (conv.data && typeof conv.data === 'object' ? conv.data : {}) as { branchName?: string; doctorName?: string };
 
       return {
         conversation: {
@@ -777,17 +916,67 @@ export class WhatsappService implements WhatsappMessenger {
           patientName: conv.patient?.fullName ?? null,
           patientVerified: conv.patient?.isVerified ?? null,
           patientSource: conv.patient?.registrationSource ?? null,
+          patientRelationship: conv.patient?.familyRelationship ?? null,
           phoneLast4: conv.phoneLast4,
           state: conv.state,
+          workflowType: conv.workflowType,
+          ownerType: conv.ownerType,
+          version: conv.version,
           status: conv.status,
           automationPaused: conv.automationPaused,
           assignedMembershipId: conv.assignedMembershipId,
           assignedName: assignee?.displayName ?? null,
           unreadCount: 0,
+          resumable: isResumableState(conv.state) && conv.expiresAt > now,
+          selectedBranchName: convData.branchName ?? null,
+          selectedDoctorName: convData.doctorName ?? null,
           suppressedReason: suppressed?.reason ?? null,
-          hasMessageConsent: consentRow,
+          hasMessageConsent: consentInfo.state === 'GRANTED',
+          consentState: consentInfo.state,
+          hasPublishedPrivacyNotice: consentInfo.hasPublishedNotice,
+          handoffRequestedAt: conv.handoffRequestedAt,
+          handedBackAt: conv.handedBackAt,
+          resolvedAt: conv.resolvedAt,
+          lastInteractionAt: conv.lastInteractionAt,
+          expiresAt: conv.expiresAt,
+          latestAppointment: latestApptRow
+            ? {
+                id: latestApptRow.id,
+                appointmentNumber: latestApptRow.appointmentNumber,
+                status: latestApptRow.status,
+                startsAt: latestApptRow.startsAt,
+                branchName: latestApptRow.branch.name,
+                doctorName: latestApptRow.doctorProfile.membership.displayName,
+                lastNotificationEvent: latestApptRow.notificationDeliveries[0]?.eventType ?? null,
+                lastNotificationStatus: latestApptRow.notificationDeliveries[0]?.status ?? null,
+                lastNotificationFailureCode: latestApptRow.notificationDeliveries[0]?.failureCode ?? null,
+                lastNotificationFailureReason: latestApptRow.notificationDeliveries[0]?.failureReason ?? null,
+              }
+            : null,
+          upcomingAppointments: upcomingAppts.map((a) => ({
+            id: a.id,
+            appointmentNumber: a.appointmentNumber,
+            status: a.status,
+            startsAt: a.startsAt,
+            branchName: a.branch.name,
+            doctorName: a.doctorProfile.membership.displayName,
+          })),
+          previousAppointments: pastAppts.map((a) => ({
+            id: a.id,
+            appointmentNumber: a.appointmentNumber,
+            status: a.status,
+            startsAt: a.startsAt,
+            branchName: a.branch.name,
+            doctorName: a.doctorProfile.membership.displayName,
+          })),
           lastMessageAt: conv.lastMessageAt,
         },
+        ownershipHistory: historyRows.map((h) => ({
+          ...h,
+          actorName: h.actorMembershipId ? (memberMap.get(h.actorMembershipId) ?? 'Staff') : 'System',
+          toName: h.toMembershipId ? (memberMap.get(h.toMembershipId) ?? null) : null,
+          fromName: h.fromMembershipId ? (memberMap.get(h.fromMembershipId) ?? null) : null,
+        })),
         messages: messages.map((m) => {
           let body: string | null = null;
           if (m.bodyEncrypted) {
@@ -804,7 +993,7 @@ export class WhatsappService implements WhatsappMessenger {
             templateName: m.templateName,
             summary: m.summary,
             body,
-            senderName: m.senderMembershipId ? (senderMap.get(m.senderMembershipId) ?? 'Staff') : null,
+            senderName: m.senderMembershipId ? (memberMap.get(m.senderMembershipId) ?? 'Staff') : null,
             status: m.status,
             errorMessage: m.errorMessage,
             createdAt: m.createdAt,
@@ -838,13 +1027,19 @@ export class WhatsappService implements WhatsappMessenger {
         where: { id: conv.id },
         data: {
           ...(dto.status !== undefined ? { status: dto.status } : {}),
-          ...(dto.automationPaused !== undefined ? { automationPaused: dto.automationPaused } : {}),
+          ...(dto.status === 'RESOLVED' || dto.status === 'CLOSED' ? { resolvedAt: new Date() } : {}),
+          ...(dto.status === 'OPEN' ? { resolvedAt: null } : {}),
+          ...(dto.automationPaused !== undefined ? { automationPaused: dto.automationPaused, ownerType: dto.automationPaused ? 'HUMAN' : 'BOT' } : {}),
+          ...(dto.automationPaused === false ? { handedBackAt: new Date() } : {}),
           ...(dto.assignedMembershipId !== undefined ? { assignedMembershipId: dto.assignedMembershipId } : {}),
           ...(dto.markRead ? { unreadCount: 0 } : {}),
+          version: { increment: 1 },
         },
         select: {
           id: true,
           status: true,
+          ownerType: true,
+          version: true,
           automationPaused: true,
           assignedMembershipId: true,
           unreadCount: true,
@@ -931,11 +1126,17 @@ export class WhatsappService implements WhatsappMessenger {
       status: 'SENT',
     });
 
-    // Replying manually hands the conversation over so the bot pauses until resumed.
+    // Replying manually hands the conversation over so the bot pauses until returned.
     await this.db.tenant(ctx, async (tx) => {
       await tx.whatsappConversation.update({
         where: { id: target.conversationId },
-        data: { status: 'HANDED_OVER', automationPaused: true, unreadCount: 0 },
+        data: {
+          status: 'HANDED_OVER',
+          ownerType: 'HUMAN',
+          automationPaused: true,
+          unreadCount: 0,
+          version: { increment: 1 },
+        },
       });
       await this.audit.record(tx, ctx, {
         action: 'whatsapp.manual_reply_sent',
@@ -947,6 +1148,329 @@ export class WhatsappService implements WhatsappMessenger {
     });
 
     return { id: msgId, providerMessageId: sent.messageId, status: 'SENT' as const };
+  }
+
+  async takeoverConversation(ctx: ClinicContext, conversationId: string, dto: ConversationOwnershipActionDto) {
+    const now = new Date();
+    return this.db.tenant(ctx, async (tx) => {
+      const existing = await tx.whatsappConversation.findFirst({
+        where: { id: conversationId, tenantId: ctx.tenantId },
+        select: { id: true, version: true, ownerType: true, assignedMembershipId: true },
+      });
+      if (!existing) throw AppError.notFound('Conversation');
+      if (dto.expectedVersion !== undefined && existing.version !== dto.expectedVersion) {
+        throw AppError.conflict('CONVERSATION_CONFLICT', 'This conversation was updated by someone else. Refresh and try again.');
+      }
+      const res = await tx.whatsappConversation.updateMany({
+        where: { id: existing.id, tenantId: ctx.tenantId, version: existing.version },
+        data: {
+          ownerType: 'HUMAN',
+          automationPaused: true,
+          status: 'HANDED_OVER',
+          assignedMembershipId: ctx.membershipId,
+          handoffRequestedAt: now,
+          version: { increment: 1 },
+        },
+      });
+      if (res.count === 0) {
+        throw AppError.conflict('CONVERSATION_CONFLICT', 'This conversation was claimed concurrently. Refresh and try again.');
+      }
+      await tx.conversationOwnershipHistory.create({
+        data: {
+          tenantId: ctx.tenantId,
+          conversationId: existing.id,
+          eventType: 'TAKEOVER',
+          fromOwnerType: existing.ownerType,
+          toOwnerType: 'HUMAN',
+          fromMembershipId: existing.assignedMembershipId,
+          toMembershipId: ctx.membershipId,
+          actorMembershipId: ctx.membershipId,
+          reason: dto.reason?.trim() || 'Staff took over conversation',
+        },
+      });
+      await this.audit.record(tx, ctx, {
+        action: 'whatsapp.conversation_takeover',
+        entityType: 'whatsapp_conversation',
+        entityId: existing.id,
+        tenantId: ctx.tenantId,
+        metadata: { previousOwner: existing.ownerType },
+      });
+      return tx.whatsappConversation.findUniqueOrThrow({
+        where: { id: existing.id },
+        select: { id: true, ownerType: true, status: true, automationPaused: true, assignedMembershipId: true, version: true },
+      });
+    });
+  }
+
+  async handbackConversation(ctx: ClinicContext, conversationId: string, dto: ConversationOwnershipActionDto) {
+    const now = new Date();
+    return this.db.tenant(ctx, async (tx) => {
+      const existing = await tx.whatsappConversation.findFirst({
+        where: { id: conversationId, tenantId: ctx.tenantId },
+        select: { id: true, version: true, ownerType: true, assignedMembershipId: true, state: true, expiresAt: true },
+      });
+      if (!existing) throw AppError.notFound('Conversation');
+      if (dto.expectedVersion !== undefined && existing.version !== dto.expectedVersion) {
+        throw AppError.conflict('CONVERSATION_CONFLICT', 'This conversation was updated by someone else. Refresh and try again.');
+      }
+      const resumable = isResumableState(existing.state) && existing.expiresAt > now;
+      const res = await tx.whatsappConversation.updateMany({
+        where: { id: existing.id, tenantId: ctx.tenantId, version: existing.version },
+        data: {
+          ownerType: 'BOT',
+          automationPaused: false,
+          status: 'OPEN',
+          handedBackAt: now,
+          version: { increment: 1 },
+        },
+      });
+      if (res.count === 0) {
+        throw AppError.conflict('CONVERSATION_CONFLICT', 'This conversation was updated concurrently. Refresh and try again.');
+      }
+      await tx.conversationOwnershipHistory.create({
+        data: {
+          tenantId: ctx.tenantId,
+          conversationId: existing.id,
+          eventType: 'HANDBACK',
+          fromOwnerType: existing.ownerType,
+          toOwnerType: 'BOT',
+          fromMembershipId: existing.assignedMembershipId,
+          toMembershipId: null,
+          actorMembershipId: ctx.membershipId,
+          reason: dto.reason?.trim() || 'Returned to bot automation',
+        },
+      });
+      await this.audit.record(tx, ctx, {
+        action: 'whatsapp.conversation_handback',
+        entityType: 'whatsapp_conversation',
+        entityId: existing.id,
+        tenantId: ctx.tenantId,
+        metadata: { resumable, state: existing.state },
+      });
+      return {
+        id: existing.id,
+        ownerType: 'BOT' as const,
+        status: 'OPEN' as const,
+        automationPaused: false,
+        resumable,
+        version: existing.version + 1,
+      };
+    });
+  }
+
+  async assignConversation(ctx: ClinicContext, conversationId: string, dto: AssignConversationDto) {
+    return this.db.tenant(ctx, async (tx) => {
+      const existing = await tx.whatsappConversation.findFirst({
+        where: { id: conversationId, tenantId: ctx.tenantId },
+        select: { id: true, version: true, ownerType: true, assignedMembershipId: true },
+      });
+      if (!existing) throw AppError.notFound('Conversation');
+      if (dto.expectedVersion !== undefined && existing.version !== dto.expectedVersion) {
+        throw AppError.conflict('CONVERSATION_CONFLICT', 'This conversation was updated by someone else. Refresh and try again.');
+      }
+      if (dto.assignedMembershipId) {
+        const member = await tx.membership.findFirst({
+          where: { id: dto.assignedMembershipId, tenantId: ctx.tenantId, status: 'ACTIVE' },
+          select: { id: true },
+        });
+        if (!member) throw AppError.badRequest('INVALID_ASSIGNEE', 'Assigned staff member must belong to this clinic and be active.');
+      }
+      const eventType = existing.assignedMembershipId && dto.assignedMembershipId ? 'REASSIGN' : 'ASSIGN';
+      const updated = await tx.whatsappConversation.update({
+        where: { id: existing.id },
+        data: {
+          assignedMembershipId: dto.assignedMembershipId,
+          ...(dto.assignedMembershipId ? { ownerType: 'HUMAN', automationPaused: true } : {}),
+          version: { increment: 1 },
+        },
+        select: { id: true, assignedMembershipId: true, ownerType: true, status: true, version: true },
+      });
+      await tx.conversationOwnershipHistory.create({
+        data: {
+          tenantId: ctx.tenantId,
+          conversationId: existing.id,
+          eventType,
+          fromOwnerType: existing.ownerType,
+          toOwnerType: updated.ownerType,
+          fromMembershipId: existing.assignedMembershipId,
+          toMembershipId: dto.assignedMembershipId,
+          actorMembershipId: ctx.membershipId,
+          reason: dto.reason?.trim() || null,
+        },
+      });
+      await this.audit.record(tx, ctx, {
+        action: 'whatsapp.conversation_assigned',
+        entityType: 'whatsapp_conversation',
+        entityId: existing.id,
+        tenantId: ctx.tenantId,
+        metadata: { assigned: Boolean(dto.assignedMembershipId), eventType },
+      });
+      return updated;
+    });
+  }
+
+  async addConversationNote(ctx: ClinicContext, conversationId: string, dto: AddConversationNoteDto) {
+    return this.db.tenant(ctx, async (tx) => {
+      const existing = await tx.whatsappConversation.findFirst({
+        where: { id: conversationId, tenantId: ctx.tenantId },
+        select: { id: true },
+      });
+      if (!existing) throw AppError.notFound('Conversation');
+      const entry = await tx.conversationOwnershipHistory.create({
+        data: {
+          tenantId: ctx.tenantId,
+          conversationId: existing.id,
+          eventType: 'NOTE',
+          actorMembershipId: ctx.membershipId,
+          note: dto.note.trim().slice(0, 1000),
+        },
+      });
+      await this.audit.record(tx, ctx, {
+        action: 'whatsapp.conversation_note_added',
+        entityType: 'whatsapp_conversation',
+        entityId: existing.id,
+        tenantId: ctx.tenantId,
+      });
+      return entry;
+    });
+  }
+
+  async inspectConversationResume(ctx: ClinicContext, conversationId: string) {
+    const now = new Date();
+    return this.db.tenant(ctx, async (tx) => {
+      const conv = await tx.whatsappConversation.findFirst({
+        where: { id: conversationId, tenantId: ctx.tenantId },
+        select: { id: true, state: true, workflowType: true, ownerType: true, expiresAt: true, lastInteractionAt: true, version: true, data: true },
+      });
+      if (!conv) throw AppError.notFound('Conversation');
+      const expired = conv.expiresAt <= now;
+      const resumable = !expired && isResumableState(conv.state);
+      await this.audit.record(tx, ctx, {
+        action: 'whatsapp.conversation_resumed',
+        entityType: 'whatsapp_conversation',
+        entityId: conv.id,
+        tenantId: ctx.tenantId,
+        metadata: { resumable, expired, workflowType: conv.workflowType },
+      });
+      const convData = (conv.data && typeof conv.data === 'object' ? conv.data : {}) as { branchName?: string; doctorName?: string; date?: string };
+      return {
+        id: conv.id,
+        state: conv.state,
+        workflowType: conv.workflowType,
+        ownerType: conv.ownerType,
+        expired,
+        resumable,
+        expiresAt: conv.expiresAt,
+        lastInteractionAt: conv.lastInteractionAt,
+        version: conv.version,
+        context: {
+          branchName: convData.branchName ?? null,
+          doctorName: convData.doctorName ?? null,
+          date: convData.date ?? null,
+        },
+      };
+    });
+  }
+
+  async getPatientAppointmentContext(ctx: ClinicContext, patientId: string) {
+    const now = new Date();
+    return this.db.tenant(ctx, async (tx) => {
+      const patient = await tx.patient.findFirst({
+        where: { id: patientId, tenantId: ctx.tenantId, erasedAt: null },
+        select: { id: true, fullName: true, familyRelationship: true, isVerified: true, phoneLast4: true },
+      });
+      if (!patient) throw AppError.notFound('Patient');
+      const [upcoming, previous] = await Promise.all([
+        tx.appointment.findMany({
+          where: { tenantId: ctx.tenantId, patientId, endsAt: { gt: now }, status: { in: ['PENDING_APPROVAL', 'CONFIRMED', 'RESCHEDULE_REQUESTED'] } },
+          orderBy: { startsAt: 'asc' },
+          take: 20,
+          select: {
+            id: true,
+            appointmentNumber: true,
+            status: true,
+            startsAt: true,
+            endsAt: true,
+            branch: { select: { name: true } },
+            doctorProfile: { select: { specialization: true, membership: { select: { displayName: true } } } },
+          },
+        }),
+        tx.appointment.findMany({
+          where: {
+            tenantId: ctx.tenantId,
+            patientId,
+            OR: [{ endsAt: { lte: now } }, { status: { in: ['COMPLETED', 'CANCELLED', 'REJECTED', 'NO_SHOW', 'EXPIRED'] } }],
+          },
+          orderBy: { startsAt: 'desc' },
+          take: 20,
+          select: {
+            id: true,
+            appointmentNumber: true,
+            status: true,
+            startsAt: true,
+            endsAt: true,
+            branch: { select: { name: true } },
+            doctorProfile: { select: { specialization: true, membership: { select: { displayName: true } } } },
+          },
+        }),
+      ]);
+      return {
+        patient,
+        upcoming: upcoming.map((a) => ({
+          id: a.id,
+          appointmentNumber: a.appointmentNumber,
+          status: a.status,
+          startsAt: a.startsAt,
+          endsAt: a.endsAt,
+          branchName: a.branch.name,
+          doctorName: a.doctorProfile.membership.displayName,
+          specialization: a.doctorProfile.specialization,
+        })),
+        previous: previous.map((a) => ({
+          id: a.id,
+          appointmentNumber: a.appointmentNumber,
+          status: a.status,
+          startsAt: a.startsAt,
+          endsAt: a.endsAt,
+          branchName: a.branch.name,
+          doctorName: a.doctorProfile.membership.displayName,
+          specialization: a.doctorProfile.specialization,
+        })),
+      };
+    });
+  }
+
+  async getClinicInfo(ctx: ClinicContext) {
+    const now = new Date();
+    return this.db.tenant(ctx, async (tx) => {
+      const clinic = await tx.clinic.findUnique({
+        where: { id: ctx.tenantId },
+        select: { name: true, phone: true, timezone: true, addressLine: true, city: true, state: true, postalCode: true },
+      });
+      if (!clinic) throw AppError.notFound('Clinic');
+      const branches = await loadActiveBranchesInfo(
+        tx,
+        ctx.tenantId,
+        clinic.phone,
+        [clinic.addressLine, clinic.city, clinic.state, clinic.postalCode],
+        clinic.timezone,
+        now,
+        'en',
+      );
+      return {
+        clinicName: clinic.name,
+        phone: clinic.phone,
+        timezone: clinic.timezone,
+        branches,
+      };
+    });
+  }
+
+  async getDoctorInfo(ctx: ClinicContext, branchId?: string) {
+    return this.db.tenant(ctx, async (tx) => {
+      const doctors = await loadBranchDoctorsInfo(tx, ctx.tenantId, branchId ?? null, 'en');
+      return { doctors };
+    });
   }
 
   async sendTestMessage(ctx: ClinicContext, dto: SendWhatsappTestDto) {

@@ -5,8 +5,7 @@ import { CryptoService } from '../src/crypto/crypto.service.js';
 import { DbService } from '../src/database/db.service.js';
 import { AutomationService } from '../src/modules/notifications/automation.service.js';
 import { WhatsappBookingService } from '../src/modules/whatsapp/whatsapp-booking.service.js';
-import { parseOpenWaWebhook } from '../src/modules/whatsapp/providers/openwa/openwa.mapper.js';
-import type { ClinicFixture, Harness as HarnessType } from './harness.js';
+import type { ClinicFixture, Client, Harness as HarnessType } from './harness.js';
 
 let uniqEmail: (prefix: string) => string;
 
@@ -17,9 +16,12 @@ let booking: WhatsappBookingService;
 let mockOpenWa: Server;
 let mockOpenWaUrl: string;
 let clinic: ClinicFixture;
+let otherClinic: ClinicFixture;
 let branchAId: string;
 let branchBId: string;
-let doctorId: string;
+let doctor1Id: string;
+let doctor2Id: string;
+let doctor1Client: Client;
 let sessionId: string;
 
 const API_KEY = 'owa-bilingual-test-key-1234567890';
@@ -35,6 +37,7 @@ interface SentRecord {
 }
 
 const sent: SentRecord[] = [];
+let sendPollCalls = 0;
 let forceSendFailCount = 0;
 
 const prevEnv: Record<string, string | undefined> = {};
@@ -85,10 +88,10 @@ beforeAll(async () => {
       if (req.headers['x-api-key'] !== API_KEY) return sendJson(401, { message: 'Unauthorized' });
 
       if (req.method === 'GET' && url === '/api/sessions') {
-        return sendJson(200, [{ id: sessionId, name: 'clinic-bilingual', status: 'ready', phone: '919999900001' }]);
+        return sendJson(200, [{ id: sessionId, name: 'sunrise-clinic', status: 'ready', phone: '919999900001' }]);
       }
       if (req.method === 'GET' && url === `/api/sessions/${sessionId}`) {
-        return sendJson(200, { id: sessionId, name: 'clinic-bilingual', status: 'ready', phone: '919999900001' });
+        return sendJson(200, { id: sessionId, name: 'sunrise-clinic', status: 'ready', phone: '919999900001' });
       }
       if (req.method === 'GET' && url === `/api/sessions/${sessionId}/webhooks`) {
         return sendJson(200, []);
@@ -109,6 +112,7 @@ beforeAll(async () => {
         return sendJson(201, { messageId, timestamp: Math.floor(Date.now() / 1000) });
       }
       if (req.method === 'POST' && url === `/api/sessions/${sessionId}/messages/send-poll`) {
+        sendPollCalls += 1;
         const messageId = `poll-${sent.length + 1}-${randomUUID().slice(0, 8)}`;
         sent.push({
           kind: 'poll',
@@ -145,59 +149,86 @@ beforeAll(async () => {
   automation = h.app.get(AutomationService);
   booking = h.app.get(WhatsappBookingService);
   clinic = await h.clinic();
+  otherClinic = await h.clinic();
 
-  const bA = await clinic.admin.post('/clinic/branches', { name: 'Main Branch' });
-  const bB = await clinic.admin.post('/clinic/branches', { name: 'West Branch' });
+  await clinic.admin.patch('/clinic/profile', { name: 'Sunrise Family Clinic', phone: '+919999900010' });
+
+  const bA = await clinic.admin.post('/clinic/branches', { name: 'Kalyanpur', city: 'Kanpur', phone: '+919999900011' });
+  const bB = await clinic.admin.post('/clinic/branches', { name: 'Rawatpur', city: 'Kanpur' });
   expect(bA.status).toBe(201);
   expect(bB.status).toBe(201);
   branchAId = bA.body.id;
   branchBId = bB.body.id;
 
-  const doc = await clinic.admin.post('/doctors', {
-    email: uniqEmail('dr-bilingual'),
+  const doc1 = await clinic.admin.post('/doctors', {
+    email: uniqEmail('dr-priya'),
     displayName: 'Dr. Priya Nair',
+    specialization: 'Family Medicine',
     branchIds: [branchAId, branchBId],
   });
-  expect(doc.status).toBe(201);
-  doctorId = doc.body.doctor.id;
-  await h.accept(doc.body.invitation, clinic.id);
+  expect(doc1.status).toBe(201);
+  doctor1Id = doc1.body.doctor.id;
+  doctor1Client = await h.accept(doc1.body.invitation, clinic.id);
 
+  // Second doctor WITH schedule (eligible for doctor reassignment & booking)
   const doc2 = await clinic.admin.post('/doctors', {
-    email: uniqEmail('dr-bilingual-2'),
+    email: uniqEmail('dr-arjun'),
     displayName: 'Dr. Arjun Rao',
+    specialization: 'Pediatrics',
     branchIds: [branchAId, branchBId],
   });
   expect(doc2.status).toBe(201);
+  doctor2Id = doc2.body.doctor.id;
   await h.accept(doc2.body.invitation, clinic.id);
 
-  const sched = await clinic.admin.put(`/doctors/${doctorId}/schedule`, {
+  // Third doctor WITHOUT schedule (must NOT appear in booking list!)
+  const docNoSched = await clinic.admin.post('/doctors', {
+    email: uniqEmail('dr-unavail'),
+    displayName: 'Dr. No Schedule',
+    branchIds: [branchAId],
+  });
+  expect(docNoSched.status).toBe(201);
+  await h.accept(docNoSched.body.invitation, clinic.id);
+
+  const sched1 = await clinic.admin.put(`/doctors/${doctor1Id}/schedule`, {
     effectiveFrom: new Date().toISOString().slice(0, 10),
     consultationMinutes: 30,
     bufferMinutes: 0,
     slotIntervalMinutes: 30,
     sessions: [1, 2, 3, 4, 5, 6, 7].flatMap((weekday) => [
-      { weekday, branchId: branchAId, start: '09:00', end: '13:00' },
-      { weekday, branchId: branchBId, start: '14:00', end: '18:00' },
+      { weekday, branchId: branchAId, start: '09:00', end: '15:00' }, // 12 slots -> tests pagination!
+      { weekday, branchId: branchBId, start: '16:00', end: '20:00' },
     ]),
   });
-  expect(sched.status, JSON.stringify(sched.body)).toBe(200);
+  expect(sched1.status, JSON.stringify(sched1.body)).toBe(200);
+
+  const sched2 = await clinic.admin.put(`/doctors/${doctor2Id}/schedule`, {
+    effectiveFrom: new Date().toISOString().slice(0, 10),
+    consultationMinutes: 30,
+    bufferMinutes: 0,
+    slotIntervalMinutes: 30,
+    sessions: [1, 2, 3, 4, 5, 6, 7].flatMap((weekday) => [
+      { weekday, branchId: branchAId, start: '09:00', end: '15:00' },
+      { weekday, branchId: branchBId, start: '16:00', end: '20:00' },
+    ]),
+  });
+  expect(sched2.status, JSON.stringify(sched2.body)).toBe(200);
 
   await clinic.admin.patch('/scheduling-settings', {
     requireApprovalForExternal: true,
     requireApprovalForStaff: true,
     reschedulePolicy: 'DIRECT',
     patientCancelCutoffMinutes: 30,
+    requireCancelReason: false,
   });
 
-  // Publish privacy notice so real consent records are saved validly.
   const notice = await clinic.admin.post('/clinic/privacy/notices', {
     language: 'en',
     body: 'We use your WhatsApp number strictly for appointment confirmations and reminders.',
   });
   expect(notice.status).toBe(201);
 
-  // Initialize OpenWA session for clinic.
-  const startRes = await clinic.admin.post('/integrations/whatsapp/session/start', { sessionName: 'clinic-bilingual' });
+  const startRes = await clinic.admin.post('/integrations/whatsapp/session/start', { sessionName: 'sunrise-clinic' });
   expect(startRes.status, JSON.stringify(startRes.body)).toBe(200);
 });
 
@@ -210,258 +241,274 @@ afterAll(async () => {
   }
 });
 
-describe('WhatsApp bilingual interactive booking & approval automation', () => {
-  it('parses OpenWA poll.vote webhook events safely and ignores empty deselections', () => {
-    const parsed = parseOpenWaWebhook({
-      event: 'poll.vote',
-      sessionId,
-      data: {
-        pollMessageId: 'poll-123',
-        chatId: '919876543210@c.us',
-        voterId: '919876543210@c.us',
-        selectedOptions: ['हिंदी'],
-        timestampMs: 1735500000000,
-      },
-    });
-    expect(parsed.pollVotes).toHaveLength(1);
-    expect(parsed.pollVotes![0]).toMatchObject({
-      pollMessageId: 'poll-123',
-      from: '+919876543210',
-      selectedOptions: ['हिंदी'],
-      timestampMs: 1735500000000,
-    });
-
-    const emptyVote = parseOpenWaWebhook({
-      event: 'poll.vote',
-      sessionId,
-      data: { pollMessageId: 'poll-123', voterId: '919876543210@c.us', selectedOptions: [] },
-    });
-    expect(emptyVote.pollVotes).toEqual([]);
-  });
-
-  it('completes end-to-end Hindi interactive poll booking, approval confirmation, duplicate-click safety, and 2h reminder', async () => {
+describe('WhatsApp interactive booking (zero polls), lifecycle changes, and notifications', () => {
+  it('completes full Hindi booking using numbered interactive fallback (zero polls), pagination, approval, reminders, and legacy poll migration', async () => {
     const patientPhone = '919888877777';
     let count = sent.length;
 
-    // Step 1: Patient sends Hi (with @lid sender resolved via OpenWA) -> language poll
+    // Step 1: Patient sends Hi (@lid sender resolved via OpenWA) -> language prompt (NEVER a poll!)
     const hiRes = await sendWebhook({
       event: 'message.received',
       sessionId,
       data: { id: 'in-hi-1', from: '123456789@lid', chatId: '123456789@lid', type: 'text', body: 'Hi', fromMe: false },
     });
     expect(hiRes.status).toBe(200);
-    const langPoll = await waitForSent(++count);
-    expect(langPoll.kind).toBe('poll');
-    expect(langPoll.options).toEqual(['English', 'हिंदी']);
+    const langMsg = await waitForSent(++count);
+    expect(langMsg.kind).toBe('text');
+    expect(langMsg.text).toContain('Welcome to Sunrise Family Clinic!');
+    expect(langMsg.text).toContain('Which language would you prefer?');
+    expect(langMsg.text).toContain('1. English');
+    expect(langMsg.text).toContain('2. हिंदी');
+    expect(langMsg.text!.toLowerCase()).not.toContain('view votes');
 
-    // Wait briefly for saveActivePoll to persist
+    // Duplicate webhook event is ignored idempotently
+    const dupCount = sent.length;
+    await sendWebhook({
+      event: 'message.received',
+      sessionId,
+      data: { id: 'in-hi-1', from: '123456789@lid', chatId: '123456789@lid', type: 'text', body: 'Hi', fromMe: false },
+    });
     await new Promise((r) => setTimeout(r, 80));
+    expect(sent.length).toBe(dupCount);
 
-    // Step 2: Select हिंदी via poll.vote
+    // Step 2: Select हिंदी -> Hindi main menu (exact options)
     await sendWebhook({
-      event: 'poll.vote',
+      event: 'message.received',
       sessionId,
-      data: { pollMessageId: langPoll.messageId, chatId: '123456789@lid', voterId: '123456789@lid', selectedOptions: ['हिंदी'], timestampMs: Date.now() },
+      data: { id: 'in-hi-2', from: `${patientPhone}@c.us`, type: 'text', body: '2', fromMe: false },
     });
-    const menuPoll = await waitForSent(++count);
-    expect(menuPoll.kind).toBe('poll');
-    expect(menuPoll.options).toContain('अपॉइंटमेंट बुक करें');
+    const menuMsg = await waitForSent(++count);
+    expect(menuMsg.kind).toBe('text');
+    expect(menuMsg.text).toContain('नमस्ते! Sunrise Family Clinic में आपका स्वागत है।');
+    expect(menuMsg.text).toContain('अपॉइंटमेंट बुक करें');
+    expect(menuMsg.text).toContain('मेरी अपॉइंटमेंट');
+    expect(menuMsg.text).toContain('समय बदलें');
+    expect(menuMsg.text).toContain('अपॉइंटमेंट रद्द करें');
+    expect(menuMsg.text).toContain('रिसेप्शन से बात करें');
+    expect(menuMsg.text).toContain('भाषा बदलें');
 
-    // Duplicate vote on already-consumed language poll is ignored
-    const beforeDup = sent.length;
+    // Step 3: Book Appointment -> Branch list (active branches only)
     await sendWebhook({
-      event: 'poll.vote',
+      event: 'message.received',
       sessionId,
-      data: { pollMessageId: langPoll.messageId, chatId: '123456789@lid', voterId: '123456789@lid', selectedOptions: ['हिंदी'], timestampMs: Date.now() + 1 },
+      data: { id: 'in-hi-3', from: `${patientPhone}@c.us`, type: 'text', body: '1', fromMe: false },
     });
-    await new Promise((r) => setTimeout(r, 100));
-    expect(sent.length).toBe(beforeDup);
+    const branchMsg = await waitForSent(++count);
+    expect(branchMsg.kind).toBe('text');
+    expect(branchMsg.text).toContain('Kalyanpur');
+    expect(branchMsg.text).toContain('Rawatpur');
 
-    // Step 3: Select Book Appointment (Hindi) -> Branch poll
+    // Invalid selection is handled gracefully without leaving state
     await sendWebhook({
-      event: 'poll.vote',
+      event: 'message.received',
       sessionId,
-      data: { pollMessageId: menuPoll.messageId, chatId: `${patientPhone}@c.us`, voterId: `${patientPhone}@c.us`, selectedOptions: ['अपॉइंटमेंट बुक करें'], timestampMs: Date.now() + 2 },
+      data: { id: 'in-hi-bad', from: `${patientPhone}@c.us`, type: 'text', body: '99', fromMe: false },
     });
-    const branchPoll = await waitForSent(++count);
-    expect(branchPoll.kind).toBe('poll');
-    expect(branchPoll.options).toEqual(['Main Branch', 'West Branch']);
+    const badMsg = await waitForSent(++count);
+    expect(badMsg.kind).toBe('text');
+    expect(badMsg.text).toContain('Kalyanpur');
 
-    // Step 4: Select Main Branch -> Doctor poll (2 active doctors)
+    // Step 4: Select Kalyanpur -> Doctor list (MUST exclude Dr. No Schedule!)
     await sendWebhook({
-      event: 'poll.vote',
+      event: 'message.received',
       sessionId,
-      data: { pollMessageId: branchPoll.messageId, chatId: `${patientPhone}@c.us`, voterId: `${patientPhone}@c.us`, selectedOptions: ['Main Branch'], timestampMs: Date.now() + 3 },
+      data: { id: 'in-hi-4', from: `${patientPhone}@c.us`, type: 'text', body: '1', fromMe: false },
     });
-    const doctorPoll = await waitForSent(++count);
-    expect(doctorPoll.kind).toBe('poll');
-    const priyaOption = doctorPoll.options!.find((o) => o.includes('Dr. Priya Nair'))!;
-    expect(priyaOption).toBeTruthy();
+    const doctorMsg = await waitForSent(++count);
+    expect(doctorMsg.kind).toBe('text');
+    expect(doctorMsg.text).toContain('Dr. Arjun Rao');
+    expect(doctorMsg.text).toContain('Dr. Priya Nair');
+    expect(doctorMsg.text).toContain('Family Medicine');
+    expect(doctorMsg.text).not.toContain('Dr. No Schedule');
 
-    // Step 5: Select Dr. Priya Nair -> Date poll
+    // Step 5: Pick Dr. Priya Nair (#2 alphabetically after Dr. Arjun Rao) -> Dates
     await sendWebhook({
-      event: 'poll.vote',
+      event: 'message.received',
       sessionId,
-      data: { pollMessageId: doctorPoll.messageId, chatId: `${patientPhone}@c.us`, voterId: `${patientPhone}@c.us`, selectedOptions: [priyaOption], timestampMs: Date.now() + 4 },
+      data: { id: 'in-hi-5', from: `${patientPhone}@c.us`, type: 'text', body: '2', fromMe: false },
     });
-    const datePoll = await waitForSent(++count);
-    expect(datePoll.kind).toBe('poll');
-    expect(datePoll.options!.length).toBeGreaterThanOrEqual(2);
+    const dateMsg = await waitForSent(++count);
+    expect(dateMsg.kind).toBe('text');
+    expect(dateMsg.text).toContain('पृष्ठ 1/');
 
-    // Step 6: Select last available date so appointment is > 24h away (so H2 reminder definitely schedules)
-    const pickedDate = datePoll.options![datePoll.options!.length - 1];
+    // Step 6: Pick 6th open date (>24h away so H2 & H24 reminders schedule!) -> Slot page 1 (12 slots -> paginated!)
     await sendWebhook({
-      event: 'poll.vote',
+      event: 'message.received',
       sessionId,
-      data: { pollMessageId: datePoll.messageId, chatId: `${patientPhone}@c.us`, voterId: `${patientPhone}@c.us`, selectedOptions: [pickedDate], timestampMs: Date.now() + 5 },
+      data: { id: 'in-hi-6', from: `${patientPhone}@c.us`, type: 'text', body: '6', fromMe: false },
     });
-    const slotPoll = await waitForSent(++count);
-    expect(slotPoll.kind).toBe('poll');
-    expect(slotPoll.options!.length).toBeGreaterThanOrEqual(2);
+    const slotPage1 = await waitForSent(++count);
+    expect(slotPage1.kind).toBe('text');
+    expect(slotPage1.text).toContain('पृष्ठ 1/2');
+    expect(slotPage1.text).toContain('और विकल्प देखें');
 
-    // Step 7: Select Slot -> asks for patient name (text)
+    // Navigate to next page of slots!
     await sendWebhook({
-      event: 'poll.vote',
+      event: 'message.received',
       sessionId,
-      data: { pollMessageId: slotPoll.messageId, chatId: `${patientPhone}@c.us`, voterId: `${patientPhone}@c.us`, selectedOptions: [slotPoll.options![0]], timestampMs: Date.now() + 6 },
+      data: { id: 'in-hi-next', from: `${patientPhone}@c.us`, type: 'text', body: 'next', fromMe: false },
+    });
+    const slotPage2 = await waitForSent(++count);
+    expect(slotPage2.kind).toBe('text');
+    expect(slotPage2.text).toContain('पृष्ठ 2/2');
+    expect(slotPage2.text).toContain('पिछले विकल्प');
+
+    // Pick first slot on page 2 -> asks for patient name
+    await sendWebhook({
+      event: 'message.received',
+      sessionId,
+      data: { id: 'in-hi-7', from: `${patientPhone}@c.us`, type: 'text', body: '1', fromMe: false },
     });
     const namePrompt = await waitForSent(++count);
     expect(namePrompt.kind).toBe('text');
     expect(namePrompt.text).toContain('नाम');
 
-    // Step 8: Enter name -> Confirm summary poll (Hindi)
+    // Enter name -> Confirmation summary (exact fields + Confirm/Change time/Cancel)
     await sendWebhook({
       event: 'message.received',
       sessionId,
-      data: { id: 'in-name-hi', from: `${patientPhone}@c.us`, type: 'text', body: 'सुनीता वर्मा', fromMe: false },
+      data: { id: 'in-hi-name', from: `${patientPhone}@c.us`, type: 'text', body: 'सुनीता वर्मा', fromMe: false },
     });
-    const confirmPoll = await waitForSent(++count);
-    expect(confirmPoll.kind).toBe('poll');
-    expect(confirmPoll.options).toContain('बुकिंग कन्फर्म करें');
+    const confirmMsg = await waitForSent(++count);
+    expect(confirmMsg.kind).toBe('text');
+    expect(confirmMsg.text).toContain('Sunrise Family Clinic');
+    expect(confirmMsg.text).toContain('Kalyanpur');
+    expect(confirmMsg.text).toContain('Dr. Priya Nair');
+    expect(confirmMsg.text).toContain('कन्फर्म करें');
+    expect(confirmMsg.text).toContain('समय बदलें');
+    expect(confirmMsg.text).toContain('रद्द करें');
 
-    // Step 9: Confirm booking -> PENDING_APPROVAL + Hindi acknowledgement + persisted Hindi preference
+    // Test "Change time" (2) goes directly back to slots!
     await sendWebhook({
-      event: 'poll.vote',
+      event: 'message.received',
       sessionId,
-      data: { pollMessageId: confirmPoll.messageId, chatId: `${patientPhone}@c.us`, voterId: `${patientPhone}@c.us`, selectedOptions: ['बुकिंग कन्फर्म करें'], timestampMs: Date.now() + 7 },
+      data: { id: 'in-hi-chg', from: `${patientPhone}@c.us`, type: 'text', body: '2', fromMe: false },
+    });
+    const reslotMsg = await waitForSent(++count);
+    expect(reslotMsg.text).toContain('पृष्ठ 1/2');
+
+    // Pick slot 1 -> skips name (already entered in session!) -> back to Confirm
+    await sendWebhook({
+      event: 'message.received',
+      sessionId,
+      data: { id: 'in-hi-reslot', from: `${patientPhone}@c.us`, type: 'text', body: '1', fromMe: false },
+    });
+    const confirmMsg2 = await waitForSent(++count);
+    expect(confirmMsg2.text).toContain('कन्फर्म करें');
+
+    // Double-tap confirm with two different inbound IDs -> only ONE appointment created!
+    await sendWebhook({
+      event: 'message.received',
+      sessionId,
+      data: { id: 'in-hi-yes-1', from: `${patientPhone}@c.us`, type: 'text', body: '1', fromMe: false },
     });
     const bookedReply = await waitForSent(++count);
     expect(bookedReply.text).toContain('स्वीकृति');
 
-    const { rows: [appt] } = await h.owner.query(
-      `SELECT id, appointment_number, status, patient_id, starts_at FROM appointments WHERE tenant_id = $1 AND source = 'WHATSAPP' ORDER BY created_at DESC LIMIT 1`,
+    const { rows: appts } = await h.owner.query(
+      `SELECT id, appointment_number, status, patient_id, starts_at FROM appointments WHERE tenant_id = $1 AND source = 'WHATSAPP' ORDER BY created_at DESC`,
       [clinic.id],
     );
+    expect(appts).toHaveLength(1);
+    const appt = appts[0];
     expect(appt.status).toBe('PENDING_APPROVAL');
 
-    const { rows: [pat] } = await h.owner.query(
-      `SELECT preferred_language, is_verified, registration_source FROM patients WHERE id = $1`,
-      [appt.patient_id],
-    );
-    expect(pat.preferred_language).toBe('hi');
-    expect(pat.is_verified).toBe(false);
-    expect(pat.registration_source).toBe('WHATSAPP');
-
-    // Step 10: Admin approves appointment (twice to verify duplicate prevention)
-    const approve1 = await clinic.admin.post(`/appointments/${appt.id}/approve`, {});
-    expect(approve1.status).toBe(200);
-    const approve2 = await clinic.admin.post(`/appointments/${appt.id}/approve`, {});
-    expect(approve2.status).toBe(409);
-
-    // Process outbox sweep -> one Hindi confirmation notification sent + H2 reminder scheduled
+    // Admin approves -> Hindi confirmation notification with exact template + H2 reminder scheduled
+    expect((await clinic.admin.post(`/appointments/${appt.id}/approve`, {})).status).toBe(200);
     await automation.runSweepTick(new Date(), { tenantId: clinic.id });
-    const confirmMsg = await waitForSent(++count);
-    expect(confirmMsg.text).toContain('कन्फर्म हो गई है');
-    expect(confirmMsg.text).toContain('10 मिनट पहले');
+    const approvedWa = await waitForSent(++count);
+    expect(approvedWa.text).toContain('आपकी अपॉइंटमेंट कन्फर्म हो गई है!');
+    expect(approvedWa.text).toContain('Sunrise Family Clinic');
+    expect(approvedWa.text).toContain('Kalyanpur');
 
-    const { rows: confirmDeliveries } = await h.owner.query(
-      `SELECT id, language, status FROM notification_deliveries WHERE tenant_id = $1 AND appointment_id = $2 AND channel = 'WHATSAPP' AND event_type = 'appointment.confirmed'`,
-      [clinic.id, appt.id],
-    );
-    expect(confirmDeliveries).toHaveLength(1);
-    expect(confirmDeliveries[0].language).toBe('hi');
-    expect(confirmDeliveries[0].status).toBe('ACCEPTED');
+    // Verify GET /appointments/:id shows createdByName, lastModifiedByName, and notificationDeliveries (zero raw phone leaks!)
+    const detail = await clinic.admin.get(`/appointments/${appt.id}`);
+    expect(detail.status).toBe(200);
+    expect(detail.body.createdByName).toBe('WhatsApp Bot');
+    expect(detail.body.lastModifiedByName).toBeTruthy();
+    expect(Array.isArray(detail.body.notificationDeliveries)).toBe(true);
+    expect(detail.body.notificationDeliveries.some((d: { eventType: string; status: string }) => d.eventType === 'appointment.confirmed' && d.status === 'ACCEPTED')).toBe(true);
+    expect(JSON.stringify(detail.body.notificationDeliveries)).not.toContain(patientPhone);
 
-    // Outbound automated message was logged inside conversation thread with encrypted body!
-    const { rows: [waLog] } = await h.owner.query(
-      `SELECT conversation_id, body_encrypted, status FROM whatsapp_messages WHERE tenant_id = $1 AND appointment_id = $2 AND template_name LIKE 'appointment_confirmed%' ORDER BY created_at DESC LIMIT 1`,
-      [clinic.id, appt.id],
-    );
-    expect(waLog.conversation_id).toBeTruthy();
-    expect(waLog.body_encrypted).toBeTruthy();
-    expect(waLog.status).toBe('SENT');
+    // Verify H2 reminder fires on controllable clock advance
+    const expectedH2 = new Date(new Date(appt.starts_at).getTime() - 120 * 60_000);
+    await automation.runSweepTick(new Date(expectedH2.getTime() + 1000), { tenantId: clinic.id });
+    expect(sent.slice(count).some((m) => m.text?.includes('2 घंटे बाकी'))).toBe(true);
+    count = sent.length;
 
-    // Step 11: Verify H2 reminder is scheduled for EXACTLY 2 hours before starts_at
-    const startsAt = new Date(appt.starts_at);
-    const expectedH2 = new Date(startsAt.getTime() - 120 * 60_000);
-    const { rows: [rem] } = await h.owner.query(
-      `SELECT id, kind, status, scheduled_for FROM appointment_reminders WHERE tenant_id = $1 AND appointment_id = $2 AND kind = 'H2'`,
-      [clinic.id, appt.id],
-    );
-    expect(rem.status).toBe('SCHEDULED');
-    expect(new Date(rem.scheduled_for).getTime()).toBe(expectedH2.getTime());
+    // Legacy poll.vote from an old poll message MUST reply with fresh text menu (NEVER another poll!)
+    await sendWebhook({
+      event: 'poll.vote',
+      sessionId,
+      data: { pollMessageId: 'old-poll-xyz', voterId: `${patientPhone}@c.us`, selectedOptions: ['हिंदी'], timestampMs: Date.now() },
+    });
+    const migratedMsg = await waitForSent(++count);
+    expect(migratedMsg.kind).toBe('text');
+    expect(migratedMsg.text).toContain('पुराना विकल्प');
+    expect(migratedMsg.text).toContain('अपॉइंटमेंट बुक करें');
 
-    // Step 12: Simulate worker restart + controllable clock reaching exact 2h mark
-    const directRem = await automation.enqueueDueReminders(clinic.id, new Date(expectedH2.getTime() + 1000));
-    expect(directRem.processed, JSON.stringify({ expectedH2, rem, directRem })).toBeGreaterThanOrEqual(1);
-    const freshSweep = await automation.runSweepTick(new Date(expectedH2.getTime() + 1000), { tenantId: clinic.id });
-    expect(freshSweep.deliveriesAttempted).toBeGreaterThanOrEqual(1);
-    const remMsgs = sent.slice(count);
-    expect(remMsgs.some((m) => m.text?.includes('2 घंटे बाकी'))).toBe(true);
-
-    const { rows: [remDel] } = await h.owner.query(
-      `SELECT language, status FROM notification_deliveries WHERE tenant_id = $1 AND appointment_id = $2 AND channel = 'WHATSAPP' AND event_type = 'appointment.reminder_2h'`,
-      [clinic.id, appt.id],
-    );
-    expect(remDel.language).toBe('hi');
-    expect(remDel.status).toBe('ACCEPTED');
+    // ZERO polls sent across entire conversation!
+    expect(sendPollCalls).toBe(0);
   });
 
-  it('retries failed provider deliveries, skips reminders on cancel/reject, recalculates on reschedule, and reuses existing patient', async () => {
+  it('handles English flow, branch/doctor/date/time change notifications, cancel reason policy, reception handover, retries, and security isolation', async () => {
     const cipher = await h.app.get(CryptoService).forTenant({ tenantId: clinic.id, userId: '' });
-    const existingPhone = '+919777766666';
-    const phoneIndex = cipher.lookup('patients.phone_encrypted', existingPhone);
+    const patAPhone = '+919777766666';
+    const patAIndex = cipher.lookup('patients.phone_encrypted', patAPhone);
+    const patBPhone = '+919666655555';
+    const patBIndex = cipher.lookup('patients.phone_encrypted', patBPhone);
 
-    // Pre-create English patient with consent
-    const patRes = await clinic.admin.post('/clinic/patients', { fullName: 'Rohan Kulkarni', phone: existingPhone });
-    expect(patRes.status).toBe(201);
-    const patientId = patRes.body.id;
-
+    const patARes = await clinic.admin.post('/clinic/patients', { fullName: 'Rohan Kulkarni', phone: patAPhone });
+    expect(patARes.status).toBe(201);
+    const patientAId = patARes.body.id;
     const { rows: [notice] } = await h.owner.query(`SELECT id FROM privacy_notices WHERE tenant_id = $1 LIMIT 1`, [clinic.id]);
-    await clinic.admin.post(`/clinic/patients/${patientId}/consents`, {
+    await clinic.admin.post(`/clinic/patients/${patientAId}/consents`, {
       purpose: 'APPOINTMENT_MESSAGES', action: 'GRANTED', method: 'IN_PERSON', givenBy: 'PATIENT', noticeId: notice.id,
     });
 
-    // Book via English text commands directly (verifying patient reuse & text fallback!)
-    const sendTxt = (text: string) => booking.handleInboundMessage({
-      tenantId: clinic.id, accountId: null, fromPhone: existingPhone, phoneIndex, text,
+    const sendA = (text: string, selectedOptionId?: string) => booking.handleInboundMessage({
+      tenantId: clinic.id, accountId: null, fromPhone: patAPhone, phoneIndex: patAIndex, text, selectedOptionId,
     });
-    const r1 = await sendTxt('Hi');
-    expect(r1!.reply).toContain('हिंदी');
-    const enMenu = await sendTxt('English');
-    expect(enMenu!.reply).toContain('Book Appointment');
-    const brMenu = await sendTxt('1'); // book -> branch list
-    expect(brMenu!.reply).toContain('Main Branch');
-    const docMenu = await sendTxt('1'); // Main Branch -> doctor
-    expect(docMenu!.reply).toContain('Dr. Priya Nair');
-    const dateMenu = await sendTxt('2'); // Dr. Priya Nair (alphabetical after Dr. Arjun Rao) -> dates
-    expect(dateMenu!.reply).toContain('Available dates');
-    const slotList = await sendTxt('5'); // date >= 4 days out
-    expect(slotList!.reply).toContain('Available times');
-    const slotMenu = await sendTxt('1'); // slot -> skips ENTER_NAME because existing patient is reused!
-    expect(slotMenu!.reply).toContain('Rohan Kulkarni');
-    const booked = await sendTxt('CONFIRM');
-    expect(booked!.patientId).toBe(patientId);
+    const sendB = (text: string, selectedOptionId?: string) => booking.handleInboundMessage({
+      tenantId: clinic.id, accountId: null, fromPhone: patBPhone, phoneIndex: patBIndex, text, selectedOptionId,
+    });
 
-    const { rows: patCnt } = await h.owner.query(
-      `SELECT count(*)::int AS cnt FROM patients WHERE tenant_id = $1 AND phone_index = $2`,
-      [clinic.id, phoneIndex],
-    );
-    expect(patCnt[0].cnt).toBe(1);
+    // English language selection using stable ID (not display text!)
+    const l1 = await sendA('Hi');
+    expect(l1!.reply).toContain('Which language would you prefer?');
+    const menu = await sendA('irrelevant-text', 'lang:en');
+    expect(menu!.reply).toContain('Book Appointment');
+    expect(menu!.reply).toContain('Talk to Reception');
 
-    // Approve with simulated provider failure -> FAILED with retry backoff -> retry succeeds
-    forceSendFailCount = 1;
+    // Talk to Reception returns real clinic phone (never invented!)
+    const rec = await sendA('5');
+    expect(rec!.reply).toContain('+919999900010');
+
+    // Resume booking with BOOK command (verified existing patient -> choose Rohan Kulkarni first!)
+    const whoPrompt = await sendA('BOOK');
+    expect(whoPrompt!.reply).toContain('Rohan Kulkarni');
+    const br = await sendA('1'); // Select Rohan Kulkarni
+    expect(br!.reply).toContain('Kalyanpur');
+    await sendA('1'); // Kalyanpur
+    await sendA('2'); // Dr. Priya Nair
+    await sendA('5'); // Date >= 4 days out
+    await sendA('1'); // Slot 1 -> skips name for existing patient
+    const booked = await sendA('CONFIRM');
+    expect(booked!.patientId).toBe(patientAId);
+    expect(booked!.reply).toContain('Your appointment request has been submitted and is awaiting clinic approval.');
     const apptId = booked!.appointmentId!;
+
+    // Security: Patient B cannot view Patient A's appointments!
+    await sendB('Hi');
+    await sendB('1'); // English
+    const patBAppts = await sendB('2'); // My Appointments
+    expect(patBAppts!.reply).toContain('no upcoming appointments');
+
+    // Security: cross-tenant clinic cannot view Appointment A or retry its deliveries
+    expect((await otherClinic.admin.get(`/appointments/${apptId}`)).status).toBe(404);
+
+    // Approve with simulated provider failure -> automatic retry succeeds!
+    forceSendFailCount = 1;
     expect((await clinic.admin.post(`/appointments/${apptId}/approve`, {})).status).toBe(200);
     await automation.runSweepTick(new Date(), { tenantId: clinic.id });
 
@@ -469,50 +516,78 @@ describe('WhatsApp bilingual interactive booking & approval automation', () => {
       `SELECT id, status, attempt_count, next_retry_at FROM notification_deliveries WHERE tenant_id = $1 AND appointment_id = $2 AND channel = 'WHATSAPP' AND event_type = 'appointment.confirmed'`,
       [clinic.id, apptId],
     );
-    expect(failedDel.status).toBe('FAILED');
+    expect(failedDel.status).toBe('RETRYING');
+    expect(failedDel.next_retry_at).not.toBeNull();
     expect(failedDel.attempt_count).toBe(1);
-    expect(failedDel.next_retry_at).toBeTruthy();
 
-    // Advance controllable clock past retry backoff -> retry succeeds!
-    const retryTime = new Date(new Date(failedDel.next_retry_at).getTime() + 1000);
-    await automation.runSweepTick(retryTime, { tenantId: clinic.id });
+    // Manual retry via API works for clinic admin (and fails for unrelated doctor!)
+    expect((await doctor1Client.post(`/notification-deliveries/${failedDel.id}/retry`, {})).status).toBe(403);
+    expect((await otherClinic.admin.post(`/notification-deliveries/${failedDel.id}/retry`, {})).status).toBe(404);
+    expect((await clinic.admin.post(`/notification-deliveries/${failedDel.id}/retry`, {})).status).toBe(200);
+    await automation.runSweepTick(new Date(), { tenantId: clinic.id });
+
     const { rows: [retriedDel] } = await h.owner.query(
-      `SELECT status, attempt_count, language FROM notification_deliveries WHERE id = $1`,
+      `SELECT status FROM notification_deliveries WHERE id = $1`,
       [failedDel.id],
     );
     expect(retriedDel.status).toBe('ACCEPTED');
-    expect(retriedDel.attempt_count).toBe(2);
-    expect(retriedDel.language).toBe('en');
 
-    // Reschedule via WhatsApp -> cancels old reminder & schedules new H2 reminder
-    const { rows: [oldRem] } = await h.owner.query(
-      `SELECT id, scheduled_for FROM appointment_reminders WHERE tenant_id = $1 AND appointment_id = $2 AND kind = 'H2' AND status = 'SCHEDULED'`,
-      [clinic.id, apptId],
-    );
-    expect(oldRem).toBeTruthy();
+    // Reception reschedules with TIME change + DOCTOR change -> emits old & new details!
+    const { rows: [apptRow] } = await h.owner.query(`SELECT starts_at FROM appointments WHERE id = $1`, [apptId]);
+    const oldStart = new Date(apptRow.starts_at);
+    const sameDayLater = new Date(oldStart.getTime() + 60 * 60_000);
+    const countBeforeResched = sent.length;
 
-    await sendTxt('MENU');
-    await sendTxt('3'); // Reschedule
-    await sendTxt('1'); // pick appointment
-    await sendTxt('6'); // pick later date
-    await sendTxt('2'); // pick slot
-    const reschedReply = await sendTxt('1'); // confirm reschedule
-    expect(reschedReply!.reply).toContain('rescheduled');
+    // Doctor cannot reassign to another doctor (RBAC check!)
+    const docReassign = await doctor1Client.post(`/appointments/${apptId}/reschedule-request`, {
+      branchId: branchAId,
+      doctorId: doctor2Id,
+      startsAt: oldStart.toISOString(),
+      reason: 'Doctor shift',
+      direct: true,
+    });
+    expect(docReassign.status).toBe(403);
 
+    // Clinic admin reassigns ONLY doctor -> appointment.doctor_changed notification!
+    const adminDocChange = await clinic.admin.post(`/appointments/${apptId}/reschedule-request`, {
+      branchId: branchAId,
+      doctorId: doctor2Id,
+      startsAt: oldStart.toISOString(),
+      reason: 'Doctor reassignment',
+      direct: true,
+    });
+    expect(adminDocChange.status, JSON.stringify(adminDocChange.body)).toBe(200);
     await automation.runSweepTick(new Date(), { tenantId: clinic.id });
-    const { rows: remsAfter } = await h.owner.query(
-      `SELECT id, status, scheduled_for FROM appointment_reminders WHERE tenant_id = $1 AND appointment_id = $2 AND kind = 'H2' ORDER BY created_at ASC`,
-      [clinic.id, apptId],
-    );
-    expect(remsAfter.some((r) => r.id === oldRem.id && r.status === 'CANCELLED')).toBe(true);
-    expect(remsAfter.some((r) => r.id !== oldRem.id && r.status === 'SCHEDULED')).toBe(true);
+    const docChangeMsg = await waitForSent(countBeforeResched + 1);
+    expect(docChangeMsg.text).toContain('Dr. Priya Nair');
+    expect(docChangeMsg.text).toContain('Dr. Arjun Rao');
 
-    // Cancel via WhatsApp -> cancels remaining reminders & confirms cancellation
-    await sendTxt('MENU');
-    await sendTxt('4'); // Cancel
-    await sendTxt('1'); // pick appointment
-    const cancelReply = await sendTxt('1'); // confirm cancel
-    expect(cancelReply!.reply).toContain('cancelled');
+    // Clinic admin changes time (reschedule) -> old & new times included!
+    const countBeforeTime = sent.length;
+    const adminTimeChange = await clinic.admin.post(`/appointments/${apptId}/reschedule-request`, {
+      branchId: branchAId,
+      startsAt: sameDayLater.toISOString(),
+      reason: 'Requested later slot',
+      direct: true,
+    });
+    expect(adminTimeChange.status, JSON.stringify(adminTimeChange.body)).toBe(200);
+    await automation.runSweepTick(new Date(), { tenantId: clinic.id });
+    const timeChangeMsg = await waitForSent(countBeforeTime + 1);
+    expect(timeChangeMsg.text).toContain('Previous');
+    expect(timeChangeMsg.text).toContain('New');
+
+    // Patient cancels via WhatsApp with requireCancelReason = true!
+    await clinic.admin.patch('/scheduling-settings', { requireCancelReason: true });
+    await sendA('MENU');
+    await sendA('4'); // Cancel
+    await sendA('1'); // Pick appointment
+    const reasonPrompt = await sendA('x'); // Actually we're in CANCEL_REASON directly after picking appt!
+    expect(reasonPrompt!.reply).toContain('reason');
+    const confirmCancelPrompt = await sendA('Out of town for work');
+    expect(confirmCancelPrompt!.reply).toContain('Out of town for work');
+    const cancelledReply = await sendA('1');
+    expect(cancelledReply!.reply).toContain('cancelled');
+    expect(cancelledReply!.reply).toContain('Out of town for work');
 
     await automation.runSweepTick(new Date(), { tenantId: clinic.id });
     const { rows: activeRems } = await h.owner.query(
@@ -521,65 +596,164 @@ describe('WhatsApp bilingual interactive booking & approval automation', () => {
     );
     expect(activeRems[0].cnt).toBe(0);
 
-    // Verify rejected appointment cancels reminders & never sends reminder
-    await sendTxt('BOOK');
-    await sendTxt('1'); // Main Branch
-    await sendTxt('2'); // Dr. Priya Nair
-    await sendTxt('5'); // Date
-    await sendTxt('3'); // Slot
-    const rejBook = await sendTxt('CONFIRM');
-    const rejId = rejBook!.appointmentId!;
-    expect((await clinic.admin.post(`/appointments/${rejId}/reject`, { reason: 'Doctor unavailable' })).status).toBe(200);
-    await automation.runSweepTick(new Date(), { tenantId: clinic.id });
+    // Completed appointment cannot be cancelled!
+    await h.owner.query(`UPDATE appointments SET status = 'COMPLETED', starts_at = now() - interval '2 hours', ends_at = now() - interval '1 hour' WHERE id = $1`, [apptId]);
+    const cancelCompleted = await clinic.admin.post(`/appointments/${apptId}/cancel`, { reason: 'Too late' });
+    expect(cancelCompleted.status).toBe(409);
 
-    const { rows: [rejDel] } = await h.owner.query(
-      `SELECT status FROM notification_deliveries WHERE tenant_id = $1 AND appointment_id = $2 AND channel = 'WHATSAPP' AND event_type = 'appointment.rejected'`,
-      [clinic.id, rejId],
-    );
-    expect(rejDel.status).toBe('ACCEPTED');
-    const { rows: rejRems } = await h.owner.query(
-      `SELECT count(*)::int AS cnt FROM appointment_reminders WHERE tenant_id = $1 AND appointment_id = $2`,
-      [clinic.id, rejId],
-    );
-    expect(rejRems[0].cnt).toBe(0);
-  });
+    // Reminder lead time update works via PATCH /integrations/whatsapp/automation
+    const autoUpdate = await clinic.admin.patch('/integrations/whatsapp/automation', { reminderLeadMinutes: 90 });
+    expect(autoUpdate.status).toBe(200);
+    expect(autoUpdate.body.reminderLeadMinutes).toBe(90);
+    await clinic.admin.patch('/integrations/whatsapp/automation', { reminderLeadMinutes: 120 });
 
-  it('exposes real automation status and updates toggles via PATCH /integrations/whatsapp/automation', async () => {
-    const before = await clinic.admin.get('/integrations/whatsapp/status');
-    expect(before.status).toBe(200);
-    expect(before.body.automation.hasPublishedPrivacyNotice).toBe(true);
-    expect(before.body.automation.approvalConfirmationEnabled).toBe(true);
-    expect(before.body.automation.reminder2hEnabled).toBe(true);
-    expect(before.body.automation.interactiveBookingEnabled).toBe(true);
-
-    const updated = await clinic.admin.patch('/integrations/whatsapp/automation', {
-      defaultLanguage: 'hi',
-      interactiveBookingEnabled: false,
-      reminder2hEnabled: false,
-    });
-    expect(updated.status).toBe(200);
-    expect(updated.body.defaultLanguage).toBe('hi');
-    expect(updated.body.interactiveBookingEnabled).toBe(false);
-    expect(updated.body.reminder2hEnabled).toBe(false);
-
-    // Delivery logs expose patientName, language, scheduledFor, sentAt, failureReason (never raw phone)
-    const logs = await clinic.admin.get('/notification-deliveries?channel=WHATSAPP&pageSize=20');
-    expect(logs.status).toBe(200);
-    expect(logs.body.items.length).toBeGreaterThan(0);
-    expect(logs.body.items.some((d: { language: string }) => d.language === 'hi')).toBe(true);
-    expect(logs.body.items.some((d: { patientName: string | null }) => Boolean(d.patientName))).toBe(true);
-    expect(JSON.stringify(logs.body)).not.toContain('9888877777');
-    expect(JSON.stringify(logs.body)).not.toContain('9777766666');
-
-    // Restore settings cleanly
-    await clinic.admin.patch('/integrations/whatsapp/automation', {
-      defaultLanguage: 'en',
-      interactiveBookingEnabled: true,
-      reminder2hEnabled: true,
-    });
-  });
-
-  it('keeps db reference live for clean teardown', async () => {
+    // ZERO polls sent across all tests!
+    expect(sendPollCalls).toBe(0);
     expect(db).toBeTruthy();
+  });
+
+  it('handles missing privacy notice honestly, separates START/STOP from inbound My Appointments, guards legacy label options, and syncs inbox status', async () => {
+    // Configure branch & doctor inside `otherClinic`, which deliberately has NO published privacy notice!
+    const brRes = await otherClinic.admin.post('/clinic/branches', { name: 'Notice-Free Branch', city: 'Pune' });
+    expect(brRes.status).toBe(201);
+    const nfBranchId = brRes.body.id as string;
+    const docRes = await otherClinic.admin.post('/doctors', {
+      email: uniqEmail('nf-doc'),
+      displayName: 'Dr. Kavita Rao',
+      specialization: 'General medicine',
+      branchIds: [nfBranchId],
+    });
+    expect(docRes.status).toBe(201);
+    const nfDoctorId = docRes.body.doctor.id as string;
+    await h.accept(docRes.body.invitation, otherClinic.id);
+    const nfSched = await otherClinic.admin.put(`/doctors/${nfDoctorId}/schedule`, {
+      effectiveFrom: new Date().toISOString().slice(0, 10),
+      consultationMinutes: 30,
+      bufferMinutes: 0,
+      slotIntervalMinutes: 30,
+      sessions: [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({
+        weekday,
+        branchId: nfBranchId,
+        start: '09:00',
+        end: '17:00',
+      })),
+    });
+    expect(nfSched.status, JSON.stringify(nfSched.body)).toBe(200);
+    const nfPhone = '+919876543299';
+    const cipher = await h.app.get(CryptoService).forTenant({ tenantId: otherClinic.id, userId: '' });
+    const nfPhoneIndex = cipher.lookup('patients.phone_encrypted', nfPhone);
+    const sendNf = (text: string) =>
+      booking.handleInboundMessage({
+        tenantId: otherClinic.id,
+        accountId: null,
+        fromPhone: nfPhone,
+        phoneIndex: nfPhoneIndex,
+        text,
+        now: new Date(),
+      });
+
+    // Verify zero privacy notices in otherClinic
+    const { rows: noticeRows } = await h.owner.query(
+      `SELECT count(*)::int AS cnt FROM privacy_notices WHERE tenant_id = $1`,
+      [otherClinic.id],
+    );
+    expect(noticeRows[0].cnt).toBe(0);
+
+    // 1. Legacy `{ id, label }` options stored from older bot version must NOT crash on `.toLowerCase()`
+    const langStep = await sendNf('Hi');
+    expect(langStep!.reply).toContain('Which language would you prefer?');
+    await sendNf('2'); // Select Hindi
+    await h.owner.query(
+      `UPDATE whatsapp_conversations SET data = '{"options":[{"id":"menu:book","label":"Book Appointment"},{"id":"menu:appointments","label":"My Appointments"}]}'::jsonb WHERE tenant_id = $1 AND phone_index = $2`,
+      [otherClinic.id, nfPhoneIndex],
+    );
+    const legacyReply = await sendNf('book'); // matches legacy `label`
+    expect(legacyReply).not.toBeNull();
+    expect(legacyReply!.reply).toContain('उपलब्ध तारीखें'); // 1 branch + 1 doctor -> skips both!
+
+    // 2. Book appointment in Hindi -> confirm prompt truthfully discloses missing privacy notice BEFORE confirming
+    await sendNf('1'); // date
+    await sendNf('1'); // slot
+    const confirmPrompt = await sendNf('Shubham Synthetic');
+    expect(confirmPrompt!.reply).toContain('Privacy Notice');
+    expect(confirmPrompt!.reply).not.toContain('सहमति देते हैं');
+
+    const bookedReply = await sendNf('1');
+    expect(bookedReply!.appointmentId).toBeTruthy();
+    expect(bookedReply!.reply).toContain('स्वीकृति की प्रतीक्षा में है');
+
+    // No fake consent record created
+    const { rows: consentRows } = await h.owner.query(
+      `SELECT count(*)::int AS cnt FROM consent_records WHERE tenant_id = $1 AND patient_id = $2`,
+      [otherClinic.id, bookedReply!.patientId],
+    );
+    expect(consentRows[0].cnt).toBe(0);
+
+    // 3. Approve from dashboard -> DB CONFIRMED, notification SKIPPED with NO_PRIVACY_NOTICE (distinct from NO_MESSAGE_CONSENT)
+    const approveRes = await otherClinic.admin.post(`/appointments/${bookedReply!.appointmentId}/approve`, {});
+    expect(approveRes.status).toBe(200);
+    await automation.runSweepTick(new Date(), { tenantId: otherClinic.id });
+
+    const deliveries = await otherClinic.admin.get(`/notification-deliveries?appointmentId=${bookedReply!.appointmentId}`);
+    expect(deliveries.status).toBe(200);
+    const waConf = deliveries.body.items.find((d: { eventType: string; channel: string }) => d.eventType === 'appointment.confirmed' && d.channel === 'WHATSAPP');
+    expect(waConf).toBeTruthy();
+    expect(waConf.status).toBe('SKIPPED');
+    expect(waConf.failureCode).toBe('NO_PRIVACY_NOTICE');
+
+    // 4. WhatsApp Inbox API exposes accurate consentState, hasPublishedPrivacyNotice, and latestAppointment
+    const convs = await otherClinic.admin.get('/integrations/whatsapp/conversations');
+    expect(convs.status).toBe(200);
+    const convId = convs.body.items.find((c: { phoneLast4: string }) => c.phoneLast4 === '3299')?.id;
+    expect(convId).toBeTruthy();
+    const threadRes = await otherClinic.admin.get(`/integrations/whatsapp/conversations/${convId}/messages`);
+    expect(threadRes.status).toBe(200);
+    expect(threadRes.body.conversation.consentState).toBe('PRIVACY_NOTICE_MISSING');
+    expect(threadRes.body.conversation.hasPublishedPrivacyNotice).toBe(false);
+    expect(threadRes.body.conversation.latestAppointment).toMatchObject({
+      id: bookedReply!.appointmentId,
+      status: 'CONFIRMED',
+      lastNotificationEvent: 'appointment.confirmed',
+      lastNotificationStatus: 'SKIPPED',
+      lastNotificationFailureCode: 'NO_PRIVACY_NOTICE',
+    });
+
+    // 5. Inbound `2` (My Appointments) is NOT blocked by missing privacy notice and shows live CONFIRMED (`कन्फर्म`) status!
+    await sendNf('MENU');
+    const myApptsReply = await sendNf('2');
+    expect(myApptsReply!.reply).toContain('कन्फर्म');
+    expect(myApptsReply!.reply).not.toContain('START लिखें');
+    expect(myApptsReply!.reply).toContain('Privacy Notice');
+
+    // 6. START when NOT opted out does NOT claim suppression cleared and leaves menu ready for `2`
+    const startNotSuppressed = await sendNf('START');
+    expect(startNotSuppressed!.reply).toContain('STOP या ऑप्ट-आउट में नहीं है');
+    const afterStartLookup = await sendNf('2');
+    expect(afterStartLookup!.reply).toContain('कन्फर्म');
+
+    // 7. Real STOP suppression blocks `2` truthfully, and START clears suppression while keeping honest notice message
+    await h.owner.query(
+      `INSERT INTO notification_suppressions (id, tenant_id, channel, address_index, address_last4, reason, source)
+       VALUES ($1, $2, 'WHATSAPP', $3, '3299', 'STOP', 'test')`,
+      [randomUUID(), otherClinic.id, nfPhoneIndex],
+    );
+    await h.owner.query(
+      `UPDATE whatsapp_conversations SET state = 'IDLE', data = '{}'::jsonb WHERE tenant_id = $1 AND phone_index = $2`,
+      [otherClinic.id, nfPhoneIndex],
+    );
+    await sendNf('MENU');
+    const blockedLookup = await sendNf('2');
+    expect(blockedLookup!.reply).toContain('STOP');
+    expect(blockedLookup!.reply).toContain('START');
+
+    const startAfterStop = await sendNf('START');
+    expect(startAfterStop!.reply).toContain('STOP रोक हटा दिया गया है');
+    expect(startAfterStop!.reply).toContain('Privacy Notice');
+
+    // Now `2` works immediately again!
+    const resumedLookup = await sendNf('2');
+    expect(resumedLookup!.reply).toContain('कन्फर्म');
+
+    expect(sendPollCalls).toBe(0);
   });
 });

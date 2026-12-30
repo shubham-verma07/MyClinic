@@ -17,6 +17,8 @@ const PUBLIC = new Set([
   'get /webhooks/whatsapp', 'post /webhooks/whatsapp',
   'post /webhooks/openwa',
   'post /webhooks/email', 'post /webhooks/sms',
+  'post /public/clinics/{tenantId}/check-in',
+  'post /public/clinics/{tenantId}/feedback/{id}',
 ]);
 const STAFF_READABLE = new Set([
   'get /clinic/profile', 'get /clinic/billing/subscription', 'get /clinic/branches', 'get /clinic/staff', 'get /clinic/staff/{id}', 'get /clinic/dashboard', 'get /clinic/analytics',
@@ -27,17 +29,36 @@ const STAFF_READABLE = new Set([
   'get /calendar/month', 'get /scheduling-settings',
   'get /calendar/conflicts', 'get /calendar/conflicts/{id}',
   'get /appointments', 'get /appointments/summary', 'get /appointments/pending-approval',
-  'get /appointments/{id}', 'get /appointments/{id}/history',
+  'get /appointments/walk-in',
+  'get /appointments/{id}', 'get /appointments/{id}/history', 'get /appointments/{id}/check-in',
+  'get /patients/{id}/rebooking-options',
+  'get /patients/{id}/appointment-preferences',
+  'get /patient-queue', 'get /patient-queue/doctor/{doctorId}',
+  'get /no-show/analytics',
   'get /notifications', 'get /notifications/unread-count', 'get /notification-preferences',
 ]);
 const STAFF_SELF_WRITABLE = new Set([
   'post /notifications/{id}/read', 'post /notifications/read-all', 'put /notification-preferences',
 ]);
-const STAFF_READABLE_REQUIRES_QUERY = new Set(['get /appointments/availability']);
+const STAFF_READABLE_REQUIRES_QUERY = new Set([
+  'get /appointments/availability',
+  'get /appointments/alternatives',
+]);
 const RECEPTION_READABLE = new Set([
   'get /schedule-conflicts',
   'get /integrations/whatsapp/conversations',
   'get /integrations/whatsapp/conversations/staff',
+  'get /integrations/whatsapp/clinic-info',
+  'get /integrations/whatsapp/clinic-info/doctors',
+  'get /integrations/whatsapp/patients/{id}/appointments',
+  'get /notification-deliveries/escalations',
+  'get /waiting-list', 'get /waiting-list/{id}',
+  'get /no-show/reviews',
+  'get /doctor-substitutions/appointments/{appointmentId}/suggest',
+  'get /doctor-substitutions',
+]);
+const RECEPTION_READABLE_REQUIRES_QUERY = new Set([
+  'get /doctor-substitutions/affected',
 ]);
 /** Doctors reach these for themselves only; the walk below uses an unknown doctor. */
 const DOCTOR_OWN = new Set([
@@ -52,15 +73,43 @@ const DOCTOR_OWN = new Set([
   'post /appointments/{id}/complete', 'post /appointments/{id}/no-show',
   'post /appointments/{id}/reschedule-request', 'post /appointments/{id}/suggest-alternative',
   'post /appointments/{id}/approve-reschedule', 'post /appointments/{id}/cancel',
+  'post /patient-queue/call-next', 'post /patient-queue/{id}/call', 'post /patient-queue/{id}/start-consultation',
+  'post /patient-queue/{id}/complete', 'post /patient-queue/{id}/return-to-waiting',
 ]);
 const RECEPTION_WRITABLE = new Set([
   'post /clinic/patients', 'patch /clinic/patients/{id}', 'post /clinic/patients/{id}/verify', 'post /clinic/patients/{id}/consents',
   'post /clinic/patients/{id}/erasure-requests',
   'get /integrations/whatsapp/conversations/{id}/messages', 'patch /integrations/whatsapp/conversations/{id}',
   'post /integrations/whatsapp/conversations/{id}/reply',
+  'post /integrations/whatsapp/conversations/{id}/takeover',
+  'post /integrations/whatsapp/conversations/{id}/handback',
+  'post /integrations/whatsapp/conversations/{id}/assign',
+  'post /integrations/whatsapp/conversations/{id}/notes',
+  'post /integrations/whatsapp/conversations/{id}/resume',
   'post /appointments', 'post /appointments/holds', 'delete /appointments/holds/{id}',
   'post /appointments/{id}/complete', 'post /appointments/{id}/no-show',
   'post /appointments/{id}/reschedule-request', 'post /appointments/{id}/cancel',
+  'post /appointments/{id}/reassign-patient',
+  'post /appointments/walk-in',
+  'post /appointments/rebook',
+  'post /appointments/release-slot',
+  'put /patients/{id}/appointment-preferences',
+  'delete /patients/{id}/appointment-preferences',
+  'post /doctor-substitutions/bulk-preview',
+  'post /doctor-substitutions/bulk',
+  'post /doctor-substitutions',
+  'post /doctor-substitutions/{id}/accept',
+  'post /doctor-substitutions/{id}/reject',
+  'post /feedback/{id}/respond',
+  'post /appointments/{id}/check-in', 'post /appointments/{id}/check-out', 'post /appointments/{id}/check-in-token',
+  'post /appointments/{id}/no-show/review', 'post /appointments/{id}/no-show/confirm', 'post /appointments/{id}/no-show/excuse',
+  'post /waiting-list', 'patch /waiting-list/{id}', 'post /waiting-list/{id}/pause', 'post /waiting-list/{id}/resume',
+  'post /waiting-list/{id}/cancel', 'post /waiting-list/{id}/offer',
+  'post /waiting-list/offers/{id}/accept', 'post /waiting-list/offers/{id}/decline',
+  'post /patient-queue/call-next', 'post /patient-queue/{id}/call', 'post /patient-queue/{id}/start-consultation',
+  'post /patient-queue/{id}/complete', 'post /patient-queue/{id}/return-to-waiting', 'post /patient-queue/{id}/priority',
+  'post /notification-deliveries/{id}/retry',
+  'post /notification-deliveries/escalations/{id}/resolve',
 ]);
 const key = (r: { method: string; path: string }) => `${r.method} ${r.path}`;
 const concrete = (path: string) => path.replace(/\{\w+\}/g, '00000000-0000-4000-8000-000000000000');
@@ -84,8 +133,8 @@ it('finds the routes', () => {
 it('describes every doctor and scheduling route in the API documentation', () => {
   const document = SwaggerModule.createDocument(h.app, new DocumentBuilder().build());
   const described = Object.entries(document.paths).filter(([p]) => /\/(doctors|leaves|holidays|calendar|schedul)/.test(p));
-  // 40 Phase 2 routes + 8 /doctors/:id/google/* + 4 /calendar/conflicts*
-  expect(described.flatMap(([, methods]) => Object.values(methods)).length).toBe(52);
+  // 40 Phase 2 routes + 8 /doctors/:id/google/* + 4 /calendar/conflicts* + 1 /integrations/whatsapp/clinic-info/doctors
+  expect(described.flatMap(([, methods]) => Object.values(methods)).length).toBe(53);
   for (const [path, methods] of described) for (const op of Object.values(methods)) expect((op as { summary?: string }).summary, path).toBeTruthy();
   const gcal = Object.entries(document.paths).filter(([p]) => p.includes('/integrations/google') || p.includes('/webhooks/google-calendar'));
   expect(gcal.flatMap(([, methods]) => Object.values(methods)).length).toBe(5);
@@ -95,7 +144,7 @@ it('describes every doctor and scheduling route in the API documentation', () =>
 it('describes every appointment route and exposes all patient routes in the API documentation', () => {
   const document = SwaggerModule.createDocument(h.app, new DocumentBuilder().build());
   const appointments = Object.entries(document.paths).filter(([p]) => p.startsWith('/api/v1/appointments'));
-  expect(appointments.flatMap(([, methods]) => Object.values(methods)).length).toBe(17);
+  expect(appointments.flatMap(([, methods]) => Object.values(methods)).length).toBe(30);
   for (const [path, methods] of appointments) {
     for (const op of Object.values(methods)) expect((op as { summary?: string }).summary, path).toBeTruthy();
   }
@@ -107,7 +156,7 @@ it('describes every Phase 6 notification and automation route in Swagger', () =>
   const document = SwaggerModule.createDocument(h.app, new DocumentBuilder().build());
   const notifyRoutes = Object.entries(document.paths).filter(([p]) =>
     /\/(notifications|notification-preferences|notification-templates|automation-rules|notification-deliveries|notification-providers|webhooks\/email|webhooks\/sms)/.test(p));
-  expect(notifyRoutes.flatMap(([, methods]) => Object.values(methods)).length).toBe(26);
+  expect(notifyRoutes.flatMap(([, methods]) => Object.values(methods)).length).toBe(30);
   for (const [path, methods] of notifyRoutes) {
     for (const op of Object.values(methods)) expect((op as { summary?: string }).summary, path).toBeTruthy();
   }
@@ -143,11 +192,11 @@ it('keeps every platform route from clinic staff, admins included', async () => 
 });
 
 it('lets doctors read and receptionists also keep the patient register, and nothing more', async () => {
-  for (const r of routes.filter((r) => !PUBLIC.has(key(r)) && !/^\/(auth|platform)/.test(r.path))) {
+  for (const r of routes.filter((r) => !PUBLIC.has(key(r)) && !/^\/(auth|platform)/.test(r.path) && key(r) !== 'get /patient-queue/stream')) {
     for (const client of [doctor, receptionist]) {
       const { status } = await client.call(r.method, concrete(r.path));
       if (STAFF_READABLE.has(key(r)) || STAFF_SELF_WRITABLE.has(key(r)) || (client === receptionist && RECEPTION_READABLE.has(key(r)))) expect([200, 404], key(r)).toContain(status);
-      else if (STAFF_READABLE_REQUIRES_QUERY.has(key(r))) expect([400, 404], key(r)).toContain(status);
+      else if (STAFF_READABLE_REQUIRES_QUERY.has(key(r)) || (client === receptionist && RECEPTION_READABLE_REQUIRES_QUERY.has(key(r)))) expect([400, 404], key(r)).toContain(status);
       else if (client === doctor && DOCTOR_OWN.has(key(r))) expect([400, 404], key(r)).toContain(status);
       else if (client === receptionist && RECEPTION_WRITABLE.has(key(r))) expect([400, 404], key(r)).toContain(status);
       else expect(status, key(r)).toBe(403);

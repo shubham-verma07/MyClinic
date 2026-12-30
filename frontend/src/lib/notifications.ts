@@ -1,5 +1,6 @@
 export type NotificationChannel = 'IN_APP' | 'WHATSAPP' | 'EMAIL' | 'SMS'
-export type NotificationDeliveryStatus = 'QUEUED' | 'ACCEPTED' | 'SENT' | 'DELIVERED' | 'READ' | 'FAILED' | 'SKIPPED' | 'SUPPRESSED' | 'CANCELLED'
+export type NotificationDeliveryStatus = 'QUEUED' | 'ACCEPTED' | 'SENT' | 'DELIVERED' | 'READ' | 'RETRYING' | 'FAILED' | 'EXHAUSTED' | 'SKIPPED' | 'SUPPRESSED' | 'CANCELLED'
+export type FailureCategory = 'TEMPORARY' | 'PERMANENT' | 'CONSENT'
 export type NotificationSeverity = 'INFO' | 'WARNING' | 'ALERT'
 export type TemplateApprovalStatus = 'DRAFT' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED'
 
@@ -86,8 +87,30 @@ export interface NotificationDeliveryItem {
   sentAt: string | null
   deliveredAt: string | null
   readAt: string | null
+  failureCategory?: FailureCategory | null
   failureCode: string | null
   failureReason: string | null
+  lastErrorAt?: string | null
+  deadLetteredAt?: string | null
+  createdAt: string
+}
+
+export interface MessageEscalationItem {
+  id: string
+  deliveryId: string
+  appointmentId: string | null
+  appointmentNumber: string | null
+  channel: NotificationChannel
+  eventType: string
+  recipientMasked: string | null
+  deliveryStatus: NotificationDeliveryStatus
+  providerName: string | null
+  failureCategory: FailureCategory
+  failureCode: string | null
+  failureReason: string | null
+  attempts: number
+  status: 'OPEN' | 'ACKNOWLEDGED' | 'RESOLVED'
+  internalNote: string | null
   createdAt: string
 }
 
@@ -95,8 +118,13 @@ export interface NotificationDeliverySummary {
   totalSent: number
   delivered: number
   failed: number
+  retrying?: number
+  exhausted?: number
   pending: number
   skipped: number
+  consentBlocked?: number
+  openEscalations?: number
+  providerErrors?: number
   deliveryRate: number
 }
 
@@ -138,6 +166,18 @@ export const ALLOWED_VARIABLES = [
   'appointment_date',
   'appointment_time',
   'clinic_address',
+  'old_date',
+  'old_time',
+  'new_date',
+  'new_time',
+  'old_doctor_name',
+  'new_doctor_name',
+  'old_branch_name',
+  'new_branch_name',
+  'reason',
+  'status',
+  'cancelled_by',
+  'reception_phone',
 ] as const
 
 export const CAMEL_TEMPLATE_VARIABLES = [
@@ -148,6 +188,18 @@ export const CAMEL_TEMPLATE_VARIABLES = [
   'appointmentDate',
   'appointmentTime',
   'appointmentNumber',
+  'oldDate',
+  'oldTime',
+  'newDate',
+  'newTime',
+  'oldDoctorName',
+  'newDoctorName',
+  'oldBranchName',
+  'newBranchName',
+  'reason',
+  'status',
+  'cancelledBy',
+  'receptionPhone',
 ] as const
 
 export const LANGUAGE_LABELS: Record<string, string> = {
@@ -168,7 +220,9 @@ export const DELIVERY_STATUS_LABELS: Record<NotificationDeliveryStatus, string> 
   SENT: 'Sent',
   DELIVERED: 'Delivered',
   READ: 'Read',
+  RETRYING: 'Retrying',
   FAILED: 'Failed',
+  EXHAUSTED: 'Exhausted (DLQ)',
   SKIPPED: 'Skipped',
   SUPPRESSED: 'Suppressed',
   CANCELLED: 'Cancelled',
@@ -180,7 +234,9 @@ export const DELIVERY_STATUS_TONES: Record<NotificationDeliveryStatus, string> =
   SENT: 'bg-pending text-pending-foreground',
   DELIVERED: 'bg-ok text-ok-foreground',
   READ: 'bg-ok text-ok-foreground',
+  RETRYING: 'bg-pending text-pending-foreground',
   FAILED: 'bg-alert text-alert-foreground',
+  EXHAUSTED: 'bg-alert text-alert-foreground',
   SKIPPED: 'bg-muted text-muted-foreground',
   SUPPRESSED: 'bg-muted text-muted-foreground',
   CANCELLED: 'bg-muted text-muted-foreground',
@@ -212,6 +268,11 @@ export const EVENT_LABELS: Record<string, string> = {
   'appointment.confirmed': 'Appointment confirmed',
   'appointment.rejected': 'Appointment rejected',
   'appointment.rescheduled': 'Appointment rescheduled',
+  'appointment.date_changed': 'Date changed',
+  'appointment.time_changed': 'Time changed',
+  'appointment.doctor_changed': 'Doctor changed',
+  'appointment.branch_changed': 'Branch changed',
+  'appointment.status_changed': 'Status changed',
   'appointment.cancelled': 'Appointment cancelled',
   'appointment.expired': 'Appointment expired',
   'appointment.completed': 'Appointment completed',

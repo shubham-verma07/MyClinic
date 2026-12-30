@@ -1,0 +1,84 @@
+# Isolated staging/testing Compose file for the custom OpenWA v0.42.1 fork (`myclinic-openwa-custom`).
+#
+# NEVER modifies or overwrites the existing `openwa-gateway` container or `openwa-data` session volume.
+# Run explicitly when testing on a dedicated test WhatsApp account:
+#   docker compose -f docker-compose.custom-openwa.yml up -d --build
+#
+# Rollback:
+#   docker compose -f docker-compose.custom-openwa.yml down
+#   (Production `openwa-gateway` remains untouched throughout.)
+
+name: myclinic-openwa-staging
+
+services:
+  myclinic-openwa-custom:
+    image: myclinic-openwa-custom:0.42.1-myclinic.1
+    build:
+      context: ./myclinic-openwa
+      dockerfile: Dockerfile.myclinic
+    restart: unless-stopped
+    stop_grace_period: 90s
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - KILL
+      - SETGID
+      - SETUID
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m
+    pids_limit: 512
+    mem_limit: 1g
+    expose:
+      - "2785"
+    environment:
+      NODE_ENV: production
+      PORT: "2785"
+      HOME: /tmp
+      XDG_CONFIG_HOME: /tmp/.config
+      XDG_CACHE_HOME: /tmp/.cache
+      DATABASE_TYPE: sqlite
+      DATABASE_NAME: /app/data/openwa-custom.sqlite
+      DATABASE_SYNCHRONIZE: "false"
+      ENGINE_TYPE: baileys
+      SESSION_DATA_PATH: /app/data/sessions
+      STORAGE_TYPE: local
+      STORAGE_LOCAL_PATH: /app/data/media
+      REDIS_ENABLED: "false"
+      QUEUE_ENABLED: "false"
+      CACHE_ENABLED: "false"
+      AUTO_START_SESSIONS: "false"
+      UPDATE_CHECK_ENABLED: "false"
+      API_MASTER_KEY: ${OPENWA_CUSTOM_API_KEY:?set OPENWA_CUSTOM_API_KEY in staging env}
+      WEBHOOK_SSRF_PROTECT: "true"
+      SSRF_ALLOWED_HOSTS: backend,nginx
+      WEBHOOK_TIMEOUT: "10000"
+      WEBHOOK_RETRY_DELAY: "5000"
+      # Honest capability flags: all default false until real physical handset verification passes.
+      MYCLINIC_NATIVE_BUTTONS_VERIFIED: ${MYCLINIC_NATIVE_BUTTONS_VERIFIED:-false}
+      MYCLINIC_NATIVE_LISTS_VERIFIED: ${MYCLINIC_NATIVE_LISTS_VERIFIED:-false}
+      MYCLINIC_ENABLE_EXPERIMENTAL_INTERACTIVE: ${MYCLINIC_ENABLE_EXPERIMENTAL_INTERACTIVE:-false}
+    volumes:
+      - openwa-custom-data:/app/data
+    networks:
+      - openwa-custom
+      - public
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:2785/api/health/ready"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+networks:
+  openwa-custom:
+    internal: true
+  public:
+
+volumes:
+  openwa-custom-data:

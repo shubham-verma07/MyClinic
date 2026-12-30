@@ -10,6 +10,7 @@ import {
   RescheduleAppointmentDialog, SuggestAlternativeDialog, useNowTick,
 } from '@/components/appointment-dialogs'
 import { BookAppointmentDialog } from '@/components/book-appointment-dialog'
+import { WalkInDialog } from '@/components/walk-in-dialog'
 import {
   Chip, Empty, EmptyState, Filter, Loaded, PageHeader, Pager, Panel, SearchBox, StatusBadge,
 } from '@/components/common'
@@ -67,6 +68,7 @@ export function AppointmentsPage() {
   const page = Math.max(1, Number(params.get('page') ?? 1) || 1)
 
   const [bookingOpen, setBookingOpen] = useState(false)
+  const [walkInOpen, setWalkInOpen] = useState(false)
   const [activeDialog, setActiveDialog] = useState<ActiveDialog>(null)
   const [drawerItem, setDrawerItem] = useState<AppointmentListItem | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
@@ -191,10 +193,15 @@ export function AppointmentsPage() {
           </Button>
         )}
         {canCreate && (
-          <Button onClick={() => setBookingOpen(true)}>
-            <CalendarPlus aria-hidden />
-            Book appointment
-          </Button>
+          <>
+            <Button variant="outline" onClick={() => setWalkInOpen(true)}>
+              New walk-in
+            </Button>
+            <Button onClick={() => setBookingOpen(true)}>
+              <CalendarPlus aria-hidden />
+              Book appointment
+            </Button>
+          </>
         )}
       </PageHeader>
 
@@ -349,7 +356,17 @@ export function AppointmentsPage() {
                             >
                               {item.patient.fullName}
                             </button>
-                            <span className="block font-mono text-xs text-muted-foreground tabular-nums">{item.patient.phone ?? 'No phone'}</span>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono text-xs text-muted-foreground tabular-nums">{item.patient.phone ?? 'No phone'}</span>
+                              {item.patient.familyRelationship && item.patient.familyRelationship !== 'SELF' && (
+                                <span className="rounded bg-secondary px-1.5 py-0.5 text-[11px] capitalize text-secondary-foreground">
+                                  {item.patient.familyRelationship.toLowerCase()}
+                                </span>
+                              )}
+                              {(item.activeDuplicateCount ?? 0) > 0 && (
+                                <Chip tone="bg-alert text-alert-foreground">Possible duplicate</Chip>
+                              )}
+                            </div>
                           </TableCell>
                           <TableCell className="whitespace-nowrap tabular-nums">
                             {formatDateTime(item.startsAt, clinic.timezone)}
@@ -455,6 +472,7 @@ export function AppointmentsPage() {
         appointment={activeDialog?.appointment ?? null}
         onClose={() => setActiveDialog(null)}
       />
+      <WalkInDialog open={walkInOpen} onOpenChange={setWalkInOpen} />
       <CancelAppointmentDialog
         open={activeDialog?.kind === 'cancel'}
         appointment={activeDialog?.appointment ?? null}

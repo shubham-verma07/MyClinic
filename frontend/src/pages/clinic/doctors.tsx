@@ -127,6 +127,7 @@ const rulesSchema = z.object({
   reschedulePolicy: z.enum(SELF),
   maxReschedulesPerAppointment: wholeNumberInRange(0, 20, 'times'),
   patientCancelCutoffMinutes: wholeNumberInRange(0, 10080, 'minutes'),
+  requireCancelReason: z.boolean(),
   requireApprovalForStaff: z.boolean(),
   requireApprovalForExternal: z.boolean(),
   appointmentTypes: z.array(appointmentTypeSchema).max(50, 'At most 50 appointment types.').superRefine((items, ctx) => {
@@ -167,6 +168,7 @@ function RulesForm({ clinicId, rules, onDone }: { clinicId: string; rules: Sched
       reschedulePolicy: rules.reschedulePolicy ?? 'APPROVAL',
       maxReschedulesPerAppointment: String(rules.maxReschedulesPerAppointment ?? 3),
       patientCancelCutoffMinutes: String(rules.patientCancelCutoffMinutes ?? 60),
+      requireCancelReason: rules.requireCancelReason ?? false,
       requireApprovalForStaff: rules.requireApprovalForStaff ?? true,
       requireApprovalForExternal: rules.requireApprovalForExternal ?? true,
       appointmentTypes: (rules.appointmentTypes ?? []).map((t) => ({
@@ -188,6 +190,7 @@ function RulesForm({ clinicId, rules, onDone }: { clinicId: string; rules: Sched
       reschedulePolicy: v.reschedulePolicy,
       maxReschedulesPerAppointment: Number(v.maxReschedulesPerAppointment),
       patientCancelCutoffMinutes: Number(v.patientCancelCutoffMinutes),
+      requireCancelReason: v.requireCancelReason,
       requireApprovalForStaff: v.requireApprovalForStaff,
       requireApprovalForExternal: v.requireApprovalForExternal,
       appointmentTypes: v.appointmentTypes.map((t) => ({
@@ -224,6 +227,7 @@ function RulesForm({ clinicId, rules, onDone }: { clinicId: string; rules: Sched
           <TextField form={form} name="patientCancelCutoffMinutes" label="Patient cancel cutoff (minutes)" inputMode="numeric" hint="Before start time (0 to 10080)." />
         </div>
         <div className="grid gap-1">
+          <CheckboxField form={form} name="requireCancelReason" label="Require a cancellation reason on WhatsApp self-service" />
           <CheckboxField form={form} name="requireApprovalForStaff" label="Staff-booked appointments wait for approval" />
           <CheckboxField form={form} name="requireApprovalForExternal" label="External bookings (WhatsApp, online) wait for approval" />
         </div>

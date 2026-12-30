@@ -1,6 +1,6 @@
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import {
-  ArrowLeft, ArrowRight, CalendarClock, Check, CheckCircle2, History, Mail, MapPin, Phone, RefreshCw, Stethoscope,
+  ArrowLeft, ArrowRight, Bell, CalendarClock, Check, CheckCircle2, History, Mail, MapPin, Phone, RefreshCw, Stethoscope,
   UserRound, UserX, XCircle,
 } from 'lucide-react'
 import { useState } from 'react'
@@ -12,14 +12,19 @@ import {
 } from '@/components/appointment-dialogs'
 import { Chip, Loaded, PageHeader, Panel, StatusBadge } from '@/components/common'
 import { Button } from '@/components/ui/button'
-import { api } from '@/lib/api'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { api, query } from '@/lib/api'
 import {
   APPOINTMENT_SOURCE_LABELS, APPOINTMENT_STATUS_LABELS, APPOINTMENT_STATUS_TONES,
   formatExpiryCountdown, getAllowedAppointmentActions, invalidateAppointments, type AppointmentAction,
 } from '@/lib/appointments'
 import { formatClock, formatDateTime, formatPhone } from '@/lib/format'
+import { CHANNEL_LABELS, DELIVERY_STATUS_LABELS, DELIVERY_STATUS_TONES, formatEventLabel } from '@/lib/notifications'
 import { useClinic } from '@/lib/session'
-import type { AppointmentDetail, AppointmentHistory, AppointmentRescheduleRequest, Role } from '@/lib/types'
+import type { AppointmentDetail, AppointmentHistory, AppointmentRescheduleRequest, PatientSearchItem, Role } from '@/lib/types'
 
 function actorFor(roles: readonly Role[], canApproveFlag: boolean) {
   const isDoctorOnly = roles.includes('DOCTOR') && !roles.includes('CLINIC_ADMIN') && !roles.includes('RECEPTIONIST')
@@ -31,7 +36,7 @@ function actorFor(roles: readonly Role[], canApproveFlag: boolean) {
   }
 }
 
-type ActiveDialog = 'approve' | 'reject' | 'reschedule' | 'suggest' | 'cancel' | null
+type ActiveDialog = 'approve' | 'reject' | 'reschedule' | 'suggest' | 'cancel' | 'reassign' | null
 
 export function AppointmentPage() {
   const clinic = useClinic()
@@ -60,6 +65,37 @@ export function AppointmentPage() {
     || (data?.status === 'RESCHEDULE_REQUESTED' && pendingReschedule?.expiresAt),
   )
   const nowMs = useNowTick(hasActiveCountdown)
+
+  const retryDelivery = useMutation({
+    mutationFn: (id: string) => api(`/notification-deliveries/${id}/retry`, { method: 'POST', clinicId: clinic.id }),
+    onSuccess: async () => {
+      toast.success('Notification re-queued for retry')
+      await appointment.refetch()
+    },
+    onError: (err) => toast.error(appointmentErrorMessage(err)),
+  })
+
+  const checkIn = useMutation({
+    mutationFn: (allowLate: boolean) => api<{ queueEntry: { queueLabel: string } }>(`/appointments/${appointmentId}/check-in`, {
+      method: 'POST',
+      clinicId: clinic.id,
+      body: { method: 'RECEPTION', allowLate },
+    }),
+    onSuccess: async (res) => {
+      toast.success(`Checked in — Queue #${res.queueEntry.queueLabel}`)
+      await appointment.refetch()
+    },
+    onError: (err) => toast.error(appointmentErrorMessage(err)),
+  })
+
+  const checkOut = useMutation({
+    mutationFn: () => api(`/appointments/${appointmentId}/check-out`, { method: 'POST', clinicId: clinic.id, body: {} }),
+    onSuccess: async () => {
+      toast.success('Check-out recorded')
+      await appointment.refetch()
+    },
+    onError: (err) => toast.error(appointmentErrorMessage(err)),
+  })
 
   async function markOutcome(outcome: 'complete' | 'no-show') {
     if (!data) return
@@ -136,6 +172,9 @@ export function AppointmentPage() {
                       {APPOINTMENT_STATUS_LABELS[appt.status]}
                     </StatusBadge>
                     <Chip tone="bg-secondary text-secondary-foreground">{APPOINTMENT_SOURCE_LABELS[appt.source]}</Chip>
+                    {appt.isWalkIn && <Chip tone="bg-pending text-pending-foreground">Walk-in</Chip>}
+                    {appt.priority && appt.priority !== 'NORMAL' && <Chip tone="bg-alert text-alert-foreground">{appt.priority}</Chip>}
+                    {appt.queueEntry && <Chip tone="bg-ok text-ok-foreground">Queue #{appt.queueEntry.queueLabel}</Chip>}
                     {appt.appointmentType && <Chip tone="bg-muted text-muted-foreground">{appt.appointmentType}</Chip>}
                     {approvalCountdown && (
                       <ExpiryChip
@@ -155,6 +194,16 @@ export function AppointmentPage() {
                 )}
                 art="calendar"
               >
+                {clinic.can('appointment:manage') && appt.status === 'CONFIRMED' && !appt.checkIn && (
+                  <Button variant="outline" disabled={checkIn.isPending} onClick={() => checkIn.mutate(true)}>
+                    Check in
+                  </Button>
+                )}
+                {clinic.can('appointment:manage') && appt.checkIn && !appt.checkIn.checkedOutAt && (
+                  <Button variant="outline" disabled={checkOut.isPending} onClick={() => checkOut.mutate()}>
+                    Check out
+                  </Button>
+                )}
                 {actions.map((action) => (
                   <ActionButton
                     key={action}
@@ -205,6 +254,21 @@ export function AppointmentPage() {
                         <dt className="text-sm text-muted-foreground">Reschedules</dt>
                         <dd className="mt-1 font-medium tabular-nums">{appt.rescheduleCount}</dd>
                       </div>
+                      <div>
+                        <dt className="text-sm text-muted-foreground">Created by</dt>
+                        <dd className="mt-1 text-sm font-medium">{appt.createdByName ?? 'System'}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-sm text-muted-foreground">Last modified by</dt>
+                        <dd className="mt-1 text-sm font-medium">
+                          {appt.lastModifiedByName ?? '—'}
+                          {appt.lastModifiedAt && (
+                            <span className="block text-xs font-normal text-muted-foreground tabular-nums">
+                              {formatDateTime(appt.lastModifiedAt, clinic.timezone)}
+                            </span>
+                          )}
+                        </dd>
+                      </div>
                       {appt.notes && (
                         <div className="sm:col-span-2">
                           <dt className="text-sm text-muted-foreground">Booking notes</dt>
@@ -222,7 +286,66 @@ export function AppointmentPage() {
                     </dl>
                   </Panel>
 
-                  <Panel title="Patient">
+                  <Panel title="Arrival & queue status">
+                    <dl className="grid gap-4 p-5 text-sm sm:grid-cols-2">
+                      <div>
+                        <dt className="text-muted-foreground">Check-in status</dt>
+                        <dd className="mt-1 font-medium">
+                          {appt.checkIn ? (
+                            <>
+                              Checked in ({appt.checkIn.method.replaceAll('_', ' ')})
+                              <span className="block text-xs font-normal text-muted-foreground tabular-nums">
+                                {formatDateTime(appt.checkIn.checkedInAt, clinic.timezone)}
+                                {appt.checkIn.isLate ? ' · Late arrival' : appt.checkIn.isEarly ? ' · Early arrival' : ''}
+                              </span>
+                            </>
+                          ) : 'Not arrived'}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-muted-foreground">Queue</dt>
+                        <dd className="mt-1 font-medium tabular-nums">
+                          {appt.queueEntry ? (
+                            <>
+                              #{appt.queueEntry.queueLabel} · {appt.queueEntry.status.replaceAll('_', ' ')}
+                            </>
+                          ) : 'Not queued'}
+                        </dd>
+                      </div>
+                      {appt.checkIn?.checkedOutAt && (
+                        <div>
+                          <dt className="text-muted-foreground">Checked out</dt>
+                          <dd className="mt-1 tabular-nums">{formatDateTime(appt.checkIn.checkedOutAt, clinic.timezone)}</dd>
+                        </div>
+                      )}
+                      {appt.noShowReview && (
+                        <div>
+                          <dt className="text-muted-foreground">No-show review</dt>
+                          <dd className="mt-1 font-medium">{appt.noShowReview.status.replaceAll('_', ' ')}</dd>
+                        </div>
+                      )}
+                      {appt.visitReason && (
+                        <div className="sm:col-span-2">
+                          <dt className="text-muted-foreground">Visit category</dt>
+                          <dd className="mt-1">{appt.visitReason}</dd>
+                        </div>
+                      )}
+                    </dl>
+                  </Panel>
+
+                  <Panel
+                    title="Patient"
+                    action={clinic.can('appointment:manage') ? (
+                      <Button size="sm" variant="outline" onClick={() => setDialog('reassign')}>
+                        Change patient
+                      </Button>
+                    ) : undefined}
+                  >
+                    {(appt.activeDuplicateCount ?? 0) > 0 && (
+                      <div role="alert" className="border-b border-destructive/25 bg-alert/50 px-5 py-2.5 text-xs font-medium text-alert-foreground">
+                        Possible duplicate booking: this patient has {appt.activeDuplicateCount} other active upcoming appointment(s).
+                      </div>
+                    )}
                     <dl className="grid gap-4 p-5 sm:grid-cols-2">
                       <div>
                         <dt className="flex items-center gap-1.5 text-sm text-muted-foreground">
@@ -235,6 +358,11 @@ export function AppointmentPage() {
                               {appt.patient.fullName}
                             </Link>
                           ) : appt.patient.fullName}
+                          {appt.patient.familyRelationship && (
+                            <Chip tone="bg-secondary text-secondary-foreground">
+                              {appt.patient.familyRelationship.charAt(0) + appt.patient.familyRelationship.slice(1).toLowerCase()}
+                            </Chip>
+                          )}
                           {!appt.patient.isActive && <Chip tone="bg-muted text-muted-foreground">Inactive</Chip>}
                         </dd>
                       </div>
@@ -290,6 +418,68 @@ export function AppointmentPage() {
                       </ul>
                     </Panel>
                   )}
+
+                  <Panel title="Notification history">
+                    {(appt.notificationDeliveries ?? []).length === 0 ? (
+                      <div className="flex items-center gap-2 p-5 text-sm text-muted-foreground">
+                        <Bell aria-hidden className="size-4 shrink-0" />
+                        <span>No outbound notifications recorded for this appointment yet.</span>
+                      </div>
+                    ) : (
+                      <ul className="divide-y">
+                        {(appt.notificationDeliveries ?? []).map((d) => (
+                          <li key={d.id} className="grid gap-2 p-4 text-sm">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <Chip tone="bg-muted text-muted-foreground">{CHANNEL_LABELS[d.channel]}</Chip>
+                                <span className="font-medium">{formatEventLabel(d.eventType)}</span>
+                                {d.language && (
+                                  <span className="rounded bg-secondary px-1.5 py-0.5 text-xs uppercase text-secondary-foreground">
+                                    {d.language}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <Chip tone={DELIVERY_STATUS_TONES[d.status]}>{DELIVERY_STATUS_LABELS[d.status]}</Chip>
+                                {d.status === 'FAILED' && appt.canRetryNotifications && (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={retryDelivery.isPending}
+                                    onClick={() => retryDelivery.mutate(d.id)}
+                                  >
+                                    <RefreshCw aria-hidden className="size-3.5" />
+                                    Retry
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground tabular-nums">
+                              {d.recipientMasked && <span>To: {d.recipientMasked}</span>}
+                              <span>Attempts: {d.attemptCount}/{d.maxAttempts}</span>
+                              {d.acceptedAt && <span>Accepted: {formatDateTime(d.acceptedAt, clinic.timezone)}</span>}
+                              {d.sentAt && <span>Sent: {formatDateTime(d.sentAt, clinic.timezone)}</span>}
+                              {d.deliveredAt && <span>Delivered: {formatDateTime(d.deliveredAt, clinic.timezone)}</span>}
+                              {d.providerMessageId && <span className="font-mono break-all">ID: {d.providerMessageId}</span>}
+                            </div>
+                            {d.failureReason && (
+                              <p className="rounded-md bg-alert/50 px-2.5 py-1.5 text-xs text-alert-foreground break-words">
+                                {d.failureReason}
+                                {d.failureCode === 'NO_PRIVACY_NOTICE' && clinic.can('clinic:update') && (
+                                  <>
+                                    {' '}
+                                    <Link to={`/c/${clinic.id}/settings/privacy`} className="font-semibold underline underline-offset-2">
+                                      Publish privacy notice
+                                    </Link>
+                                  </>
+                                )}
+                              </p>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </Panel>
                 </div>
 
                 <Panel title="Status history">
@@ -368,11 +558,137 @@ export function AppointmentPage() {
                 appointment={appt}
                 onClose={() => setDialog(null)}
               />
+              {clinic.can('appointment:manage') && (
+                <ReassignPatientDialog
+                  open={dialog === 'reassign'}
+                  clinicId={clinic.id}
+                  appointmentId={appt.id}
+                  currentPatientId={appt.patient.id}
+                  onClose={() => setDialog(null)}
+                />
+              )}
             </>
           )
         }}
       </Loaded>
     </>
+  )
+}
+
+function ReassignPatientDialog({
+  open,
+  clinicId,
+  appointmentId,
+  currentPatientId,
+  onClose,
+}: {
+  open: boolean
+  clinicId: string
+  appointmentId: string
+  currentPatientId: string
+  onClose: () => void
+}) {
+  const [search, setSearch] = useState('')
+  const [selectedId, setSelectedId] = useState('')
+  const [reason, setReason] = useState('')
+  const [allowDuplicate, setAllowDuplicate] = useState(false)
+  const [results, setResults] = useState<PatientSearchItem[]>([])
+  const [busy, setBusy] = useState(false)
+
+  const runSearch = async (term: string) => {
+    setSearch(term)
+    if (term.trim().length < 2) {
+      setResults([])
+      return
+    }
+    try {
+      const res = await api<{ items: PatientSearchItem[] }>(`/clinic/patients/search${query({ q: term.trim(), limit: 10 })}`, { clinicId })
+      setResults(res.items.filter((p) => p.id !== currentPatientId && p.isActive))
+    } catch {
+      setResults([])
+    }
+  }
+
+  const submit = async () => {
+    if (!selectedId) return
+    setBusy(true)
+    try {
+      await api(`/appointments/${appointmentId}/reassign-patient`, {
+        method: 'POST',
+        clinicId,
+        body: {
+          patientId: selectedId,
+          ...(reason.trim() ? { reason: reason.trim() } : {}),
+          ...(allowDuplicate ? { allowDuplicateActive: true } : {}),
+        },
+      })
+      toast.success('Appointment reassigned to the selected patient.')
+      await invalidateAppointments(clinicId)
+      onClose()
+    } catch (err) {
+      toast.error(appointmentErrorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(isOpen) => { if (!isOpen && !busy) onClose() }}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Change linked patient</DialogTitle>
+          <DialogDescription>
+            Correct a mistaken patient association with full audit history. Family members stay separate patient records.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="grid gap-3">
+          <div className="grid gap-1.5">
+            <Label htmlFor="reassign-search">Search patient by name or full phone</Label>
+            <Input
+              id="reassign-search"
+              value={search}
+              onChange={(e) => void runSearch(e.target.value)}
+              placeholder="Enter at least 2 characters…"
+            />
+          </div>
+          {results.length > 0 && (
+            <ul className="max-h-44 divide-y overflow-y-auto rounded-lg border">
+              {results.map((p) => (
+                <li key={p.id}>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedId(p.id)}
+                    className={`flex w-full items-center justify-between px-3 py-2 text-left text-sm ${selectedId === p.id ? 'bg-ok/50 font-semibold' : 'hover:bg-muted/50'}`}
+                  >
+                    <span>{p.fullName}</span>
+                    <span className="font-mono text-xs text-muted-foreground">{p.phone ?? 'No phone'}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="grid gap-1.5">
+            <Label htmlFor="reassign-reason">Reason (optional)</Label>
+            <Input
+              id="reassign-reason"
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder="e.g. Booked under self instead of father"
+            />
+          </div>
+          <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+            <Checkbox checked={allowDuplicate} onCheckedChange={(v) => setAllowDuplicate(v === true)} />
+            <span>Allow if target patient already has an active upcoming appointment</span>
+          </label>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button disabled={!selectedId || busy} onClick={() => void submit()}>
+            {busy ? 'Saving…' : 'Reassign patient'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -403,12 +719,18 @@ function RescheduleDiffRow({
           <p className="text-xs font-medium text-muted-foreground">Previous</p>
           <p className="mt-0.5 font-medium tabular-nums">{formatDateTime(req.previousStartsAt, timeZone)}</p>
           <p className="text-muted-foreground">{req.previousBranch.name}</p>
+          {req.previousDoctor && req.proposedDoctor && req.previousDoctor.id !== req.proposedDoctor.id && (
+            <p className="text-xs text-muted-foreground">{req.previousDoctor.displayName}</p>
+          )}
         </div>
         <ArrowRight aria-hidden className="mx-auto size-4 text-muted-foreground max-sm:rotate-90" />
         <div className="rounded-lg border border-primary/30 bg-card p-3 text-sm">
           <p className="text-xs font-medium text-primary">Proposed</p>
           <p className="mt-0.5 font-medium tabular-nums">{formatDateTime(req.proposedStartsAt, timeZone)}</p>
           <p className="text-muted-foreground">{req.proposedBranch.name}</p>
+          {req.previousDoctor && req.proposedDoctor && req.previousDoctor.id !== req.proposedDoctor.id && (
+            <p className="text-xs font-medium text-primary">{req.proposedDoctor.displayName}</p>
+          )}
         </div>
       </div>
       {req.reason && (

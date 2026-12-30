@@ -5,9 +5,9 @@ import { CurrentClinic, Public, RequirePermission } from '../../common/access.js
 import type { AppRequest, ClinicContext } from '../../common/access.js';
 import { RateLimiter } from '../../redis/rate-limiter.js';
 import {
-  ConfigureWhatsappDto, DisconnectOpenWaSessionDto, SendWhatsappReplyDto, SendWhatsappTestDto,
-  StartOpenWaSessionDto, UpdateWhatsappAutomationDto, UpdateWhatsappConversationDto, WhatsappConversationQuery,
-  WhatsappMessageQuery,
+  AddConversationNoteDto, AssignConversationDto, ConfigureWhatsappDto, ConversationOwnershipActionDto,
+  DisconnectOpenWaSessionDto, SendWhatsappReplyDto, SendWhatsappTestDto, StartOpenWaSessionDto,
+  UpdateWhatsappAutomationDto, UpdateWhatsappConversationDto, WhatsappConversationQuery, WhatsappMessageQuery,
 } from './whatsapp.dto.js';
 import { WhatsappSessionService } from './services/whatsapp-session.service.js';
 import { WhatsappService } from './whatsapp.service.js';
@@ -125,6 +125,86 @@ export class WhatsappController {
   ) {
     await this.limiter.consume(`wa-reply:${ctx.tenantId}:${ctx.membershipId}`, 30, 60);
     return this.whatsapp.replyToConversation(ctx, id, dto);
+  }
+
+  @Post('conversations/:id/takeover')
+  @HttpCode(200)
+  @RequirePermission('patient:manage')
+  @ApiOperation({ summary: 'Take human ownership of a WhatsApp conversation and suppress automated bot responses' })
+  takeoverConversation(
+    @CurrentClinic() ctx: ClinicContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ConversationOwnershipActionDto,
+  ) {
+    return this.whatsapp.takeoverConversation(ctx, id, dto);
+  }
+
+  @Post('conversations/:id/handback')
+  @HttpCode(200)
+  @RequirePermission('patient:manage')
+  @ApiOperation({ summary: 'Return a human-owned WhatsApp conversation back to bot automation safely' })
+  handbackConversation(
+    @CurrentClinic() ctx: ClinicContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ConversationOwnershipActionDto,
+  ) {
+    return this.whatsapp.handbackConversation(ctx, id, dto);
+  }
+
+  @Post('conversations/:id/assign')
+  @HttpCode(200)
+  @RequirePermission('patient:manage')
+  @ApiOperation({ summary: 'Assign or reassign a WhatsApp conversation to an active clinic staff member' })
+  assignConversation(
+    @CurrentClinic() ctx: ClinicContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: AssignConversationDto,
+  ) {
+    return this.whatsapp.assignConversation(ctx, id, dto);
+  }
+
+  @Post('conversations/:id/notes')
+  @HttpCode(201)
+  @RequirePermission('patient:manage')
+  @ApiOperation({ summary: 'Record an internal staff note on a WhatsApp conversation (never sent to the patient)' })
+  addConversationNote(
+    @CurrentClinic() ctx: ClinicContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: AddConversationNoteDto,
+  ) {
+    return this.whatsapp.addConversationNote(ctx, id, dto);
+  }
+
+  @Post('conversations/:id/resume')
+  @HttpCode(200)
+  @RequirePermission('patient:manage')
+  @ApiOperation({ summary: 'Inspect and revalidate saved workflow state for smart conversation resume' })
+  resumeConversation(
+    @CurrentClinic() ctx: ClinicContext,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.whatsapp.inspectConversationResume(ctx, id);
+  }
+
+  @Get('patients/:id/appointments')
+  @RequirePermission('patient:manage')
+  @ApiOperation({ summary: 'Fetch upcoming and previous appointments (non-clinical metadata only) for a clinic patient' })
+  patientAppointments(@CurrentClinic() ctx: ClinicContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.whatsapp.getPatientAppointmentContext(ctx, id);
+  }
+
+  @Get('clinic-info')
+  @RequirePermission('patient:manage')
+  @ApiOperation({ summary: 'Fetch configured clinic and active branch details used by the WhatsApp info workflow' })
+  clinicInfo(@CurrentClinic() ctx: ClinicContext) {
+    return this.whatsapp.getClinicInfo(ctx);
+  }
+
+  @Get('clinic-info/doctors')
+  @RequirePermission('patient:manage')
+  @ApiOperation({ summary: 'Fetch public doctor profiles and consultation hours used by the WhatsApp info workflow' })
+  clinicDoctors(@CurrentClinic() ctx: ClinicContext, @Query('branchId') branchId?: string) {
+    return this.whatsapp.getDoctorInfo(ctx, branchId || undefined);
   }
 
   @Post('test')

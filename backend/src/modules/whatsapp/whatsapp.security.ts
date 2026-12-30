@@ -7,6 +7,7 @@ export interface ParsedWhatsappInboundMessage {
   timestamp: string | null;
   type: 'text' | 'interactive' | 'other';
   text: string | null;
+  selectedOptionId?: string | null;
 }
 
 export interface ParsedWhatsappStatusUpdate {
@@ -112,6 +113,7 @@ export function parseWhatsappWebhook(payload: unknown): ParsedWhatsappWebhook {
           const rawType = typeof m.type === 'string' ? m.type : 'other';
           let type: ParsedWhatsappInboundMessage['type'] = 'other';
           let text: string | null = null;
+          let selectedOptionId: string | null = null;
           if (rawType === 'text' && m.text && typeof m.text === 'object') {
             type = 'text';
             const body = (m.text as { body?: unknown }).body;
@@ -122,6 +124,10 @@ export function parseWhatsappWebhook(payload: unknown): ParsedWhatsappWebhook {
               button_reply?: { title?: unknown; id?: unknown };
               list_reply?: { title?: unknown; id?: unknown };
             };
+            const rawId = interactive.button_reply?.id ?? interactive.list_reply?.id;
+            if (typeof rawId === 'string' && rawId.trim()) {
+              selectedOptionId = rawId.trim().slice(0, 200);
+            }
             const picked = interactive.button_reply?.title ?? interactive.button_reply?.id
               ?? interactive.list_reply?.title ?? interactive.list_reply?.id;
             text = typeof picked === 'string' ? picked.trim().slice(0, 200) : null;
@@ -134,6 +140,7 @@ export function parseWhatsappWebhook(payload: unknown): ParsedWhatsappWebhook {
             timestamp: typeof m.timestamp === 'string' ? m.timestamp : null,
             type,
             text,
+            ...(selectedOptionId ? { selectedOptionId } : {}),
           });
         }
       }

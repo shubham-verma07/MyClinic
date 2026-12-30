@@ -8,9 +8,11 @@ import {
   CreateAutomationRuleDto,
   CreateTemplateDto,
   DeliveryLogQuery,
+  EscalationQuery,
   NotificationListQuery,
   NotificationPreferenceQuery,
   PreviewTemplateDto,
+  ResolveEscalationDto,
   TemplateQuery,
   UpdateAutomationRuleDto,
   UpdateNotificationPreferencesDto,
@@ -189,9 +191,42 @@ export class NotificationDeliveriesController {
 
   @Get('summary')
   @RequirePermission('clinic:update')
-  @ApiOperation({ summary: 'Get notification delivery KPIs (sent, delivered, failed, pending, rate).' })
+  @ApiOperation({ summary: 'Get notification delivery KPIs (sent, delivered, retrying, failed, exhausted, consent-blocked, escalations).' })
   summary(@CurrentClinic() ctx: ClinicContext) {
     return this.service.deliverySummary(ctx);
+  }
+
+  @Get('failures')
+  @RequirePermission('clinic:update')
+  @ApiOperation({ summary: 'List failed, retrying, exhausted, and consent-blocked notification deliveries.' })
+  failures(@CurrentClinic() ctx: ClinicContext, @Query() query: DeliveryLogQuery) {
+    return this.service.listDeliveryFailures(ctx, query);
+  }
+
+  @Get('dead-letter')
+  @RequirePermission('clinic:update')
+  @ApiOperation({ summary: 'List exhausted (dead-letter queue) notification deliveries awaiting manual review.' })
+  deadLetter(@CurrentClinic() ctx: ClinicContext, @Query() query: DeliveryLogQuery) {
+    return this.service.listDeadLetterDeliveries(ctx, query);
+  }
+
+  @Get('escalations')
+  @RequirePermission('clinic:update', 'appointment:manage')
+  @ApiOperation({ summary: 'List critical notification delivery failure escalations for clinic staff.' })
+  escalations(@CurrentClinic() ctx: ClinicContext, @Query() query: EscalationQuery) {
+    return this.service.listEscalations(ctx, query);
+  }
+
+  @Post('escalations/:id/resolve')
+  @HttpCode(200)
+  @RequirePermission('clinic:update', 'appointment:manage')
+  @ApiOperation({ summary: 'Acknowledge or resolve a delivery failure escalation with an optional internal note.' })
+  resolveEscalation(
+    @CurrentClinic() ctx: ClinicContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ResolveEscalationDto,
+  ) {
+    return this.service.resolveEscalation(ctx, id, dto);
   }
 
   @Get()
@@ -210,7 +245,7 @@ export class NotificationDeliveriesController {
 
   @Post(':id/retry')
   @HttpCode(200)
-  @RequirePermission('clinic:update')
+  @RequirePermission('clinic:update', 'appointment:manage')
   @ApiOperation({ summary: 'Queue a failed notification delivery for retry.' })
   retry(@CurrentClinic() ctx: ClinicContext, @Param('id', ParseUUIDPipe) id: string) {
     return this.service.retryDelivery(ctx, id);

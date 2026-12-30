@@ -7,7 +7,7 @@ import {
 } from './notifications'
 
 describe('notifications lib', () => {
-  it('lists the exact 8 allowed template variables', () => {
+  it('lists the allow-listed non-clinical template variables', () => {
     expect(ALLOWED_VARIABLES).toEqual([
       'patient_name',
       'doctor_name',
@@ -17,6 +17,18 @@ describe('notifications lib', () => {
       'appointment_date',
       'appointment_time',
       'clinic_address',
+      'old_date',
+      'old_time',
+      'new_date',
+      'new_time',
+      'old_doctor_name',
+      'new_doctor_name',
+      'old_branch_name',
+      'new_branch_name',
+      'reason',
+      'status',
+      'cancelled_by',
+      'reception_phone',
     ])
   })
 
