@@ -23,8 +23,11 @@ import {
   PatientAutomationController,
   PublicFeedbackController,
 } from './phase-c.controller.js';
+import { QueueConfigService } from './queue-config.service.js';
 import { QueueEventsService } from './queue-events.service.js';
+import { QueueViewsService } from './queue-views.service.js';
 import { RebookingService } from './rebooking.service.js';
+import { PublicQueueController, QueueSettingsController } from './token-queue.controller.js';
 import { WaitingListService } from './waiting-list.service.js';
 import { WalkInService } from './walk-in.service.js';
 
@@ -39,13 +42,17 @@ import { WalkInService } from './walk-in.service.js';
     FeedbackController,
     PublicFeedbackController,
     PatientQueueController,
+    QueueSettingsController,
     NoShowController,
     PublicCheckInController,
+    PublicQueueController,
   ],
   providers: [
     NumberingService,
     IdempotencyService,
     QueueEventsService,
+    QueueConfigService,
+    QueueViewsService,
     CheckInQueueService,
     NoShowService,
     WaitingListService,
@@ -57,6 +64,8 @@ import { WalkInService } from './walk-in.service.js';
   ],
   exports: [
     QueueEventsService,
+    QueueConfigService,
+    QueueViewsService,
     CheckInQueueService,
     NoShowService,
     WaitingListService,

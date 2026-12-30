@@ -4,10 +4,17 @@ import { Injectable } from '@nestjs/common';
 export type QueueEventType =
   | 'queue.checked_in'
   | 'queue.called'
+  | 'queue.recalled'
   | 'queue.consultation_started'
   | 'queue.completed'
+  | 'queue.skipped'
+  | 'queue.cancelled'
+  | 'queue.no_show'
   | 'queue.returned_to_waiting'
   | 'queue.priority_changed'
+  | 'queue.reordered'
+  | 'queue.session_updated'
+  | 'queue.config_updated'
   | 'queue.updated';
 
 export interface QueueStreamEvent {

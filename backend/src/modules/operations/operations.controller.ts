@@ -11,9 +11,11 @@ import { NoShowService } from './no-show.service.js';
 import {
   CallNextDto, ChangeQueuePriorityDto, CheckInDto, CheckOutDto, ConfirmNoShowDto, CreateWaitlistDto,
   CreateWalkInDto, DeclineOfferDto, ExcuseNoShowDto, ManualOfferDto, NoShowAnalyticsQuery,
-  NoShowReviewQuery, QueueActionDto, QueueQuery, SelfCheckInDto, UpdateWaitlistDto, WaitlistQuery, WalkInQuery,
+  NoShowReviewQuery, QueueActionDto, QueueEligibleQuery, QueueQuery, QueueSummaryQuery, ReorderQueueDto,
+  SelfCheckInDto, UpdateWaitlistDto, WaitlistQuery, WalkInQuery,
 } from './operations.dto.js';
 import { QueueEventsService } from './queue-events.service.js';
+import { QueueViewsService } from './queue-views.service.js';
 import { WaitingListService } from './waiting-list.service.js';
 import { WalkInService } from './walk-in.service.js';
 
@@ -196,6 +198,7 @@ export class AppointmentOperationsController {
 export class PatientQueueController {
   constructor(
     private readonly queue: CheckInQueueService,
+    private readonly views: QueueViewsService,
     private readonly events: QueueEventsService,
   ) {}
 
@@ -204,6 +207,20 @@ export class PatientQueueController {
   @ApiOperation({ summary: 'Get the branch-wise / doctor-wise daily patient queue with positions and wait estimates' })
   list(@CurrentClinic() ctx: ClinicContext, @Query() q: QueueQuery) {
     return this.queue.listQueue(ctx, q);
+  }
+
+  @Get('summary')
+  @RequirePermission('appointment:read')
+  @ApiOperation({ summary: 'Aaj Ka Hisaab: daily queue summary metrics by doctor, branch, status, and hour' })
+  summary(@CurrentClinic() ctx: ClinicContext, @Query() q: QueueSummaryQuery) {
+    return this.views.getDailySummary(ctx, q);
+  }
+
+  @Get('eligible-appointments')
+  @RequirePermission('appointment:read')
+  @ApiOperation({ summary: 'Confirmed appointments for a day that do not yet have a queue token' })
+  eligibleAppointments(@CurrentClinic() ctx: ClinicContext, @Query() q: QueueEligibleQuery) {
+    return this.queue.eligibleAppointments(ctx, q);
   }
 
   @Sse('stream')
@@ -278,6 +295,61 @@ export class PatientQueueController {
   @ApiOperation({ summary: 'Change queue entry priority with an audit reason while preserving original arrival time' })
   priority(@CurrentClinic() ctx: ClinicContext, @Id() id: string, @Body() dto: ChangeQueuePriorityDto) {
     return this.queue.changePriority(ctx, id, dto);
+  }
+
+  @Get(':id/history')
+  @RequirePermission('appointment:read')
+  @ApiOperation({ summary: 'Get immutable token status and adjustment audit history' })
+  history(@CurrentClinic() ctx: ClinicContext, @Id() id: string) {
+    return this.queue.history(ctx, id);
+  }
+
+  @Post(':id/recall')
+  @HttpCode(200)
+  @RequirePermission('appointment:manage', 'appointment:approve')
+  @ApiOperation({ summary: 'Re-call a CALLED or SKIPPED token and notify live displays' })
+  recall(@CurrentClinic() ctx: ClinicContext, @Id() id: string, @Body() dto: QueueActionDto) {
+    return this.queue.recall(ctx, id, dto);
+  }
+
+  @Post(':id/skip')
+  @HttpCode(200)
+  @RequirePermission('appointment:manage', 'appointment:approve')
+  @ApiOperation({ summary: 'Mark a waiting or called token as SKIPPED (can be recalled later)' })
+  skip(@CurrentClinic() ctx: ClinicContext, @Id() id: string, @Body() dto: QueueActionDto) {
+    return this.queue.transition(ctx, id, 'SKIPPED', dto);
+  }
+
+  @Post(':id/cancel')
+  @HttpCode(200)
+  @RequirePermission('appointment:manage', 'appointment:approve')
+  @ApiOperation({ summary: 'Cancel an active queue token' })
+  cancel(@CurrentClinic() ctx: ClinicContext, @Id() id: string, @Body() dto: QueueActionDto) {
+    return this.queue.transition(ctx, id, 'CANCELLED', dto);
+  }
+
+  @Post(':id/no-show')
+  @HttpCode(200)
+  @RequirePermission('appointment:manage', 'appointment:approve')
+  @ApiOperation({ summary: 'Mark a queue token as NO_SHOW' })
+  noShow(@CurrentClinic() ctx: ClinicContext, @Id() id: string, @Body() dto: QueueActionDto) {
+    return this.queue.transition(ctx, id, 'NO_SHOW', dto);
+  }
+
+  @Post(':id/reorder')
+  @HttpCode(200)
+  @RequirePermission('appointment:manage')
+  @ApiOperation({ summary: 'Adjust manual queue order offset with audit reason (preserves arrivalAt)' })
+  reorder(@CurrentClinic() ctx: ClinicContext, @Id() id: string, @Body() dto: ReorderQueueDto) {
+    return this.queue.reorder(ctx, id, dto);
+  }
+
+  @Post(':id/tracking-link')
+  @HttpCode(200)
+  @RequirePermission('appointment:manage')
+  @ApiOperation({ summary: 'Issue or rotate an opaque CSPRNG patient Mera Number tracking token' })
+  issueTrackingLink(@CurrentClinic() ctx: ClinicContext, @Id() id: string) {
+    return this.queue.issueTrackingLink(ctx, id);
   }
 }
 

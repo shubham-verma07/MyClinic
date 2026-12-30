@@ -107,6 +107,13 @@ export function SettingsPage() {
           onClick: () => setRules(true),
         }] : []),
         {
+          key: 'queue-settings',
+          icon: SlidersHorizontal,
+          title: 'Queue & TV display settings',
+          description: edits ? 'Token prefixes, daily reset, room numbers, wait estimates, and TV display links' : 'View token prefixes, rooms, and TV display preferences',
+          to: `${base}/settings/queue`,
+        },
+        {
           key: 'billing',
           icon: CreditCard,
           title: 'Plan & usage',

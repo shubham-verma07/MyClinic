@@ -36,6 +36,10 @@ const ClinicAnalyticsPage = lazy(() => import('@/pages/clinic/analytics').then((
 const WhatsappInboxPage = lazy(() => import('@/pages/clinic/whatsapp-inbox').then((p) => ({ default: p.WhatsappInboxPage })))
 const WaitingListPage = lazy(() => import('@/pages/clinic/waiting-list').then((p) => ({ default: p.WaitingListPage })))
 const PatientQueuePage = lazy(() => import('@/pages/clinic/patient-queue').then((p) => ({ default: p.PatientQueuePage })))
+const QueueSummaryPage = lazy(() => import('@/pages/clinic/queue-summary').then((p) => ({ default: p.QueueSummaryPage })))
+const QueueSettingsPage = lazy(() => import('@/pages/clinic/queue-settings').then((p) => ({ default: p.QueueSettingsPage })))
+const PatientQueueTrackerPage = lazy(() => import('@/pages/public/patient-queue-tracker').then((p) => ({ default: p.PatientQueueTrackerPage })))
+const QueueTvDisplayPage = lazy(() => import('@/pages/public/queue-tv-display').then((p) => ({ default: p.QueueTvDisplayPage })))
 const NoShowsPage = lazy(() => import('@/pages/clinic/no-shows').then((p) => ({ default: p.NoShowsPage })))
 const DoctorSubstitutionsPage = lazy(() => import('@/pages/clinic/doctor-substitutions').then((p) => ({ default: p.DoctorSubstitutionsPage })))
 const FeedbackPage = lazy(() => import('@/pages/clinic/feedback').then((p) => ({ default: p.FeedbackPage })))
@@ -70,6 +74,8 @@ export function App() {
         <Route path="/reset-password" element={<ResetPasswordPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
         <Route path="/verify-email" element={<VerifyEmailPage />} />
+        <Route path="/q/:token" element={<PatientQueueTrackerPage />} />
+        <Route path="/tv/:token" element={<QueueTvDisplayPage />} />
         <Route element={<RequireSession />}>
           <Route path="/clinics" element={<ClinicChooser />} />
           <Route path="/account" element={<AccountPage />} />
@@ -118,7 +124,9 @@ export function App() {
             </Route>
             <Route element={<RequirePermission permission="appointment:read" />}>
               <Route path="queue" element={<PatientQueuePage />} />
+              <Route path="queue/summary" element={<QueueSummaryPage />} />
             </Route>
+            <Route path="settings/queue" element={<QueueSettingsPage />} />
             <Route element={<RequirePermission permission="appointment:manage" />}>
               <Route path="waiting-list" element={<WaitingListPage />} />
               <Route path="no-shows" element={<NoShowsPage />} />

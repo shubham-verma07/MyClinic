@@ -12,6 +12,7 @@ import { settingsOf } from '../scheduling/settings.js';
 import { timezoneOf } from '../scheduling/rules.js';
 import { addDays, localDay } from '../scheduling/time.js';
 import type { ConfirmNoShowDto, ExcuseNoShowDto, NoShowAnalyticsQuery, NoShowReviewQuery } from './operations.dto.js';
+import { QueueEventsService } from './queue-events.service.js';
 
 const BATCH = 100;
 
@@ -88,6 +89,7 @@ export class NoShowService {
     private readonly db: DbService,
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
+    private readonly events: QueueEventsService,
   ) {}
 
   async listReviews(ctx: ClinicContext, q: NoShowReviewQuery) {
@@ -211,7 +213,7 @@ export class NoShowService {
 
   async confirmNoShow(ctx: ClinicContext, appointmentId: string, dto: ConfirmNoShowDto) {
     const now = new Date();
-    return this.db.tenant(ctx, async (tx) => {
+    const out = await this.db.tenant(ctx, async (tx) => {
       const access = await actorAccessOf(tx, ctx);
       const appt = await tx.appointment.findFirst({
         where: { id: appointmentId, tenantId: ctx.tenantId },
@@ -240,9 +242,9 @@ export class NoShowService {
         where: { id: appt.id },
         data: { status: 'NO_SHOW', noShowAt: now },
       });
-      await tx.queueEntry.updateMany({
-        where: { tenantId: ctx.tenantId, appointmentId: appt.id, status: { in: ['SCHEDULED', 'CHECKED_IN', 'WAITING', 'CALLED'] } },
-        data: { status: 'NO_SHOW', version: { increment: 1 } },
+      const queueUpdate = await tx.queueEntry.updateMany({
+        where: { tenantId: ctx.tenantId, appointmentId: appt.id, status: { in: ['SCHEDULED', 'CHECKED_IN', 'WAITING', 'CALLED', 'SKIPPED'] } },
+        data: { status: 'NO_SHOW', noShowAt: now, version: { increment: 1 } },
       });
       const statusLog = await tx.appointmentStatusLog.create({
         data: {
@@ -301,8 +303,18 @@ export class NoShowService {
         tenantId: ctx.tenantId,
         metadata: { appointmentNumber: appt.appointmentNumber, reason: dto.reason },
       });
-      return review;
+      return { review, queueUpdated: queueUpdate.count > 0, branchId: appt.branchId, doctorProfileId: appt.doctorProfileId, appointmentId: appt.id };
     });
+    if (out.queueUpdated) {
+      this.events.emit({
+        tenantId: ctx.tenantId,
+        branchId: out.branchId,
+        doctorProfileId: out.doctorProfileId,
+        queueEntryId: out.appointmentId,
+        event: 'queue.no_show',
+      });
+    }
+    return out.review;
   }
 
   async excuseNoShow(ctx: ClinicContext, appointmentId: string, dto: ExcuseNoShowDto) {

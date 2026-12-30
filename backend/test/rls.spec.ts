@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { LocalKeyManager } from '../src/crypto/key-manager.js';
@@ -153,9 +153,25 @@ beforeAll(async () => {
     await q(`INSERT INTO queue_sequences (tenant_id, branch_id, doctor_profile_id, date_key, last_value)
              VALUES ($1, $2, $3, '20270105', 1)`,
       [t, f.branch, f.doctor]);
-    await q(`INSERT INTO queue_entries (id, tenant_id, branch_id, doctor_profile_id, appointment_id, patient_id, date_key, queue_number)
-             VALUES ($1, $2, $3, $4, $5, $6, '20270105', 1)`,
-      [randomUUID(), t, f.branch, f.doctor, f.appointment, f.patient]);
+    const qEntryId = randomUUID();
+    await q(`INSERT INTO queue_entries (id, tenant_id, branch_id, doctor_profile_id, appointment_id, patient_id, date_key, queue_number, token_code)
+             VALUES ($1, $2, $3, $4, $5, $6, '20270105', 1, 'T-001')`,
+      [qEntryId, t, f.branch, f.doctor, f.appointment, f.patient]);
+    await q(`INSERT INTO queue_configs (id, tenant_id, branch_id)
+             VALUES ($1, $2, $3)`,
+      [randomUUID(), t, f.branch]);
+    await q(`INSERT INTO queue_doctor_rooms (id, tenant_id, branch_id, doctor_profile_id, consultation_room)
+             VALUES ($1, $2, $3, $4, 'Room 101')`,
+      [randomUUID(), t, f.branch, f.doctor]);
+    await q(`INSERT INTO queue_sessions (id, tenant_id, branch_id, doctor_profile_id, date_key)
+             VALUES ($1, $2, $3, $4, '20270105')`,
+      [randomUUID(), t, f.branch, f.doctor]);
+    await q(`INSERT INTO queue_token_history (id, tenant_id, queue_entry_id, to_status, action)
+             VALUES ($1, $2, $3, 'WAITING', 'queue.token_issued')`,
+      [randomUUID(), t, qEntryId]);
+    await q(`INSERT INTO queue_display_tokens (id, tenant_id, branch_id, label, token_hash)
+             VALUES ($1, $2, $3, 'Lobby TV', $4)`,
+      [randomUUID(), t, f.branch, createHash('sha256').update(`tv-rls-${t}`).digest('hex')]);
     await q(`INSERT INTO no_show_reviews (id, tenant_id, appointment_id, eligible_at, grace_period_minutes)
              VALUES ($1, $2, $3, now(), 15)`,
       [randomUUID(), t, f.appointment]);
@@ -267,6 +283,11 @@ describe('every table with a tenant_id', () => {
       'patient_check_ins',
       'queue_sequences',
       'queue_entries',
+      'queue_configs',
+      'queue_doctor_rooms',
+      'queue_sessions',
+      'queue_token_history',
+      'queue_display_tokens',
       'no_show_reviews',
       'doctor_substitution_requests',
       'patient_feedback',
@@ -451,7 +472,8 @@ describe('sensitive data', () => {
       'calendar_sync_states', 'calendar_watch_channels', 'calendar_sync_jobs', 'calendar_conflicts', 'calendar_sync_logs', 'whatsapp_messages', 'whatsapp_conversations', 'conversation_ownership_history',
       'notifications', 'notification_preferences', 'notification_templates', 'notification_rules',
       'notification_deliveries', 'message_delivery_attempts', 'message_escalations', 'appointment_reminders', 'notification_provider_accounts', 'notification_webhook_events', 'notification_suppressions',
-      'waiting_list_entries', 'waiting_list_offers', 'patient_check_ins', 'queue_sequences', 'queue_entries', 'no_show_reviews',
+      'waiting_list_entries', 'waiting_list_offers', 'patient_check_ins', 'queue_sequences', 'queue_entries',
+      'queue_configs', 'queue_doctor_rooms', 'queue_sessions', 'queue_token_history', 'queue_display_tokens', 'no_show_reviews',
       'doctor_substitution_requests', 'patient_feedback', 'patient_appointment_preferences', 'rebooking_events']) {
       expect((await as({ scope: 'platform' }, `SELECT 1 FROM ${table}`)).rowCount, table).toBe(0);
     }

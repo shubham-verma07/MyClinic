@@ -85,6 +85,10 @@ model Clinic {
   notificationProviderAccounts NotificationProviderAccount[]
   notificationWebhookEvents    NotificationWebhookEvent[]
   notificationSuppressions     NotificationSuppression[]
+  queueConfigs                 QueueConfig[]
+  queueDoctorRooms             QueueDoctorRoom[]
+  queueSessions                QueueSession[]
+  queueDisplayTokens           QueueDisplayToken[]
 
   @@index([status])
   @@map("clinics")
@@ -119,6 +123,10 @@ model Branch {
   queueEntries       QueueEntry[]
   substitutionRequests DoctorSubstitutionRequest[] @relation("SubBranch")
   rebookingEvents    RebookingEvent[]
+  queueConfigs       QueueConfig[]
+  queueDoctorRooms   QueueDoctorRoom[]
+  queueSessions      QueueSession[]
+  queueDisplayTokens QueueDisplayToken[]
 
   @@unique([tenantId, id])
   @@unique([tenantId, name])
@@ -303,6 +311,9 @@ model DoctorProfile {
   substitutionsFrom        DoctorSubstitutionRequest[] @relation("SubOriginalDoctor")
   substitutionsTo          DoctorSubstitutionRequest[] @relation("SubProposedDoctor")
   rebookingEvents          RebookingEvent[]
+  queueDoctorRooms         QueueDoctorRoom[]
+  queueSessions            QueueSession[]
+  queueDisplayTokens       QueueDisplayToken[]
 
   @@unique([tenantId, id])
   @@unique([tenantId, membershipId])
@@ -2104,8 +2115,25 @@ enum QueueStatus {
   CALLED
   IN_CONSULTATION
   COMPLETED
+  SKIPPED
   CANCELLED
   NO_SHOW
+}
+
+enum QueueResetPolicy {
+  DAILY
+  NEVER
+}
+
+enum QueueSessionStatus {
+  OPEN
+  PAUSED
+  CLOSED
+}
+
+enum TvDisplayTheme {
+  CLINICAL_DARK
+  CLINICAL_LIGHT
 }
 
 enum CheckInMethod {
@@ -2247,22 +2275,33 @@ model QueueEntry {
   patientId             String        @map("patient_id") @db.Uuid
   dateKey               String        @map("date_key") @db.Char(8)
   queueNumber           Int           @map("queue_number")
+  tokenCode             String        @default("") @map("token_code") @db.VarChar(24)
+  publicTokenHash       String?       @unique @map("public_token_hash") @db.Char(64)
   priority              QueuePriority @default(NORMAL)
   priorityReason        String?       @map("priority_reason") @db.VarChar(240)
   status                QueueStatus   @default(WAITING)
+  statusNote            String?       @map("status_note") @db.VarChar(240)
+  manualOrderOffset     Int           @default(0) @map("manual_order_offset")
+  consultationRoom      String?       @map("consultation_room") @db.VarChar(60)
+  recallCount           Int           @default(0) @map("recall_count")
+  lastRecalledAt        DateTime?     @map("last_recalled_at") @db.Timestamptz(3)
   arrivalAt             DateTime      @default(now()) @map("arrival_at") @db.Timestamptz(3)
   calledAt              DateTime?     @map("called_at") @db.Timestamptz(3)
   calledBy              String?       @map("called_by") @db.Uuid
   consultationStartedAt DateTime?     @map("consultation_started_at") @db.Timestamptz(3)
   completedAt           DateTime?     @map("completed_at") @db.Timestamptz(3)
+  skippedAt             DateTime?     @map("skipped_at") @db.Timestamptz(3)
+  cancelledAt           DateTime?     @map("cancelled_at") @db.Timestamptz(3)
+  noShowAt              DateTime?     @map("no_show_at") @db.Timestamptz(3)
   version               Int           @default(1)
   createdAt             DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt             DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  branch        Branch        @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
-  doctorProfile DoctorProfile @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Restrict)
-  appointment   Appointment   @relation(fields: [tenantId, appointmentId], references: [tenantId, id], onDelete: Cascade)
-  patient       Patient       @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: Restrict)
+  branch        Branch              @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  doctorProfile DoctorProfile       @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Restrict)
+  appointment   Appointment         @relation(fields: [tenantId, appointmentId], references: [tenantId, id], onDelete: Cascade)
+  patient       Patient             @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: Restrict)
+  history       QueueTokenHistory[]
 
   @@unique([tenantId, id])
   @@unique([tenantId, appointmentId])
@@ -2270,6 +2309,125 @@ model QueueEntry {
   @@index([tenantId, branchId, dateKey, status])
   @@index([tenantId, doctorProfileId, dateKey, status, priority, arrivalAt])
   @@map("queue_entries")
+}
+
+model QueueConfig {
+  id                        String           @id @default(uuid(7)) @db.Uuid
+  tenantId                  String           @map("tenant_id") @db.Uuid
+  branchId                  String?          @map("branch_id") @db.Uuid
+  tokenPrefix               String           @default("T") @map("token_prefix") @db.VarChar(12)
+  numberPadding             Int              @default(3) @map("number_padding") @db.SmallInt
+  resetPolicy               QueueResetPolicy @default(DAILY) @map("reset_policy")
+  defaultConsultationMinutes Int             @default(15) @map("default_consultation_minutes") @db.SmallInt
+  useObservedDuration       Boolean          @default(true) @map("use_observed_duration")
+  minObservedSamples        Int              @default(5) @map("min_observed_samples") @db.SmallInt
+  operatingHoursStart       String           @default("09:00") @map("operating_hours_start") @db.VarChar(5)
+  operatingHoursEnd         String           @default("20:00") @map("operating_hours_end") @db.VarChar(5)
+  syncAppointmentOnComplete Boolean          @default(true) @map("sync_appointment_on_complete")
+  patientAccessEnabled      Boolean          @default(true) @map("patient_access_enabled")
+  tvShowNextCount           Int              @default(5) @map("tv_show_next_count") @db.SmallInt
+  tvShowDoctorNames         Boolean          @default(true) @map("tv_show_doctor_names")
+  tvAudioEnabled            Boolean          @default(false) @map("tv_audio_enabled")
+  tvRotationSeconds         Int              @default(10) @map("tv_rotation_seconds") @db.SmallInt
+  tvTheme                   TvDisplayTheme   @default(CLINICAL_DARK) @map("tv_theme")
+  tvAnnouncementText        String?          @map("tv_announcement_text") @db.VarChar(240)
+  createdAt                 DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                 DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  clinic Clinic  @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  branch Branch? @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, branchId])
+  @@map("queue_configs")
+}
+
+model QueueDoctorRoom {
+  id               String   @id @default(uuid(7)) @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  branchId         String   @map("branch_id") @db.Uuid
+  doctorProfileId  String   @map("doctor_profile_id") @db.Uuid
+  consultationRoom String   @map("consultation_room") @db.VarChar(60)
+  tokenPrefix      String?  @map("token_prefix") @db.VarChar(12)
+  isActive         Boolean  @default(true) @map("is_active")
+  updatedAt        DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  clinic        Clinic        @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  branch        Branch        @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Cascade)
+  doctorProfile DoctorProfile @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, branchId, doctorProfileId])
+  @@map("queue_doctor_rooms")
+}
+
+model QueueSession {
+  id               String             @id @default(uuid(7)) @db.Uuid
+  tenantId         String             @map("tenant_id") @db.Uuid
+  branchId         String             @map("branch_id") @db.Uuid
+  doctorProfileId  String             @map("doctor_profile_id") @db.Uuid
+  dateKey          String             @map("date_key") @db.Char(8)
+  status           QueueSessionStatus @default(OPEN)
+  consultationRoom String?            @map("consultation_room") @db.VarChar(60)
+  openedAt         DateTime           @default(now()) @map("opened_at") @db.Timestamptz(3)
+  closedAt         DateTime?          @map("closed_at") @db.Timestamptz(3)
+  updatedBy        String?            @map("updated_by") @db.Uuid
+  createdAt        DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  clinic        Clinic        @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  branch        Branch        @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  doctorProfile DoctorProfile @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, branchId, doctorProfileId, dateKey])
+  @@index([tenantId, branchId, dateKey, status])
+  @@map("queue_sessions")
+}
+
+model QueueTokenHistory {
+  id           String       @id @default(uuid(7)) @db.Uuid
+  tenantId     String       @map("tenant_id") @db.Uuid
+  queueEntryId String       @map("queue_entry_id") @db.Uuid
+  fromStatus   QueueStatus? @map("from_status")
+  toStatus     QueueStatus  @map("to_status")
+  action       String       @db.VarChar(48)
+  actorType    String       @default("USER") @map("actor_type") @db.VarChar(16)
+  actorId      String?      @map("actor_id") @db.Uuid
+  actorName    String?      @map("actor_name") @db.VarChar(160)
+  reason       String?      @db.VarChar(240)
+  metadata     Json         @default("{}")
+  createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  queueEntry QueueEntry @relation(fields: [tenantId, queueEntryId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, queueEntryId, createdAt(sort: Desc)])
+  @@map("queue_token_history")
+}
+
+model QueueDisplayToken {
+  id              String    @id @default(uuid(7)) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  branchId        String?   @map("branch_id") @db.Uuid
+  doctorProfileId String?   @map("doctor_profile_id") @db.Uuid
+  label           String    @db.VarChar(100)
+  tokenHash       String    @unique @map("token_hash") @db.Char(64)
+  isActive        Boolean   @default(true) @map("is_active")
+  expiresAt       DateTime? @map("expires_at") @db.Timestamptz(3)
+  lastUsedAt      DateTime? @map("last_used_at") @db.Timestamptz(3)
+  createdBy       String?   @map("created_by") @db.Uuid
+  revokedAt       DateTime? @map("revoked_at") @db.Timestamptz(3)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  clinic        Clinic         @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  branch        Branch?        @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Cascade)
+  doctorProfile DoctorProfile? @relation(fields: [tenantId, doctorProfileId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, isActive, branchId])
+  @@map("queue_display_tokens")
 }
 
 model NoShowReview {

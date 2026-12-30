@@ -19,6 +19,10 @@ const PUBLIC = new Set([
   'post /webhooks/email', 'post /webhooks/sms',
   'post /public/clinics/{tenantId}/check-in',
   'post /public/clinics/{tenantId}/feedback/{id}',
+  'get /public/queue/track/{token}',
+  'get /public/queue/track/{token}/stream',
+  'get /public/queue/display/{token}',
+  'get /public/queue/display/{token}/stream',
 ]);
 const STAFF_READABLE = new Set([
   'get /clinic/profile', 'get /clinic/billing/subscription', 'get /clinic/branches', 'get /clinic/staff', 'get /clinic/staff/{id}', 'get /clinic/dashboard', 'get /clinic/analytics',
@@ -34,6 +38,8 @@ const STAFF_READABLE = new Set([
   'get /patients/{id}/rebooking-options',
   'get /patients/{id}/appointment-preferences',
   'get /patient-queue', 'get /patient-queue/doctor/{doctorId}',
+  'get /patient-queue/summary', 'get /patient-queue/eligible-appointments', 'get /patient-queue/{id}/history',
+  'get /queue/settings',
   'get /no-show/analytics',
   'get /notifications', 'get /notifications/unread-count', 'get /notification-preferences',
 ]);
@@ -75,6 +81,8 @@ const DOCTOR_OWN = new Set([
   'post /appointments/{id}/approve-reschedule', 'post /appointments/{id}/cancel',
   'post /patient-queue/call-next', 'post /patient-queue/{id}/call', 'post /patient-queue/{id}/start-consultation',
   'post /patient-queue/{id}/complete', 'post /patient-queue/{id}/return-to-waiting',
+  'post /patient-queue/{id}/recall', 'post /patient-queue/{id}/skip', 'post /patient-queue/{id}/cancel',
+  'post /patient-queue/{id}/no-show', 'post /queue/sessions/status',
 ]);
 const RECEPTION_WRITABLE = new Set([
   'post /clinic/patients', 'patch /clinic/patients/{id}', 'post /clinic/patients/{id}/verify', 'post /clinic/patients/{id}/consents',
@@ -108,6 +116,9 @@ const RECEPTION_WRITABLE = new Set([
   'post /waiting-list/offers/{id}/accept', 'post /waiting-list/offers/{id}/decline',
   'post /patient-queue/call-next', 'post /patient-queue/{id}/call', 'post /patient-queue/{id}/start-consultation',
   'post /patient-queue/{id}/complete', 'post /patient-queue/{id}/return-to-waiting', 'post /patient-queue/{id}/priority',
+  'post /patient-queue/{id}/recall', 'post /patient-queue/{id}/skip', 'post /patient-queue/{id}/cancel',
+  'post /patient-queue/{id}/no-show', 'post /patient-queue/{id}/reorder', 'post /patient-queue/{id}/tracking-link',
+  'post /queue/sessions/status',
   'post /notification-deliveries/{id}/retry',
   'post /notification-deliveries/escalations/{id}/resolve',
 ]);
@@ -192,7 +203,7 @@ it('keeps every platform route from clinic staff, admins included', async () => 
 });
 
 it('lets doctors read and receptionists also keep the patient register, and nothing more', async () => {
-  for (const r of routes.filter((r) => !PUBLIC.has(key(r)) && !/^\/(auth|platform)/.test(r.path) && key(r) !== 'get /patient-queue/stream')) {
+  for (const r of routes.filter((r) => !PUBLIC.has(key(r)) && !/^\/(auth|platform)/.test(r.path) && !key(r).endsWith('/stream'))) {
     for (const client of [doctor, receptionist]) {
       const { status } = await client.call(r.method, concrete(r.path));
       if (STAFF_READABLE.has(key(r)) || STAFF_SELF_WRITABLE.has(key(r)) || (client === receptionist && RECEPTION_READABLE.has(key(r)))) expect([200, 404], key(r)).toContain(status);

@@ -9,6 +9,7 @@ import { AuditService } from '../audit/audit.service.js';
 import { GoogleCalendarQueueService } from '../google-calendar/google-calendar.queue.js';
 import { OutboxService } from '../notifications/outbox.service.js';
 import { scheduleFeedbackForCompletedAppointmentTx } from '../operations/feedback.service.js';
+import { QueueEventsService } from '../operations/queue-events.service.js';
 import { matchWaitlistForReleasedSlotTx } from '../operations/waiting-list.service.js';
 import { AvailabilityService } from '../scheduling/availability.service.js';
 import { conflictOf, planDay } from '../scheduling/engine.js';
@@ -90,6 +91,7 @@ export class AppointmentsLifecycleService {
     private readonly availabilityService: AvailabilityService,
     private readonly idempotency: IdempotencyService,
     private readonly calendarQueue: GoogleCalendarQueueService,
+    private readonly queueEvents: QueueEventsService,
   ) {}
 
   async approve(ctx: ClinicContext, id: string, idempotencyKey?: string) {
@@ -478,10 +480,19 @@ export class AppointmentsLifecycleService {
       await tx.appointmentHold.deleteMany({
         where: { tenantId: ctx.tenantId, appointmentId: row.id },
       });
-      await tx.queueEntry.updateMany({
-        where: { tenantId: ctx.tenantId, appointmentId: row.id, status: { in: ['SCHEDULED', 'CHECKED_IN', 'WAITING', 'CALLED'] } },
-        data: { status: 'CANCELLED', version: { increment: 1 } },
+      const qCancelled = await tx.queueEntry.updateMany({
+        where: { tenantId: ctx.tenantId, appointmentId: row.id, status: { in: ['SCHEDULED', 'CHECKED_IN', 'WAITING', 'CALLED', 'SKIPPED'] } },
+        data: { status: 'CANCELLED', cancelledAt: now, version: { increment: 1 } },
       });
+      if (qCancelled.count > 0) {
+        this.queueEvents.emit({
+          tenantId: ctx.tenantId,
+          branchId: row.branch.id,
+          doctorProfileId: row.doctorProfile.id,
+          queueEntryId: row.id,
+          event: 'queue.cancelled',
+        });
+      }
       await tx.noShowReview.updateMany({
         where: { tenantId: ctx.tenantId, appointmentId: row.id, status: { in: ['ELIGIBLE_FOR_REVIEW', 'PENDING_REVIEW'] } },
         data: { status: 'CANCELLED_BEFORE_DEADLINE', reviewedBy: ctx.membershipId, reviewedAt: now },
@@ -1418,10 +1429,19 @@ export class AppointmentsLifecycleService {
       await tx.appointmentHold.deleteMany({
         where: { tenantId: ctx.tenantId, appointmentId: row.id },
       });
-      await tx.queueEntry.updateMany({
-        where: { tenantId: ctx.tenantId, appointmentId: row.id, status: { in: ['SCHEDULED', 'CHECKED_IN', 'WAITING', 'CALLED'] } },
-        data: { status: 'CANCELLED', version: { increment: 1 } },
+      const qCancelled = await tx.queueEntry.updateMany({
+        where: { tenantId: ctx.tenantId, appointmentId: row.id, status: { in: ['SCHEDULED', 'CHECKED_IN', 'WAITING', 'CALLED', 'SKIPPED'] } },
+        data: { status: 'CANCELLED', cancelledAt: now, version: { increment: 1 } },
       });
+      if (qCancelled.count > 0) {
+        this.queueEvents.emit({
+          tenantId: ctx.tenantId,
+          branchId: row.branch.id,
+          doctorProfileId: row.doctorProfile.id,
+          queueEntryId: row.id,
+          event: 'queue.cancelled',
+        });
+      }
       await tx.noShowReview.updateMany({
         where: { tenantId: ctx.tenantId, appointmentId: row.id, status: { in: ['ELIGIBLE_FOR_REVIEW', 'PENDING_REVIEW'] } },
         data: { status: 'CANCELLED_BEFORE_DEADLINE', reviewedBy: ctx.membershipId, reviewedAt: now },

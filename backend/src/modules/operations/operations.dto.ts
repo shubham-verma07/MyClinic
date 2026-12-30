@@ -125,6 +125,20 @@ export class QueueQuery {
   @ApiPropertyOptional({ enum: QueuePriority }) @IsOptional() @IsEnum(QueuePriority) priority?: QueuePriority;
   @ApiPropertyOptional({ enum: ['ALL', 'WALK_IN', 'BOOKED'], default: 'ALL' })
   @IsOptional() @IsIn(['ALL', 'WALK_IN', 'BOOKED']) appointmentType?: 'ALL' | 'WALK_IN' | 'BOOKED';
+  @ApiPropertyOptional({ maxLength: 100, description: 'Search by token code, patient name, or appointment number' })
+  @IsOptional() @IsString() @MaxLength(100) search?: string;
+}
+
+export class QueueSummaryQuery {
+  @OptionalDay() date?: string;
+  @ApiPropertyOptional({ format: 'uuid' }) @IsOptional() @IsUUID() branchId?: string;
+  @ApiPropertyOptional({ format: 'uuid' }) @IsOptional() @IsUUID() doctorId?: string;
+}
+
+export class QueueEligibleQuery {
+  @OptionalDay() date?: string;
+  @ApiPropertyOptional({ format: 'uuid' }) @IsOptional() @IsUUID() branchId?: string;
+  @ApiPropertyOptional({ format: 'uuid' }) @IsOptional() @IsUUID() doctorId?: string;
 }
 
 export class CallNextDto {
@@ -138,6 +152,14 @@ export class QueueActionDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) expectedVersion?: number;
   @ApiPropertyOptional({ maxLength: 240 })
   @IsOptional() @IsString() @MaxLength(240) reason?: string;
+}
+
+export class ReorderQueueDto {
+  @ApiPropertyOptional({ minimum: 1 })
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) expectedVersion?: number;
+  @ApiProperty({ minimum: -100, maximum: 100, description: 'Lower offset moves the token earlier within the same priority tier' })
+  @Type(() => Number) @IsInt() @Min(-100) @Max(100) manualOrderOffset!: number;
+  @RequiredText(3, 240) reason!: string;
 }
 
 export class ChangeQueuePriorityDto extends QueueActionDto {

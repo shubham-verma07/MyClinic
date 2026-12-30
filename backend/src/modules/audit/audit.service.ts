@@ -51,7 +51,11 @@ export type AppointmentAction =
   | 'waitlist.created' | 'waitlist.updated' | 'waitlist.cancelled' | 'waitlist.paused' | 'waitlist.resumed'
   | 'waitlist.offer_sent' | 'waitlist.offer_accepted' | 'waitlist.offer_declined' | 'waitlist.offer_expired'
   | 'appointment.walk_in_created' | 'appointment.checked_in' | 'appointment.checked_out'
-  | 'queue.called' | 'queue.consultation_started' | 'queue.completed' | 'queue.returned_to_waiting' | 'queue.priority_changed'
+  | 'queue.called' | 'queue.recalled' | 'queue.consultation_started' | 'queue.completed'
+  | 'queue.skipped' | 'queue.cancelled' | 'queue.no_show'
+  | 'queue.returned_to_waiting' | 'queue.priority_changed' | 'queue.reordered'
+  | 'queue.tracking_link_issued' | 'queue.config_updated' | 'queue.session_updated'
+  | 'queue.display_token_created' | 'queue.display_token_revoked'
   | 'no_show.flagged' | 'no_show.confirmed' | 'no_show.excused' | 'no_show.late_arrival'
   | 'substitution.requested' | 'substitution.accepted' | 'substitution.rejected' | 'substitution.applied'
   | 'feedback.requested' | 'feedback.submitted' | 'feedback.followed_up'
@@ -72,6 +76,7 @@ export interface AuditEntry {
     | 'whatsapp_account' | 'whatsapp_conversation' | 'subscription_plan' | 'subscription'
     | 'notification_template' | 'notification_rule' | 'notification_provider' | 'notification_delivery' | 'notification_preference'
     | 'waiting_list_entry' | 'waiting_list_offer' | 'patient_check_in' | 'queue_entry' | 'no_show_review'
+    | 'queue_config' | 'queue_session' | 'queue_display_token'
     | 'doctor_substitution_request' | 'patient_feedback' | 'patient_preference' | 'rebooking_event';
   entityId: string;
   tenantId?: string;
