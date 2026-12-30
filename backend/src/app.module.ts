@@ -15,6 +15,7 @@ import { BillingModule } from './modules/billing/billing.module.js';
 import { BranchesModule } from './modules/branches/branches.module.js';
 import { ClinicProfileModule } from './modules/clinic-profile/clinic-profile.module.js';
 import { ClinicsModule } from './modules/clinics/clinics.module.js';
+import { ContractsModule } from './modules/contracts/contracts.module.js';
 import { DashboardModule } from './modules/dashboard/dashboard.module.js';
 import { DoctorsModule } from './modules/doctors/doctors.module.js';
 import { GoogleCalendarModule } from './modules/google-calendar/google-calendar.module.js';
@@ -62,6 +63,7 @@ import { RedisModule } from './redis/redis.module.js';
     IdentityModule,
     AuditModule,
     BillingModule,
+    ContractsModule,
     AuthModule,
     ClinicsModule,
     ClinicProfileModule,

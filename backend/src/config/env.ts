@@ -255,6 +255,26 @@ export class Env {
 
   @IsOptional() @IsString()
   SMS_DLT_ENTITY_ID?: string;
+
+  // Phase 7: Annual Contract, Manual & Razorpay Online Payments (NO recurring auto-debit).
+  @IfSet() @IsIn(['test', 'live'])
+  RAZORPAY_MODE: 'test' | 'live' = 'test';
+
+  @IsOptional() @IsString()
+  RAZORPAY_KEY_ID?: string;
+
+  @IsOptional() @IsString()
+  RAZORPAY_KEY_SECRET?: string;
+
+  @IsOptional() @IsString()
+  RAZORPAY_WEBHOOK_SECRET?: string;
+
+  /** Override only for isolated tests; locked to Razorpay API host in production. */
+  @IfSet() @IsUrl({ require_tld: false, require_protocol: true })
+  RAZORPAY_API_BASE_URL = 'https://api.razorpay.com';
+
+  @Type(() => Number) @IsInt() @Min(30) @Max(86400)
+  CONTRACT_WORKER_INTERVAL_SECONDS = 3600;
 }
 
 export function validateEnv(raw: Record<string, unknown>): Env {
@@ -294,6 +314,9 @@ export function validateEnv(raw: Record<string, unknown>): Env {
     }
     if (env.SMS_API_URL && !env.SMS_API_URL.startsWith('https://')) {
       throw new Error('Invalid environment configuration:\n  SMS_API_URL: must use https:// in production');
+    }
+    if (env.RAZORPAY_API_BASE_URL !== 'https://api.razorpay.com') {
+      throw new Error('Invalid environment configuration:\n  RAZORPAY_API_BASE_URL: override is not allowed in production');
     }
   }
   return env;

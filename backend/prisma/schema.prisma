@@ -89,6 +89,15 @@ model Clinic {
   queueDoctorRooms             QueueDoctorRoom[]
   queueSessions                QueueSession[]
   queueDisplayTokens           QueueDisplayToken[]
+  contracts                    ClinicContract[]
+  contractQuotations           ContractQuotation[]
+  contractRenewalRequests      ContractRenewalRequest[]
+  licenses                     ClinicLicense[]
+  payments                     Payment[]
+  invoices                     Invoice[]
+  paymentReceipts              PaymentReceipt[]
+  creditNotes                  CreditNote[]
+  refunds                      Refund[]
 
   @@index([status])
   @@map("clinics")
@@ -2428,6 +2437,719 @@ model QueueDisplayToken {
   @@unique([tenantId, id])
   @@index([tenantId, isActive, branchId])
   @@map("queue_display_tokens")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 7: Annual Contract, License & Service Management System
+// All monetary values are stored in integer minor units (paise for INR).
+// NO recurring subscriptions, NO automatic debit, NO automatic license suspension.
+// ---------------------------------------------------------------------------
+
+enum ContractStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  ACTIVE
+  EXPIRING_SOON
+  EXPIRED
+  SUSPENDED
+  TERMINATED
+  RENEWAL_PENDING
+  RENEWED
+}
+
+enum QuotationStatus {
+  DRAFT
+  SENT
+  ACCEPTED
+  REJECTED
+  EXPIRED
+  CONVERTED_TO_CONTRACT
+}
+
+enum RenewalRequestStatus {
+  PENDING
+  QUOTED
+  APPROVED
+  REJECTED
+  CANCELLED
+  COMPLETED
+}
+
+enum LicenseStatus {
+  CREATED
+  PENDING_ACTIVATION
+  ACTIVE
+  EXPIRING_SOON
+  SUSPENDED
+  EXPIRED
+  REVOKED
+}
+
+enum PaymentChannel {
+  MANUAL
+  RAZORPAY
+}
+
+enum PaymentMethod {
+  UPI
+  BANK_TRANSFER
+  CASH
+  CHEQUE
+  NEFT
+  RTGS
+  IMPS
+  RAZORPAY_ONLINE
+}
+
+enum PaymentStatus {
+  SUBMITTED
+  PENDING_VERIFICATION
+  VERIFIED
+  REJECTED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum InvoiceKind {
+  ANNUAL_SERVICE
+  CONTRACT
+  ADDITIONAL_SERVICE
+  RENEWAL
+}
+
+enum InvoiceStatus {
+  DRAFT
+  ISSUED
+  PARTIALLY_PAID
+  PAID
+  VOID
+}
+
+enum RefundStatus {
+  PENDING
+  PROCESSED
+  FAILED
+  CANCELLED
+}
+
+enum ContractDocKind {
+  SIGNED_CONTRACT
+  PAYMENT_PROOF
+  RENEWAL_DOC
+  OTHER
+}
+
+model ServicePackage {
+  id                     String   @id @default(uuid(7)) @db.Uuid
+  code                   String   @unique @db.VarChar(50)
+  name                   String   @db.VarChar(120)
+  description            String?  @db.VarChar(500)
+  pricingTier            String   @default("STANDARD") @map("pricing_tier") @db.VarChar(24)
+  currency               String   @default("INR") @db.Char(3)
+  baseAnnualFeePaise     BigInt   @map("base_annual_fee_paise")
+  includedDoctors        Int?     @map("included_doctors")
+  includedBranches       Int?     @map("included_branches")
+  includedStaff          Int?     @map("included_staff")
+  includedAppointments   Int?     @map("included_appointments")
+  includedMessages       Int?     @map("included_messages")
+  includedStorageMb      Int?     @map("included_storage_mb")
+  whatsappAddonFeePaise  BigInt   @default(0) @map("whatsapp_addon_fee_paise")
+  calendarAddonFeePaise  BigInt   @default(0) @map("calendar_addon_fee_paise")
+  isActive               Boolean  @default(true) @map("is_active")
+  createdAt              DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt              DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  features   ServicePackageFeature[]
+  contracts  ClinicContract[]
+  quotations ContractQuotation[]
+
+  @@map("service_packages")
+}
+
+model ServicePackageFeature {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  packageId    String   @map("package_id") @db.Uuid
+  featureKey   String   @map("feature_key") @db.VarChar(64)
+  featureLabel String   @map("feature_label") @db.VarChar(120)
+  isEnabled    Boolean  @default(true) @map("is_enabled")
+  limitValue   Int?     @map("limit_value")
+  addonPaise   BigInt   @default(0) @map("addon_paise")
+
+  servicePackage ServicePackage @relation(fields: [packageId], references: [id], onDelete: Cascade)
+
+  @@unique([packageId, featureKey])
+  @@map("service_package_features")
+}
+
+model TaxConfiguration {
+  id                  String   @id @default(uuid(7)) @db.Uuid
+  code                String   @unique @db.VarChar(40)
+  name                String   @db.VarChar(120)
+  gstEnabled          Boolean  @default(true) @map("gst_enabled")
+  /// Basis points: 1800 = 18.00%
+  rateBps             Int      @default(1800) @map("rate_bps")
+  sellerState         String   @map("seller_state") @db.VarChar(80)
+  sellerStateCode     String   @map("seller_state_code") @db.Char(2)
+  hsnSacCode          String?  @map("hsn_sac_code") @db.VarChar(16)
+  isDefault           Boolean  @default(false) @map("is_default")
+  isActive            Boolean  @default(true) @map("is_active")
+  updatedAt           DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("tax_configurations")
+}
+
+/// Platform seller profile (ownerClinicId NULL) or clinic buyer billing profile (ownerClinicId set).
+model BillingProfile {
+  id                String   @id @default(uuid(7)) @db.Uuid
+  ownerClinicId     String?  @unique @map("owner_clinic_id") @db.Uuid
+  legalBusinessName String   @map("legal_business_name") @db.VarChar(180)
+  gstin             String?  @db.VarChar(20)
+  billingAddress    String   @map("billing_address") @db.VarChar(500)
+  state             String   @db.VarChar(80)
+  stateCode         String   @map("state_code") @db.Char(2)
+  email             String?  @db.VarChar(254)
+  phone             String?  @db.VarChar(24)
+  bankDetails       String?  @map("bank_details") @db.VarChar(500)
+  invoicePrefix     String   @default("MC-INV") @map("invoice_prefix") @db.VarChar(16)
+  updatedAt         DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("billing_profiles")
+}
+
+model ContractSequence {
+  seqKey    String @id @map("seq_key") @db.VarChar(32)
+  lastValue Int    @default(0) @map("last_value")
+
+  @@map("contract_sequences")
+}
+
+model ClinicContract {
+  id                        String         @id @default(uuid(7)) @db.Uuid
+  tenantId                  String         @map("tenant_id") @db.Uuid
+  contractNumber            String         @unique @map("contract_number") @db.VarChar(32)
+  packageId                 String?        @map("package_id") @db.Uuid
+  previousContractId        String?        @map("previous_contract_id") @db.Uuid
+  quotationId               String?        @unique @map("quotation_id") @db.Uuid
+  clinicLegalName           String         @map("clinic_legal_name") @db.VarChar(180)
+  clinicAddress             String         @map("clinic_address") @db.VarChar(500)
+  clinicGstin               String?        @map("clinic_gstin") @db.VarChar(20)
+  placeOfSupplyState        String         @default("Maharashtra") @map("place_of_supply_state") @db.VarChar(80)
+  placeOfSupplyStateCode    String         @default("27") @map("place_of_supply_state_code") @db.Char(2)
+  authorizedRepresentative  String         @map("authorized_representative") @db.VarChar(160)
+  contactEmail              String         @map("contact_email") @db.VarChar(254)
+  contactPhone              String         @map("contact_phone") @db.VarChar(24)
+  startDate                 DateTime       @map("start_date") @db.Date
+  endDate                   DateTime       @map("end_date") @db.Date
+  durationMonths            Int            @default(12) @map("duration_months")
+  currency                  String         @default("INR") @db.Char(3)
+  subtotalPaise             BigInt         @map("subtotal_paise")
+  discountPaise             BigInt         @default(0) @map("discount_paise")
+  taxablePaise              BigInt         @map("taxable_paise")
+  taxRateBps                Int            @default(0) @map("tax_rate_bps")
+  cgstPaise                 BigInt         @default(0) @map("cgst_paise")
+  sgstPaise                 BigInt         @default(0) @map("sgst_paise")
+  igstPaise                 BigInt         @default(0) @map("igst_paise")
+  taxAmountPaise            BigInt         @default(0) @map("tax_amount_paise")
+  finalPayablePaise         BigInt         @map("final_payable_paise")
+  paymentTerms              String?        @map("payment_terms") @db.VarChar(500)
+  status                    ContractStatus @default(DRAFT)
+  pricingType               String         @default("STANDARD") @map("pricing_type") @db.VarChar(24)
+  licenseReference          String?        @map("license_reference") @db.VarChar(40)
+  signedDocumentId          String?        @map("signed_document_id") @db.Uuid
+  internalNotes             String?        @map("internal_notes") @db.VarChar(2000)
+  approvedBy                String?        @map("approved_by") @db.Uuid
+  approvedAt                DateTime?      @map("approved_at") @db.Timestamptz(3)
+  activatedBy               String?        @map("activated_by") @db.Uuid
+  activatedAt               DateTime?      @map("activated_at") @db.Timestamptz(3)
+  suspendedBy               String?        @map("suspended_by") @db.Uuid
+  suspendedAt               DateTime?      @map("suspended_at") @db.Timestamptz(3)
+  suspensionReason          String?        @map("suspension_reason") @db.VarChar(500)
+  terminatedBy              String?        @map("terminated_by") @db.Uuid
+  terminatedAt              DateTime?      @map("terminated_at") @db.Timestamptz(3)
+  terminationReason         String?        @map("termination_reason") @db.VarChar(500)
+  createdBy                 String?        @map("created_by") @db.Uuid
+  createdAt                 DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                 DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  clinic          Clinic                   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  servicePackage  ServicePackage?          @relation(fields: [packageId], references: [id], onDelete: SetNull)
+  items           ContractItem[]
+  history         ContractHistory[]
+  documents       ContractDocument[]
+  renewalRequests ContractRenewalRequest[]
+  license         ClinicLicense?
+  payments        Payment[]
+  allocations     PaymentAllocation[]
+  invoices        Invoice[]
+  receipts        PaymentReceipt[]
+  creditNotes     CreditNote[]
+  refunds         Refund[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, status])
+  @@index([status, endDate])
+  @@map("clinic_contracts")
+}
+
+model ContractItem {
+  id             String  @id @default(uuid(7)) @db.Uuid
+  tenantId       String  @map("tenant_id") @db.Uuid
+  contractId     String  @map("contract_id") @db.Uuid
+  description    String  @db.VarChar(200)
+  itemKind       String  @default("BASE_SERVICE") @map("item_kind") @db.VarChar(32)
+  quantity       Int     @default(1)
+  unitPricePaise BigInt  @map("unit_price_paise")
+  totalPaise     BigInt  @map("total_paise")
+
+  contract ClinicContract @relation(fields: [tenantId, contractId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, contractId])
+  @@map("contract_items")
+}
+
+model ContractHistory {
+  id         String          @id @default(uuid(7)) @db.Uuid
+  tenantId   String          @map("tenant_id") @db.Uuid
+  contractId String          @map("contract_id") @db.Uuid
+  fromStatus ContractStatus? @map("from_status")
+  toStatus   ContractStatus  @map("to_status")
+  action     String          @db.VarChar(64)
+  dedupeKey  String?         @unique @map("dedupe_key") @db.VarChar(160)
+  actorId    String?         @map("actor_id") @db.Uuid
+  actorName  String?         @map("actor_name") @db.VarChar(160)
+  reason     String?         @db.VarChar(500)
+  metadata   Json            @default("{}")
+  createdAt  DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  contract ClinicContract @relation(fields: [tenantId, contractId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, contractId, createdAt(sort: Desc)])
+  @@map("contract_history")
+}
+
+model ContractDocument {
+  id           String          @id @default(uuid(7)) @db.Uuid
+  tenantId     String          @map("tenant_id") @db.Uuid
+  contractId   String?         @map("contract_id") @db.Uuid
+  kind         ContractDocKind @default(OTHER)
+  fileName     String          @map("file_name") @db.VarChar(180)
+  mimeType     String          @map("mime_type") @db.VarChar(80)
+  sizeBytes    Int             @map("size_bytes")
+  sha256       String          @db.Char(64)
+  content      Bytes
+  uploadedBy   String?         @map("uploaded_by") @db.Uuid
+  uploadedRole String          @default("SUPER_ADMIN") @map("uploaded_role") @db.VarChar(24)
+  createdAt    DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  contract ClinicContract? @relation(fields: [tenantId, contractId], references: [tenantId, id], onDelete: SetNull)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, contractId])
+  @@map("contract_documents")
+}
+
+model ContractQuotation {
+  id                     String          @id @default(uuid(7)) @db.Uuid
+  tenantId               String          @map("tenant_id") @db.Uuid
+  quotationNumber        String          @unique @map("quotation_number") @db.VarChar(32)
+  packageId              String?         @map("package_id") @db.Uuid
+  contractId             String?         @map("contract_id") @db.Uuid
+  clinicLegalName        String          @map("clinic_legal_name") @db.VarChar(180)
+  placeOfSupplyStateCode String          @default("27") @map("place_of_supply_state_code") @db.Char(2)
+  durationMonths         Int             @default(12) @map("duration_months")
+  currency               String          @default("INR") @db.Char(3)
+  basePricePaise         BigInt          @map("base_price_paise")
+  addonTotalPaise        BigInt          @default(0) @map("addon_total_paise")
+  discountPaise          BigInt          @default(0) @map("discount_paise")
+  taxablePaise           BigInt          @map("taxable_paise")
+  taxRateBps             Int             @default(0) @map("tax_rate_bps")
+  taxAmountPaise         BigInt          @default(0) @map("tax_amount_paise")
+  totalPaise             BigInt          @map("total_paise")
+  validUntil             DateTime        @map("valid_until") @db.Date
+  terms                  String?         @db.VarChar(2000)
+  status                 QuotationStatus @default(DRAFT)
+  sentAt                 DateTime?       @map("sent_at") @db.Timestamptz(3)
+  acceptedAt             DateTime?       @map("accepted_at") @db.Timestamptz(3)
+  rejectedAt             DateTime?       @map("rejected_at") @db.Timestamptz(3)
+  convertedAt            DateTime?       @map("converted_at") @db.Timestamptz(3)
+  snapshot               Json            @default("{}")
+  createdBy              String?         @map("created_by") @db.Uuid
+  createdAt              DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt              DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  clinic         Clinic          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  servicePackage ServicePackage? @relation(fields: [packageId], references: [id], onDelete: SetNull)
+  items          QuotationItem[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, status])
+  @@map("contract_quotations")
+}
+
+model QuotationItem {
+  id             String @id @default(uuid(7)) @db.Uuid
+  tenantId       String @map("tenant_id") @db.Uuid
+  quotationId    String @map("quotation_id") @db.Uuid
+  description    String @db.VarChar(200)
+  itemKind       String @default("BASE_SERVICE") @map("item_kind") @db.VarChar(32)
+  quantity       Int    @default(1)
+  unitPricePaise BigInt @map("unit_price_paise")
+  totalPaise     BigInt @map("total_paise")
+
+  quotation ContractQuotation @relation(fields: [tenantId, quotationId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, quotationId])
+  @@map("quotation_items")
+}
+
+model ContractRenewalRequest {
+  id                 String               @id @default(uuid(7)) @db.Uuid
+  tenantId           String               @map("tenant_id") @db.Uuid
+  contractId         String               @map("contract_id") @db.Uuid
+  requestedBy        String?              @map("requested_by") @db.Uuid
+  requestedDurationM Int                  @default(12) @map("requested_duration_m")
+  notes              String?              @db.VarChar(1000)
+  documentId         String?              @map("document_id") @db.Uuid
+  quotationId        String?              @map("quotation_id") @db.Uuid
+  renewedContractId  String?              @map("renewed_contract_id") @db.Uuid
+  status             RenewalRequestStatus @default(PENDING)
+  reviewedBy         String?              @map("reviewed_by") @db.Uuid
+  reviewedAt         DateTime?            @map("reviewed_at") @db.Timestamptz(3)
+  reviewNote         String?              @map("review_note") @db.VarChar(500)
+  createdAt          DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime             @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  clinic   Clinic         @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  contract ClinicContract @relation(fields: [tenantId, contractId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, status])
+  @@map("contract_renewal_requests")
+}
+
+model ClinicLicense {
+  id                 String        @id @default(uuid(7)) @db.Uuid
+  tenantId           String        @map("tenant_id") @db.Uuid
+  contractId         String        @unique @map("contract_id") @db.Uuid
+  licenseReference   String        @unique @map("license_reference") @db.VarChar(40)
+  licenseType        String        @default("ANNUAL") @map("license_type") @db.VarChar(32)
+  activationDate     DateTime?     @map("activation_date") @db.Timestamptz(3)
+  validFrom          DateTime      @map("valid_from") @db.Date
+  validUntil         DateTime      @map("valid_until") @db.Date
+  doctorLimit        Int?          @map("doctor_limit")
+  branchLimit        Int?          @map("branch_limit")
+  staffLimit         Int?          @map("staff_limit")
+  storageLimitMb     Int?          @map("storage_limit_mb")
+  messageAllowance   Int?          @map("message_allowance")
+  appointmentLimit   Int?          @map("appointment_limit")
+  status             LicenseStatus @default(CREATED)
+  suspendedBy        String?       @map("suspended_by") @db.Uuid
+  suspendedAt        DateTime?     @map("suspended_at") @db.Timestamptz(3)
+  suspensionReason   String?       @map("suspension_reason") @db.VarChar(500)
+  reactivatedBy      String?       @map("reactivated_by") @db.Uuid
+  reactivatedAt      DateTime?     @map("reactivated_at") @db.Timestamptz(3)
+  reactivationReason String?       @map("reactivation_reason") @db.VarChar(500)
+  createdAt          DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  clinic       Clinic               @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  contract     ClinicContract       @relation(fields: [tenantId, contractId], references: [tenantId, id], onDelete: Restrict)
+  entitlements LicenseEntitlement[]
+  history      LicenseHistory[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, contractId])
+  @@index([tenantId, status])
+  @@map("clinic_licenses")
+}
+
+model LicenseEntitlement {
+  id         String  @id @default(uuid(7)) @db.Uuid
+  tenantId   String  @map("tenant_id") @db.Uuid
+  licenseId  String  @map("license_id") @db.Uuid
+  featureKey String  @map("feature_key") @db.VarChar(64)
+  isEnabled  Boolean @default(true) @map("is_enabled")
+  limitValue Int?    @map("limit_value")
+
+  license ClinicLicense @relation(fields: [tenantId, licenseId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, licenseId, featureKey])
+  @@map("license_entitlements")
+}
+
+model LicenseHistory {
+  id         String         @id @default(uuid(7)) @db.Uuid
+  tenantId   String         @map("tenant_id") @db.Uuid
+  licenseId  String         @map("license_id") @db.Uuid
+  fromStatus LicenseStatus? @map("from_status")
+  toStatus   LicenseStatus  @map("to_status")
+  action     String         @db.VarChar(64)
+  actorId    String?        @map("actor_id") @db.Uuid
+  actorName  String?        @map("actor_name") @db.VarChar(160)
+  reason     String?        @db.VarChar(500)
+  metadata   Json           @default("{}")
+  createdAt  DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  license ClinicLicense @relation(fields: [tenantId, licenseId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, licenseId, createdAt(sort: Desc)])
+  @@map("license_history")
+}
+
+model Payment {
+  id                   String         @id @default(uuid(7)) @db.Uuid
+  tenantId             String         @map("tenant_id") @db.Uuid
+  contractId           String         @map("contract_id") @db.Uuid
+  channel              PaymentChannel @default(MANUAL)
+  method               PaymentMethod
+  status               PaymentStatus  @default(PENDING_VERIFICATION)
+  amountPaise          BigInt         @map("amount_paise")
+  currency             String         @default("INR") @db.Char(3)
+  paymentDate          DateTime       @map("payment_date") @db.Date
+  transactionReference String?        @map("transaction_reference") @db.VarChar(120)
+  bankReference        String?        @map("bank_reference") @db.VarChar(120)
+  utrNumber            String?        @map("utr_number") @db.VarChar(64)
+  chequeReference      String?        @map("cheque_reference") @db.VarChar(64)
+  proofDocumentId      String?        @map("proof_document_id") @db.Uuid
+  razorpayOrderId      String?        @unique @map("razorpay_order_id") @db.VarChar(80)
+  razorpayPaymentId    String?        @unique @map("razorpay_payment_id") @db.VarChar(80)
+  idempotencyKey       String?        @unique @map("idempotency_key") @db.VarChar(160)
+  recordedBy           String?        @map("recorded_by") @db.Uuid
+  recordedRole         String         @default("SUPER_ADMIN") @map("recorded_role") @db.VarChar(24)
+  notes                String?        @db.VarChar(1000)
+  createdAt            DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  clinic        Clinic                @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  contract      ClinicContract        @relation(fields: [tenantId, contractId], references: [tenantId, id], onDelete: Restrict)
+  allocations   PaymentAllocation[]
+  verifications PaymentVerification[]
+  receipt       PaymentReceipt?
+  refunds       Refund[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, contractId, status])
+  @@index([status, paymentDate])
+  @@map("payments")
+}
+
+model PaymentAllocation {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  paymentId   String   @map("payment_id") @db.Uuid
+  contractId  String   @map("contract_id") @db.Uuid
+  invoiceId   String?  @map("invoice_id") @db.Uuid
+  amountPaise BigInt   @map("amount_paise")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  payment  Payment        @relation(fields: [tenantId, paymentId], references: [tenantId, id], onDelete: Restrict)
+  contract ClinicContract @relation(fields: [tenantId, contractId], references: [tenantId, id], onDelete: Restrict)
+  invoice  Invoice?       @relation(fields: [tenantId, invoiceId], references: [tenantId, id], onDelete: SetNull)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, contractId])
+  @@map("payment_allocations")
+}
+
+model PaymentVerification {
+  id         String        @id @default(uuid(7)) @db.Uuid
+  tenantId   String        @map("tenant_id") @db.Uuid
+  paymentId  String        @map("payment_id") @db.Uuid
+  decision   PaymentStatus
+  verifiedBy String        @map("verified_by") @db.Uuid
+  verifierName String?     @map("verifier_name") @db.VarChar(160)
+  notes      String?       @db.VarChar(500)
+  createdAt  DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  payment Payment @relation(fields: [tenantId, paymentId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, paymentId])
+  @@map("payment_verifications")
+}
+
+/// Platform-level webhook idempotency ledger (no tenant_id column; FORCE RLS auth/platform only).
+model PaymentWebhookEvent {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  provider        String   @default("RAZORPAY") @db.VarChar(24)
+  providerEventId String   @unique @map("provider_event_id") @db.VarChar(120)
+  eventType       String   @map("event_type") @db.VarChar(80)
+  orderId         String?  @map("order_id") @db.VarChar(80)
+  paymentId       String?  @map("payment_id") @db.VarChar(80)
+  resolvedTenant  String?  @map("resolved_tenant_id") @db.Uuid
+  signatureValid  Boolean  @default(false) @map("signature_valid")
+  processed       Boolean  @default(false)
+  payload         Json     @default("{}")
+  receivedAt      DateTime @default(now()) @map("received_at") @db.Timestamptz(3)
+
+  @@map("payment_webhook_events")
+}
+
+model Invoice {
+  id                     String        @id @default(uuid(7)) @db.Uuid
+  tenantId               String        @map("tenant_id") @db.Uuid
+  contractId             String        @map("contract_id") @db.Uuid
+  invoiceNumber          String        @unique @map("invoice_number") @db.VarChar(32)
+  kind                   InvoiceKind   @default(ANNUAL_SERVICE)
+  status                 InvoiceStatus @default(ISSUED)
+  invoiceDate            DateTime      @map("invoice_date") @db.Date
+  servicePeriodStart     DateTime      @map("service_period_start") @db.Date
+  servicePeriodEnd       DateTime      @map("service_period_end") @db.Date
+  clinicLegalName        String        @map("clinic_legal_name") @db.VarChar(180)
+  billingAddress         String        @map("billing_address") @db.VarChar(500)
+  gstin                  String?       @db.VarChar(20)
+  sellerName             String        @map("seller_name") @db.VarChar(180)
+  sellerGstin            String?       @map("seller_gstin") @db.VarChar(20)
+  sellerStateCode        String        @default("27") @map("seller_state_code") @db.Char(2)
+  placeOfSupplyStateCode String        @default("27") @map("place_of_supply_state_code") @db.Char(2)
+  currency               String        @default("INR") @db.Char(3)
+  subtotalPaise          BigInt        @map("subtotal_paise")
+  discountPaise          BigInt        @default(0) @map("discount_paise")
+  taxablePaise           BigInt        @map("taxable_paise")
+  taxRateBps             Int           @default(0) @map("tax_rate_bps")
+  cgstPaise              BigInt        @default(0) @map("cgst_paise")
+  sgstPaise              BigInt        @default(0) @map("sgst_paise")
+  igstPaise              BigInt        @default(0) @map("igst_paise")
+  taxAmountPaise         BigInt        @default(0) @map("tax_amount_paise")
+  totalPayablePaise      BigInt        @map("total_payable_paise")
+  snapshot               Json          @default("{}")
+  issuedAt               DateTime      @default(now()) @map("issued_at") @db.Timestamptz(3)
+  createdBy              String?       @map("created_by") @db.Uuid
+
+  clinic      Clinic              @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  contract    ClinicContract      @relation(fields: [tenantId, contractId], references: [tenantId, id], onDelete: Restrict)
+  items       InvoiceItem[]
+  allocations PaymentAllocation[]
+  creditNotes CreditNote[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, contractId])
+  @@map("invoices")
+}
+
+model InvoiceItem {
+  id             String  @id @default(uuid(7)) @db.Uuid
+  tenantId       String  @map("tenant_id") @db.Uuid
+  invoiceId      String  @map("invoice_id") @db.Uuid
+  description    String  @db.VarChar(200)
+  hsnSacCode     String? @map("hsn_sac_code") @db.VarChar(16)
+  quantity       Int     @default(1)
+  unitPricePaise BigInt  @map("unit_price_paise")
+  totalPaise     BigInt  @map("total_paise")
+
+  invoice Invoice @relation(fields: [tenantId, invoiceId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, invoiceId])
+  @@map("invoice_items")
+}
+
+model PaymentReceipt {
+  id                     String        @id @default(uuid(7)) @db.Uuid
+  tenantId               String        @map("tenant_id") @db.Uuid
+  contractId             String        @map("contract_id") @db.Uuid
+  paymentId              String        @unique @map("payment_id") @db.Uuid
+  receiptNumber          String        @unique @map("receipt_number") @db.VarChar(32)
+  clinicLegalName        String        @map("clinic_legal_name") @db.VarChar(180)
+  contractNumber         String        @map("contract_number") @db.VarChar(32)
+  amountReceivedPaise    BigInt        @map("amount_received_paise")
+  remainingBalancePaise  BigInt        @map("remaining_balance_paise")
+  paymentMethod          PaymentMethod @map("payment_method")
+  transactionReference   String?       @map("transaction_reference") @db.VarChar(120)
+  paymentDate            DateTime      @map("payment_date") @db.Date
+  receivedBy             String?       @map("received_by") @db.VarChar(160)
+  issuedAt               DateTime      @default(now()) @map("issued_at") @db.Timestamptz(3)
+
+  clinic   Clinic         @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  contract ClinicContract @relation(fields: [tenantId, contractId], references: [tenantId, id], onDelete: Restrict)
+  payment  Payment        @relation(fields: [tenantId, paymentId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, paymentId])
+  @@index([tenantId, contractId])
+  @@map("payment_receipts")
+}
+
+model CreditNote {
+  id               String   @id @default(uuid(7)) @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  contractId       String   @map("contract_id") @db.Uuid
+  invoiceId        String?  @map("invoice_id") @db.Uuid
+  creditNoteNumber String   @unique @map("credit_note_number") @db.VarChar(32)
+  amountPaise      BigInt   @map("amount_paise")
+  taxAmountPaise   BigInt   @default(0) @map("tax_amount_paise")
+  reason           String   @db.VarChar(500)
+  issuedBy         String?  @map("issued_by") @db.Uuid
+  issuedAt         DateTime @default(now()) @map("issued_at") @db.Timestamptz(3)
+
+  clinic   Clinic         @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  contract ClinicContract @relation(fields: [tenantId, contractId], references: [tenantId, id], onDelete: Restrict)
+  invoice  Invoice?       @relation(fields: [tenantId, invoiceId], references: [tenantId, id], onDelete: SetNull)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, contractId])
+  @@map("credit_notes")
+}
+
+model Refund {
+  id               String       @id @default(uuid(7)) @db.Uuid
+  tenantId         String       @map("tenant_id") @db.Uuid
+  contractId       String       @map("contract_id") @db.Uuid
+  paymentId        String       @map("payment_id") @db.Uuid
+  amountPaise      BigInt       @map("amount_paise")
+  reason           String       @db.VarChar(500)
+  status           RefundStatus @default(PENDING)
+  providerRefundId String?      @map("provider_refund_id") @db.VarChar(80)
+  approvedBy       String?      @map("approved_by") @db.Uuid
+  processedAt      DateTime?    @map("processed_at") @db.Timestamptz(3)
+  createdAt        DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  clinic   Clinic         @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  contract ClinicContract @relation(fields: [tenantId, contractId], references: [tenantId, id], onDelete: Restrict)
+  payment  Payment        @relation(fields: [tenantId, paymentId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, paymentId])
+  @@map("refunds")
+}
+
+model ContractAuditLog {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  contractId String?  @map("contract_id") @db.Uuid
+  action     String   @db.VarChar(80)
+  actorId    String?  @map("actor_id") @db.Uuid
+  actorName  String?  @map("actor_name") @db.VarChar(160)
+  actorRole  String   @default("SUPER_ADMIN") @map("actor_role") @db.VarChar(24)
+  metadata   Json     @default("{}")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, createdAt(sort: Desc)])
+  @@map("contract_audit_logs")
+}
+
+model FinancialAuditLog {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  entityType  String   @map("entity_type") @db.VarChar(40)
+  entityId    String   @map("entity_id") @db.Uuid
+  action      String   @db.VarChar(80)
+  amountPaise BigInt?  @map("amount_paise")
+  actorId     String?  @map("actor_id") @db.Uuid
+  actorName   String?  @map("actor_name") @db.VarChar(160)
+  metadata    Json     @default("{}")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, createdAt(sort: Desc)])
+  @@map("financial_audit_logs")
 }
 
 model NoShowReview {

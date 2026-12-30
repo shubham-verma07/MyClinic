@@ -48,6 +48,17 @@ const StaffPage = lazy(() => import('@/pages/clinic/staff').then((p) => ({ defau
 const ClinicDetailPage = lazy(() => import('@/pages/platform/clinic-detail').then((p) => ({ default: p.ClinicDetailPage })))
 const ClinicsPage = lazy(() => import('@/pages/platform/clinics').then((p) => ({ default: p.ClinicsPage })))
 const PlatformBillingPage = lazy(() => import('@/pages/platform/billing').then((p) => ({ default: p.PlatformBillingPage })))
+const BusinessOverviewPage = lazy(() => import('@/pages/platform/contracts/business-overview').then((p) => ({ default: p.BusinessOverviewPage })))
+const ContractsPage = lazy(() => import('@/pages/platform/contracts/contracts-page').then((p) => ({ default: p.ContractsPage })))
+const QuotationsPage = lazy(() => import('@/pages/platform/contracts/quotations-page').then((p) => ({ default: p.QuotationsPage })))
+const PaymentsPage = lazy(() => import('@/pages/platform/contracts/payments-page').then((p) => ({ default: p.PaymentsPage })))
+const InvoicesReceiptsPage = lazy(() => import('@/pages/platform/contracts/invoices-receipts-page').then((p) => ({ default: p.InvoicesReceiptsPage })))
+const LicensesPage = lazy(() => import('@/pages/platform/contracts/licenses-page').then((p) => ({ default: p.LicensesPage })))
+const RenewalsPage = lazy(() => import('@/pages/platform/contracts/renewals-reports-page').then((p) => ({ default: p.RenewalsPage })))
+const RevenueReportsPage = lazy(() => import('@/pages/platform/contracts/renewals-reports-page').then((p) => ({ default: p.RevenueReportsPage })))
+const ContractAuditLogsPage = lazy(() => import('@/pages/platform/contracts/renewals-reports-page').then((p) => ({ default: p.ContractAuditLogsPage })))
+const ServicePricingPage = lazy(() => import('@/pages/platform/contracts/renewals-reports-page').then((p) => ({ default: p.ServicePricingPage })))
+const ClinicBusinessServicePage = lazy(() => import('@/pages/clinic/business-service').then((p) => ({ default: p.ClinicBusinessServicePage })))
 const PlatformOverview = lazy(() => import('@/pages/platform/overview').then((p) => ({ default: p.PlatformOverview })))
 const AccountPage = lazy(() => import('@/pages/account').then((p) => ({ default: p.AccountPage })))
 const ClinicChooser = lazy(() => import('@/pages/account').then((p) => ({ default: p.ClinicChooser })))
@@ -84,6 +95,17 @@ export function App() {
             <Route path="clinics" element={<ClinicsPage />} />
             <Route path="clinics/:id" element={<ClinicDetailPage />} />
             <Route path="billing" element={<PlatformBillingPage />} />
+            <Route path="business" element={<BusinessOverviewPage />} />
+            <Route path="contracts" element={<ContractsPage />} />
+            <Route path="quotations" element={<QuotationsPage />} />
+            <Route path="payments" element={<PaymentsPage />} />
+            <Route path="invoices" element={<InvoicesReceiptsPage defaultTab="invoices" />} />
+            <Route path="receipts" element={<InvoicesReceiptsPage defaultTab="receipts" />} />
+            <Route path="licenses" element={<LicensesPage />} />
+            <Route path="renewals" element={<RenewalsPage />} />
+            <Route path="reports" element={<RevenueReportsPage />} />
+            <Route path="service-pricing" element={<ServicePricingPage />} />
+            <Route path="contract-audit" element={<ContractAuditLogsPage />} />
             <Route path="notifications" element={<PlatformNotificationsPage />} />
             <Route path="activity" element={<PlatformActivity />} />
           </Route>
@@ -118,6 +140,7 @@ export function App() {
             <Route path="settings/calendar" element={<GoogleCalendarSettingsPage />} />
             <Route element={<RequirePermission permission="clinic:update" />}>
               <Route path="settings/notifications" element={<NotificationsAdminPage />} />
+              <Route path="business" element={<ClinicBusinessServicePage />} />
             </Route>
             <Route element={<RequirePermission permission="patient:manage" />}>
               <Route path="inbox" element={<WhatsappInboxPage />} />

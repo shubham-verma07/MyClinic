@@ -83,6 +83,11 @@ export async function api<T = void>(path: string, options: Options = {}): Promis
   return (res.status === 204 ? undefined : await res.json()) as T
 }
 
+/** Downloads an authenticated binary file (PDF/CSV) using the in-memory access token. */
+export async function apiBlob(path: string, options: Options = {}): Promise<Blob> {
+  return (await request(path, options)).blob()
+}
+
 /** An image behind sign-in, as a data: URL. The content security policy allows no blob: images. */
 export async function apiImage(path: string, options: Options): Promise<string> {
   const blob = await (await request(path, options)).blob()

@@ -27,16 +27,26 @@ export class BillingService implements Entitlements {
     private readonly audit: AuditService,
   ) {}
 
-  /** Returns active plan limits for a clinic. Null limits mean unlimited. */
+  /** Returns active license limits for a clinic (Phase 7), falling back to legacy subscription plans. Null limits mean unlimited. */
   async limitsFor(tenantId: string): Promise<{ maxBranches: number | null; maxStaff: number | null; maxDoctors: number | null }> {
     const scope = { tenantId, userId: '' };
-    const sub = await this.db.tenant(scope, (tx) => tx.subscription.findFirst({
-      where: { tenantId, status: { in: ['ACTIVE', 'TRIALING'] } },
-      orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
-      select: { plan: { select: { maxBranches: true, maxStaff: true, maxDoctors: true } } },
-    }));
-    if (!sub) return { maxBranches: null, maxStaff: null, maxDoctors: null };
-    return { maxBranches: sub.plan.maxBranches, maxStaff: sub.plan.maxStaff, maxDoctors: sub.plan.maxDoctors };
+    return this.db.tenant(scope, async (tx) => {
+      const license = await tx.clinicLicense.findFirst({
+        where: { tenantId, status: { in: ['ACTIVE', 'EXPIRING_SOON', 'EXPIRED'] } },
+        orderBy: [{ createdAt: 'desc' }],
+        select: { branchLimit: true, staffLimit: true, doctorLimit: true },
+      });
+      if (license) {
+        return { maxBranches: license.branchLimit, maxStaff: license.staffLimit, maxDoctors: license.doctorLimit };
+      }
+      const sub = await tx.subscription.findFirst({
+        where: { tenantId, status: { in: ['ACTIVE', 'TRIALING'] } },
+        orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
+        select: { plan: { select: { maxBranches: true, maxStaff: true, maxDoctors: true } } },
+      });
+      if (!sub) return { maxBranches: null, maxStaff: null, maxDoctors: null };
+      return { maxBranches: sub.plan.maxBranches, maxStaff: sub.plan.maxStaff, maxDoctors: sub.plan.maxDoctors };
+    });
   }
 
   listPlans(userId: string) {

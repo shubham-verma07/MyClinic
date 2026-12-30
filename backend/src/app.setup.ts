@@ -8,7 +8,7 @@ import { json } from 'express';
 import helmet from 'helmet';
 import { BRAND } from './common/brand.js';
 import { DEFAULT_OPENWA_WEBHOOK_PATH, DEFAULT_WHATSAPP_WEBHOOK_PATH } from './config/urls.js';
-import { PHOTO_MAX_BYTES, PHOTO_TYPES } from './modules/doctors/doctors.dto.js';
+import { PHOTO_TYPES } from './modules/doctors/doctors.dto.js';
 import type { Env } from './config/env.js';
 
 /** Shared by main.ts and the integration tests, so tests exercise the real HTTP setup. */
@@ -31,12 +31,13 @@ export function configureApp(app: NestExpressApplication): void {
         || req.originalUrl?.startsWith(DEFAULT_OPENWA_WEBHOOK_PATH)
         || req.originalUrl?.startsWith('/api/v1/webhooks/email')
         || req.originalUrl?.startsWith('/api/v1/webhooks/sms')
+        || req.originalUrl?.startsWith('/api/v1/webhooks/razorpay')
       ) {
         req.rawBody = Buffer.from(buf);
       }
     },
   }));
-  app.useBodyParser('raw', { type: PHOTO_TYPES, limit: PHOTO_MAX_BYTES });
+  app.useBodyParser('raw', { type: ['application/pdf', ...PHOTO_TYPES], limit: 5 * 1024 * 1024 });
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
   app.enableShutdownHooks();
 

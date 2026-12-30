@@ -444,8 +444,18 @@ export function PlatformShell() {
   return (
     <Shell place={PLATFORM} bell={<PlatformBell />} nav={[
       { to: '/platform', label: 'Home', icon: HomeIcon, end: true, group: 'Platform' },
+      { to: '/platform/business', label: 'Business overview', icon: AnalyticsIcon, group: 'Platform' },
       { to: '/platform/clinics', label: 'Clinics', icon: ClinicIcon, group: 'Platform' },
-      { to: '/platform/billing', label: 'Billing', icon: AppointmentsIcon, group: 'Platform' },
+      { to: '/platform/contracts', label: 'Contracts', icon: AppointmentsIcon, group: 'Business & Contracts' },
+      { to: '/platform/quotations', label: 'Quotations', icon: ScheduleIcon, group: 'Business & Contracts' },
+      { to: '/platform/payments', label: 'Payments', icon: ApprovalsIcon, group: 'Business & Contracts' },
+      { to: '/platform/invoices', label: 'Invoices & receipts', icon: InboxIcon, group: 'Business & Contracts' },
+      { to: '/platform/licenses', label: 'Licenses', icon: BranchIcon, group: 'Business & Contracts' },
+      { to: '/platform/renewals', label: 'Renewals', icon: LeaveIcon, group: 'Business & Contracts' },
+      { to: '/platform/reports', label: 'Revenue reports', icon: AnalyticsIcon, group: 'Business & Contracts' },
+      { to: '/platform/service-pricing', label: 'Pricing & GST', icon: SettingsIcon, group: 'Business & Contracts' },
+      { to: '/platform/billing', label: 'Legacy plans', icon: AppointmentsIcon, group: 'Governance' },
+      { to: '/platform/contract-audit', label: 'Contract audit', icon: HistoryIcon, group: 'Governance' },
       { to: '/platform/activity', label: 'Activity history', icon: HistoryIcon, group: 'Governance' },
     ]}>
       <Outlet />
@@ -473,6 +483,7 @@ const CLINIC_NAV: (NavItem & { needs: Permission; role?: Role })[] = [
   { to: '/holidays', label: 'Holidays', icon: HolidayIcon, group: 'Care & People', needs: 'doctor:read' },
   { to: '/branches', label: 'Branches', icon: BranchIcon, block: true, group: 'Administration', needs: 'branch:read' },
   { to: '/staff', label: 'Staff', icon: StaffIcon, group: 'Administration', needs: 'staff:read' },
+  { to: '/business', label: 'Business & service', icon: AppointmentsIcon, group: 'Administration', needs: 'clinic:update' },
   { to: '/activity', label: 'Activity history', icon: HistoryIcon, group: 'Administration', needs: 'audit:read' },
   { to: '/settings', label: 'Settings', icon: SettingsIcon, group: 'Administration', needs: 'clinic:read' },
 ]

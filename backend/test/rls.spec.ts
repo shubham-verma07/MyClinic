@@ -198,6 +198,59 @@ beforeAll(async () => {
       [randomUUID(), t, 'c'.repeat(64)]);
     await q(`INSERT INTO subscription_plans (id, code, name, monthly_price) VALUES ($1, $2, 'P', 1)`, [f.plan, `plan-${t}`.slice(0, 40)]);
     await q('INSERT INTO subscriptions (id, tenant_id, plan_id) VALUES ($1, $2, $3)', [randomUUID(), t, f.plan]);
+    const contractId = randomUUID();
+    const quoteId = randomUUID();
+    const licenseId = randomUUID();
+    const paymentId = randomUUID();
+    const invoiceId = randomUUID();
+    const docId = randomUUID();
+    await q(`INSERT INTO clinic_contracts (id, tenant_id, contract_number, clinic_legal_name, clinic_address, authorized_representative, contact_email, contact_phone, start_date, end_date, subtotal_paise, taxable_paise, final_payable_paise)
+             VALUES ($1, $2, $3, 'RLS Clinic', 'Addr', 'Rep', 'rep@rls.example', '+919999999999', '2027-01-01', '2027-12-31', 3000000, 3000000, 3000000)`,
+      [contractId, t, `MC-CON-RLS-${t.slice(0, 8)}`]);
+    await q(`INSERT INTO contract_items (id, tenant_id, contract_id, description, quantity, unit_price_paise, total_paise)
+             VALUES ($1, $2, $3, 'Annual Base', 1, 3000000, 3000000)`, [randomUUID(), t, contractId]);
+    await q(`INSERT INTO contract_history (id, tenant_id, contract_id, to_status, action)
+             VALUES ($1, $2, $3, 'DRAFT', 'rls.seed')`, [randomUUID(), t, contractId]);
+    await q(`INSERT INTO contract_documents (id, tenant_id, contract_id, kind, file_name, mime_type, size_bytes, sha256, content)
+             VALUES ($1, $2, $3, 'PAYMENT_PROOF', 'proof.pdf', 'application/pdf', 4, $4, $5)`,
+      [docId, t, contractId, 'e'.repeat(64), Buffer.from('%PDF')]);
+    await q(`INSERT INTO contract_quotations (id, tenant_id, quotation_number, clinic_legal_name, base_price_paise, taxable_paise, total_paise, valid_until)
+             VALUES ($1, $2, $3, 'RLS Clinic', 3000000, 3000000, 3000000, '2027-02-01')`,
+      [quoteId, t, `MC-QTN-RLS-${t.slice(0, 8)}`]);
+    await q(`INSERT INTO quotation_items (id, tenant_id, quotation_id, description, quantity, unit_price_paise, total_paise)
+             VALUES ($1, $2, $3, 'Annual Base', 1, 3000000, 3000000)`, [randomUUID(), t, quoteId]);
+    await q(`INSERT INTO contract_renewal_requests (id, tenant_id, contract_id)
+             VALUES ($1, $2, $3)`, [randomUUID(), t, contractId]);
+    await q(`INSERT INTO clinic_licenses (id, tenant_id, contract_id, license_reference, valid_from, valid_until, status)
+             VALUES ($1, $2, $3, $4, '2027-01-01', '2027-12-31', 'ACTIVE')`,
+      [licenseId, t, contractId, `MC-LIC-RLS-${t.slice(0, 8)}`]);
+    await q(`INSERT INTO license_entitlements (id, tenant_id, license_id, feature_key)
+             VALUES ($1, $2, $3, 'whatsapp')`, [randomUUID(), t, licenseId]);
+    await q(`INSERT INTO license_history (id, tenant_id, license_id, to_status, action)
+             VALUES ($1, $2, $3, 'ACTIVE', 'rls.seed')`, [randomUUID(), t, licenseId]);
+    await q(`INSERT INTO payments (id, tenant_id, contract_id, method, status, amount_paise, payment_date)
+             VALUES ($1, $2, $3, 'UPI', 'VERIFIED', 1000000, '2027-01-02')`, [paymentId, t, contractId]);
+    await q(`INSERT INTO invoices (id, tenant_id, contract_id, invoice_number, invoice_date, service_period_start, service_period_end, clinic_legal_name, billing_address, seller_name, subtotal_paise, taxable_paise, total_payable_paise)
+             VALUES ($1, $2, $3, $4, '2027-01-01', '2027-01-01', '2027-12-31', 'RLS Clinic', 'Addr', 'MyClinic', 3000000, 3000000, 3000000)`,
+      [invoiceId, t, contractId, `MC-INV-RLS-${t.slice(0, 8)}`]);
+    await q(`INSERT INTO invoice_items (id, tenant_id, invoice_id, description, quantity, unit_price_paise, total_paise)
+             VALUES ($1, $2, $3, 'Annual Base', 1, 3000000, 3000000)`, [randomUUID(), t, invoiceId]);
+    await q(`INSERT INTO payment_allocations (id, tenant_id, payment_id, contract_id, invoice_id, amount_paise)
+             VALUES ($1, $2, $3, $4, $5, 1000000)`, [randomUUID(), t, paymentId, contractId, invoiceId]);
+    await q(`INSERT INTO payment_verifications (id, tenant_id, payment_id, decision, verified_by)
+             VALUES ($1, $2, $3, 'VERIFIED', $4)`, [randomUUID(), t, paymentId, f.user]);
+    await q(`INSERT INTO payment_receipts (id, tenant_id, contract_id, payment_id, receipt_number, clinic_legal_name, contract_number, amount_received_paise, remaining_balance_paise, payment_method, payment_date)
+             VALUES ($1, $2, $3, $4, $5, 'RLS Clinic', $6, 1000000, 2000000, 'UPI', '2027-01-02')`,
+      [randomUUID(), t, contractId, paymentId, `MC-RCP-RLS-${t.slice(0, 8)}`, `MC-CON-RLS-${t.slice(0, 8)}`]);
+    await q(`INSERT INTO credit_notes (id, tenant_id, contract_id, invoice_id, credit_note_number, amount_paise, reason)
+             VALUES ($1, $2, $3, $4, $5, 100000, 'rls seed')`,
+      [randomUUID(), t, contractId, invoiceId, `MC-CRN-RLS-${t.slice(0, 8)}`]);
+    await q(`INSERT INTO refunds (id, tenant_id, contract_id, payment_id, amount_paise, reason, status)
+             VALUES ($1, $2, $3, $4, 100000, 'rls seed', 'PROCESSED')`, [randomUUID(), t, contractId, paymentId]);
+    await q(`INSERT INTO contract_audit_logs (id, tenant_id, contract_id, action)
+             VALUES ($1, $2, $3, 'rls.seed')`, [randomUUID(), t, contractId]);
+    await q(`INSERT INTO financial_audit_logs (id, tenant_id, entity_type, entity_id, action)
+             VALUES ($1, $2, 'payment', $3, 'rls.seed')`, [randomUUID(), t, paymentId]);
     await q(`INSERT INTO tenant_data_keys (id, tenant_id, purpose, version, wrapped_key, kek_id) VALUES ($1, $2, 'ENCRYPTION', 1, 'x', 'k')`, [randomUUID(), t]);
     await q(`INSERT INTO integration_secrets (id, tenant_id, provider, name, value_encrypted) VALUES ($1, $2, 'p', 'n', 'x')`, [randomUUID(), t]);
     await q(`INSERT INTO privacy_notices (id, tenant_id, language, version, body) VALUES ($1, $2, 'en', 1, 'b')`, [f.notice, t]);
@@ -297,6 +350,26 @@ describe('every table with a tenant_id', () => {
       'notification_provider_accounts',
       'notification_webhook_events',
       'notification_suppressions',
+      'clinic_contracts',
+      'contract_items',
+      'contract_history',
+      'contract_documents',
+      'contract_quotations',
+      'quotation_items',
+      'contract_renewal_requests',
+      'clinic_licenses',
+      'license_entitlements',
+      'license_history',
+      'payments',
+      'payment_allocations',
+      'payment_verifications',
+      'invoices',
+      'invoice_items',
+      'payment_receipts',
+      'credit_notes',
+      'refunds',
+      'contract_audit_logs',
+      'financial_audit_logs',
     ]));
     for (const table of tables) {
       const { rows } = await as(inA, `SELECT DISTINCT tenant_id FROM ${table}`);

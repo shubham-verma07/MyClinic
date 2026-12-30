@@ -16,7 +16,7 @@ const PUBLIC = new Set([
   'get /integrations/google/callback', 'post /webhooks/google-calendar',
   'get /webhooks/whatsapp', 'post /webhooks/whatsapp',
   'post /webhooks/openwa',
-  'post /webhooks/email', 'post /webhooks/sms',
+  'post /webhooks/email', 'post /webhooks/sms', 'post /webhooks/razorpay',
   'post /public/clinics/{tenantId}/check-in',
   'post /public/clinics/{tenantId}/feedback/{id}',
   'get /public/queue/track/{token}',

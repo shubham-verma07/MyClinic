@@ -55,6 +55,16 @@ also live in the workspace; live external provider credentials are required befo
 | `docs/NOTIFICATION-SECURITY.md` | RLS, write-only secrets, XSS prevention, privacy notes |
 | `docs/PHASE-6-TEST-REPORT.md` | Phase 6 static, migration, RLS, unit, integration, and E2E results |
 | `docs/PHASE-6-FINAL-REPORT.md` | Phase 6 summary, provider status, and production prerequisites |
+| `docs/PREVIOUS-PHASES-VERIFICATION-REPORT.md` | Pre-Phase 7 baseline audit of Phases 1–6 |
+| `docs/PHASE-7-IMPLEMENTATION.md` | Phase 7 annual contracts, licensing, invoicing, and payment architecture |
+| `docs/CONTRACT-MANAGEMENT.md` | Contract lifecycle, immutable numbering, documents, and endpoints |
+| `docs/ANNUAL-SERVICE-PRICING.md` | Dynamic service packages, pricing tiers, and quotations |
+| `docs/PAYMENT-MANAGEMENT.md` | Manual payments, proof submissions, verification, refunds, and balances |
+| `docs/RAZORPAY-INTEGRATION.md` | One-time Razorpay Orders, signature verification, and raw-body webhooks |
+| `docs/INVOICE-AND-GST.md` | Integer-paise GST calculation, immutable invoices/receipts, credit notes, PDFs |
+| `docs/LICENSE-MANAGEMENT.md` | Clinic licenses, `BillingService.limitsFor`, manual suspension policy |
+| `docs/CONTRACT-RENEWAL.md` | Expiry monitoring worker, deduplicated reminders, manual renewals |
+| `docs/FINANCIAL-REPORTING.md` | Revenue vs invoiced vs collected vs outstanding metrics and CSV export |
 
 ## Run it
 

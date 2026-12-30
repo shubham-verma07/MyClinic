@@ -166,6 +166,11 @@ services:
       SMS_API_KEY: ${SMS_API_KEY:-}
       SMS_SENDER_ID: ${SMS_SENDER_ID:-}
       SMS_DLT_ENTITY_ID: ${SMS_DLT_ENTITY_ID:-}
+      RAZORPAY_MODE: ${RAZORPAY_MODE:-test}
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
+      CONTRACT_WORKER_INTERVAL_SECONDS: ${CONTRACT_WORKER_INTERVAL_SECONDS:-3600}
     networks: [data, egress]
     depends_on:
       migrate: { condition: service_completed_successfully }
